@@ -1,0 +1,12 @@
+[package]
+name = "fm27-engine-hook"
+version = "2.1.0"
+edition = "2024"
+description = "Native x64 match-engine attribute hook DLL for FM27 Engine Tuner (atomic single-slot vtable[20] wrapper, layout sanity guard, mtime hot-reload)"
+
+[lib]
+name = "fm27_engine_hook"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fm27-tuner-core = { path = "../core" }

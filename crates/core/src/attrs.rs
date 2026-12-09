@@ -1,0 +1,175 @@
+use crate::lang::Lang;
+
+pub const MIN_ATTR_ID: i32 = 15;
+pub const MAX_ATTR_ID: i32 = 68;
+pub const MAX_MIX_RULES: usize = 256;
+pub const PIVOT_RAW: f64 = 60.0; // UI attribute 12 on FM's 1-100 internal scale (compressing / foot pivot)
+pub const PIVOT_TOP_RAW: f64 = 100.0; // UI attribute 20 on FM's 1-100 internal scale (FM 27.2.0 expanding pivot)
+pub const ENGINE_MAX_RAW: i32 = 100; // FM 27.2.0 hard upper clamp before Stage-1/Stage-2 (non-foot attrs)
+
+/// Returns `true` for Left Foot (`#39`) and Right Foot (`#40`), the only modifiable slots
+/// that bypass FM 27.2.0's `min(val, 100)` upper clamp in both `get_effective_attribute`
+/// and `cache_updater`.
+pub fn is_foot_attr(id: i32) -> bool {
+    id == 39 || id == 40
+}
+
+/// Dual-anchor pivot on FM's `1..=100` raw scale:
+/// - Expanding non-foot rules (`a > 1.0`) anchor at FM 20 (`raw 100`) so they stretch
+///   downward into unclamped negative raw values without flat-topping FM 16..20 under
+///   FM 27.2.0's `<= 100` match-engine cap.
+/// - Compressing rules (`a <= 1.0`) and foot attributes (`#39/#40`) anchor at FM 12 (`raw 60`).
+///
+/// Continuous at `a == 1.0` (`b = pivot * (1.0 - a) = 0.0` on both branches).
+pub fn pivot_raw_for(id: i32, a: f64) -> f64 {
+    if a > 1.0 && !is_foot_attr(id) {
+        PIVOT_TOP_RAW
+    } else {
+        PIVOT_RAW
+    }
+}
+
+/// Display-scale (`1..=20`) anchor corresponding to `pivot_raw_for(id, a)`.
+pub fn pivot_fm_for(id: i32, a: f64) -> i32 {
+    if a > 1.0 && !is_foot_attr(id) {
+        20
+    } else {
+        12
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrCategory {
+    Technical,
+    Mental,
+    Physical,
+    Goalkeeping,
+    HiddenFoot,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AttrMeta {
+    pub id: i32,
+    pub en: &'static str,
+    pub zh_tw: &'static str,
+    pub zh_cn: &'static str,
+    pub ko: &'static str,
+    pub ja: &'static str,
+    pub category: AttrCategory,
+}
+
+/// All 54 modifiable FM27 attribute IDs (`15..=68`).
+/// Slots `0..=14` are locked positional ratings and must never be remapped.
+pub const KNOWN_ATTRS: &[AttrMeta] = &[
+    // Technical (14)
+    AttrMeta { id: 15, en: "Crossing",         zh_tw: "傳中",     zh_cn: "传中",     ko: "크로스",       ja: "クロス",           category: AttrCategory::Technical },
+    AttrMeta { id: 16, en: "Dribbling",        zh_tw: "盤帶",     zh_cn: "盘带",     ko: "드리블",       ja: "ドリブル",         category: AttrCategory::Technical },
+    AttrMeta { id: 17, en: "Finishing",        zh_tw: "射門",     zh_cn: "射门",     ko: "골 결정력",    ja: "決定力",           category: AttrCategory::Technical },
+    AttrMeta { id: 18, en: "Heading",          zh_tw: "頭球",     zh_cn: "头球",     ko: "헤더",         ja: "ヘディング",       category: AttrCategory::Technical },
+    AttrMeta { id: 19, en: "Long Shots",       zh_tw: "遠射",     zh_cn: "远射",     ko: "중거리 슛",    ja: "ロングシュート",   category: AttrCategory::Technical },
+    AttrMeta { id: 20, en: "Marking",          zh_tw: "盯人",     zh_cn: "盯人",     ko: "일대일 마크",  ja: "マーク",           category: AttrCategory::Technical },
+    AttrMeta { id: 22, en: "Passing",          zh_tw: "傳球",     zh_cn: "传球",     ko: "패스",         ja: "パス",             category: AttrCategory::Technical },
+    AttrMeta { id: 23, en: "Penalties",        zh_tw: "十二碼",   zh_cn: "点球",     ko: "페널티킥",     ja: "PK",               category: AttrCategory::Technical },
+    AttrMeta { id: 24, en: "Tackling",         zh_tw: "搶斷",     zh_cn: "抢断",     ko: "태클",         ja: "タックル",         category: AttrCategory::Technical },
+    AttrMeta { id: 37, en: "First Touch",      zh_tw: "停球",     zh_cn: "停球",     ko: "퍼스트 터치",  ja: "ファーストタッチ", category: AttrCategory::Technical },
+    AttrMeta { id: 38, en: "Technique",        zh_tw: "技術",     zh_cn: "技术",     ko: "개인기",       ja: "テクニック",       category: AttrCategory::Technical },
+    AttrMeta { id: 42, en: "Corners",          zh_tw: "角球",     zh_cn: "角球",     ko: "코너킥",       ja: "コーナーキック",   category: AttrCategory::Technical },
+    AttrMeta { id: 45, en: "Long Throws",      zh_tw: "界外球",   zh_cn: "界外球",   ko: "롱 스로인",    ja: "ロングスロー",     category: AttrCategory::Technical },
+    AttrMeta { id: 50, en: "Free Kick Taking", zh_tw: "自由球",   zh_cn: "任意球",   ko: "프리킥",       ja: "フリーキック",     category: AttrCategory::Technical },
+    // Mental (14)
+    AttrMeta { id: 21, en: "Off The Ball",     zh_tw: "無球跑動", zh_cn: "无球跑动", ko: "오프 더 볼",   ja: "オフ ザ ボール",   category: AttrCategory::Mental },
+    AttrMeta { id: 25, en: "Vision",           zh_tw: "視野",     zh_cn: "视野",     ko: "시야",         ja: "視野",             category: AttrCategory::Mental },
+    AttrMeta { id: 32, en: "Anticipation",     zh_tw: "預判",     zh_cn: "预判",     ko: "예측력",       ja: "予測力",           category: AttrCategory::Mental },
+    AttrMeta { id: 33, en: "Decisions",        zh_tw: "決斷",     zh_cn: "决断",     ko: "판단력",       ja: "判断力",           category: AttrCategory::Mental },
+    AttrMeta { id: 35, en: "Positioning",      zh_tw: "防守站位", zh_cn: "防守站位", ko: "위치 선정",    ja: "ポジショニング",   category: AttrCategory::Mental },
+    AttrMeta { id: 41, en: "Flair",            zh_tw: "才華",     zh_cn: "才华",     ko: "천재성",       ja: "ひらめき",         category: AttrCategory::Mental },
+    AttrMeta { id: 43, en: "Teamwork",         zh_tw: "團隊合作", zh_cn: "团队合作", ko: "팀워크",       ja: "チームワーク",     category: AttrCategory::Mental },
+    AttrMeta { id: 44, en: "Work Rate",        zh_tw: "工作投入", zh_cn: "工作投入", ko: "활동량",       ja: "運動量",           category: AttrCategory::Mental },
+    AttrMeta { id: 55, en: "Leadership",       zh_tw: "領導力",   zh_cn: "领导力",   ko: "리더십",       ja: "リーダーシップ",   category: AttrCategory::Mental },
+    AttrMeta { id: 58, en: "Bravery",          zh_tw: "勇敢",     zh_cn: "勇敢",     ko: "대담성",       ja: "勇敢さ",           category: AttrCategory::Mental },
+    AttrMeta { id: 60, en: "Aggression",       zh_tw: "侵略性",   zh_cn: "侵略性",   ko: "적극성",       ja: "積極性",           category: AttrCategory::Mental },
+    AttrMeta { id: 66, en: "Determination",    zh_tw: "決心",     zh_cn: "决心",     ko: "승부욕",       ja: "勝利意欲",         category: AttrCategory::Mental },
+    AttrMeta { id: 67, en: "Composure",        zh_tw: "鎮定",     zh_cn: "镇定",     ko: "침착성",       ja: "冷静さ",           category: AttrCategory::Mental },
+    AttrMeta { id: 68, en: "Concentration",    zh_tw: "集中",     zh_cn: "集中",     ko: "집중력",       ja: "集中力",           category: AttrCategory::Mental },
+    // Physical (8)
+    AttrMeta { id: 49, en: "Acceleration",     zh_tw: "爆發力",   zh_cn: "爆发力",   ko: "순간 속도",    ja: "加速力",           category: AttrCategory::Physical },
+    AttrMeta { id: 51, en: "Strength",         zh_tw: "強壯",     zh_cn: "强壮",     ko: "몸싸움",       ja: "強靭さ",           category: AttrCategory::Physical },
+    AttrMeta { id: 52, en: "Stamina",          zh_tw: "耐力",     zh_cn: "耐力",     ko: "지구력",       ja: "スタミナ",         category: AttrCategory::Physical },
+    AttrMeta { id: 53, en: "Pace",             zh_tw: "速度",     zh_cn: "速度",     ko: "주력",         ja: "スピード",         category: AttrCategory::Physical },
+    AttrMeta { id: 54, en: "Jumping Reach",    zh_tw: "彈跳",     zh_cn: "弹跳",     ko: "점프 거리",    ja: "ジャンプ到達点",   category: AttrCategory::Physical },
+    AttrMeta { id: 57, en: "Balance",          zh_tw: "平衡",     zh_cn: "平衡",     ko: "균형 감각",    ja: "バランス",         category: AttrCategory::Physical },
+    AttrMeta { id: 61, en: "Agility",          zh_tw: "靈活",     zh_cn: "灵活",     ko: "민첩성",       ja: "敏捷性",           category: AttrCategory::Physical },
+    AttrMeta { id: 65, en: "Natural Fitness",  zh_tw: "體質",     zh_cn: "体质",     ko: "타고난 체력",  ja: "健康さ",           category: AttrCategory::Physical },
+    // Goalkeeping (11)
+    AttrMeta { id: 26, en: "Handling",         zh_tw: "手控球",   zh_cn: "手控球",   ko: "볼 핸들링",    ja: "ハンドリング",     category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 27, en: "Aerial Reach",     zh_tw: "制空能力", zh_cn: "制空能力", ko: "공중 장악력",  ja: "空中リーチ",       category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 28, en: "Command Of Area",  zh_tw: "控制範圍", zh_cn: "控制范围", ko: "페널티박스 장악력", ja: "エリア支配力", category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 29, en: "Communication",    zh_tw: "指揮防守", zh_cn: "指挥防守", ko: "수비 조율",    ja: "コーチング",       category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 30, en: "Kicking",          zh_tw: "大腳開球", zh_cn: "大脚开球", ko: "골킥",         ja: "キック力",         category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 31, en: "Throwing",         zh_tw: "手拋球",   zh_cn: "手抛球",   ko: "스로잉",       ja: "スローイング",     category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 34, en: "One On Ones",      zh_tw: "一對一",   zh_cn: "一对一",   ko: "일대일 방어",  ja: "1対1",             category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 36, en: "Reflexes",         zh_tw: "反應",     zh_cn: "反应",     ko: "반사 신경",    ja: "反応",             category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 46, en: "Eccentricity",     zh_tw: "神經指數", zh_cn: "神经指数", ko: "기행",         ja: "奇抜さ",           category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 47, en: "Rushing Out",      zh_tw: "出擊傾向", zh_cn: "出击倾向", ko: "돌진 성향",    ja: "飛び出し",         category: AttrCategory::Goalkeeping },
+    AttrMeta { id: 48, en: "Punching",         zh_tw: "擊球傾向", zh_cn: "击球倾向", ko: "펀칭 빈도",    ja: "パンチング傾向",   category: AttrCategory::Goalkeeping },
+    // Hidden & Feet (7)
+    AttrMeta { id: 39, en: "Left Foot",        zh_tw: "左腳",     zh_cn: "左脚",     ko: "왼발",         ja: "左足",             category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 40, en: "Right Foot",       zh_tw: "右腳",     zh_cn: "右脚",     ko: "오른발",       ja: "右足",             category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 56, en: "Dirtiness",        zh_tw: "犯規傾向", zh_cn: "犯规倾向", ko: "더티 플레이",  ja: "ダーティーさ",     category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 59, en: "Consistency",      zh_tw: "穩定性",   zh_cn: "稳定性",   ko: "꾸준함",       ja: "安定感",           category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 62, en: "Important Matches",zh_tw: "大賽發揮", zh_cn: "大赛发挥", ko: "중요 경기 활약도", ja: "重要試合",     category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 63, en: "Injury Proneness", zh_tw: "受傷傾向", zh_cn: "受伤倾向", ko: "부상 빈도",    ja: "負傷しやすさ",     category: AttrCategory::HiddenFoot },
+    AttrMeta { id: 64, en: "Versatility",      zh_tw: "多面性",   zh_cn: "多面性",   ko: "다재다능함",   ja: "順応性",           category: AttrCategory::HiddenFoot },
+];
+
+pub fn attr_meta(id: i32) -> Option<&'static AttrMeta> {
+    KNOWN_ATTRS.iter().find(|a| a.id == id)
+}
+
+pub fn attr_en(id: i32) -> String {
+    attr_meta(id)
+        .map(|m| m.en.to_string())
+        .unwrap_or_else(|| format!("Attr #{id}"))
+}
+
+pub fn attr_name(id: i32, lang: Lang) -> String {
+    if let Some(m) = attr_meta(id) {
+        match lang {
+            Lang::ZhTw => m.zh_tw.to_string(),
+            Lang::ZhCn => m.zh_cn.to_string(),
+            Lang::En => m.en.to_string(),
+            Lang::Ko => m.ko.to_string(),
+            Lang::Ja => m.ja.to_string(),
+        }
+    } else {
+        match lang {
+            Lang::ZhTw => format!("自訂屬性 #{id}"),
+            Lang::ZhCn => format!("自定义属性 #{id}"),
+            Lang::En => format!("Attr #{id}"),
+            Lang::Ko => format!("사용자 속성 #{id}"),
+            Lang::Ja => format!("カスタム能力 #{id}"),
+        }
+    }
+}
+
+pub fn attr_matches_query(id: i32, query_lower: &str) -> bool {
+    if query_lower.is_empty() || id.to_string().contains(query_lower) {
+        return true;
+    }
+    if let Some(m) = attr_meta(id) {
+        m.en.to_lowercase().contains(query_lower)
+            || m.zh_tw.to_lowercase().contains(query_lower)
+            || m.zh_cn.to_lowercase().contains(query_lower)
+            || m.ko.to_lowercase().contains(query_lower)
+            || m.ja.to_lowercase().contains(query_lower)
+    } else {
+        false
+    }
+}
+
+pub fn attr_category(id: i32) -> AttrCategory {
+    attr_meta(id)
+        .map(|m| m.category)
+        .unwrap_or(AttrCategory::Custom)
+}

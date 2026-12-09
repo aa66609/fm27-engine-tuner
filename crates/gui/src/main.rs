@@ -1,0 +1,50 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod curve_canvas;
+mod engine;
+mod engine_i18n;
+mod i18n;
+mod model;
+mod packager;
+mod profiles;
+mod settings;
+mod tokens;
+mod ui_dossier;
+mod ui_modals;
+mod ui_scale;
+
+use app::TunerApp;
+use gpui::{
+    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+};
+
+fn main() {
+    let (app_settings, startup_lang) = settings::resolve_startup_lang();
+    let initial_title = settings::window_title_for_lang(startup_lang);
+
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1200.0), px(740.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(initial_title.into()),
+                    ..Default::default()
+                }),
+                focus: true,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| TunerApp::new(app_settings, startup_lang, window, cx)),
+        )
+        .expect("Failed to open main window");
+
+        cx.on_window_closed(|cx| {
+            cx.quit();
+        })
+        .detach();
+
+        cx.activate(true);
+    });
+}

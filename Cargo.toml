@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/native-hook",
+    "crates/gui",
+]
+default-members = ["crates/gui"]
+
+[profile.release]
+strip = "symbols"

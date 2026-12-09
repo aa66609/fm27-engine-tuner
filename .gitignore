@@ -1,0 +1,30 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Release outputs & compiled binaries (source-only public repository)
+/dist/
+*.dll
+*.exe
+
+# .NET / C# build outputs
+plugin/bin/
+plugin/obj/
+*.user
+.vs/
+
+# Private local analysis notes (kept out of public repository)
+docs/fm27-vanilla-engine-attributes.md
+
+# Local user settings, profiles, logs & backups
+settings.json
+*-settings.json
+*-profiles.json
+*.bak
+*.log
+
+# Editor / OS / local scratch
+.artideck/
+.DS_Store
+Thumbs.db

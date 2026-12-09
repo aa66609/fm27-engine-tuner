@@ -1,0 +1,19 @@
+[package]
+name = "fm27-engine-tuner"
+version = "2.1.0"
+edition = "2024"
+description = "FM27 Engine Tuner — Football Manager 27 match engine attribute tuner, visualizer, and standalone BepInEx mod packager built with Rust + GPUI"
+
+[[bin]]
+name = "fm27-engine-tuner"
+path = "src/main.rs"
+
+[features]
+bundle-plugin = []
+
+[dependencies]
+fm27-tuner-core = { path = "../core" }
+gpui = "0.2.2"
+zip = { version = "7.3.0", default-features = false, features = ["deflate"] }
+rfd = "0.15"
+anyhow = "1.0"
