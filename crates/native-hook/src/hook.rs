@@ -1,12 +1,17 @@
-//! Atomic single-slot `GAME_MATCH_BUILDER::vtable[20]` return wrapper with 69-byte layout
-//! sanity guard and zero hand-written assembly (full MSVC `.pdata` SEH unwind tables).
+//! Atomic single-slot vtable return wrappers with 69-byte layout sanity guard and zero
+//! hand-written assembly (full MSVC `.pdata` SEH unwind tables):
+//! - Plan A + `levers.cfg`: `GAME_MATCH_BUILDER::vtable[20]` (`0x184596750`, 10-arg Win64 ABI)
+//! - Plan B-2 (primary universal): `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`, 4-reg Win64 ABI)
+//! - Plan B-1 (watched fallback): `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`, 2-reg Win64 ABI)
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use crate::flair_boost::{self, PRESSING_MANAGER_MATCH_PTR_OFFSET, PlanBSource};
 use crate::hot_reload::HotConfig;
 use crate::logger::{self, Logger};
+use crate::star_gate;
 use crate::win32;
 
 /// Offset of the 69-byte match player attribute block inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
@@ -30,7 +35,26 @@ pub type Vtable20Fn = unsafe extern "system" fn(
     a10: u8,
 );
 
+/// Exact Win64 x64 ABI of `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`):
+/// 4 register args (`rcx = this`, `rdx = ctx`, `r8 = player`, `r9 = out_vec`), 0 stack args,
+/// 0 XMM args, `void` return. `*(usize*)(this + 0x08) == MATCH*`.
+pub type PressingVtable1Fn = unsafe extern "system" fn(
+    this: *mut u8,
+    ctx: *mut c_void,
+    player: *mut c_void,
+    out_vec: *mut c_void,
+);
+
+/// Exact Win64 x64 ABI of `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`):
+/// 2 register args (`rcx = listener`, `rdx = match_ptr`), 0 stack args, 0 XMM args, `void` return.
+pub type CommentaryVtable4Fn = unsafe extern "system" fn(
+    listener: *mut c_void,
+    match_ptr: *mut u8,
+);
+
 static ORIG_VTABLE20: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PRESSING_VT1: AtomicUsize = AtomicUsize::new(0);
+static ORIG_COMMENTARY_VT4: AtomicUsize = AtomicUsize::new(0);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static PLAYERS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
@@ -171,22 +195,24 @@ pub fn process_attr_block(
     }
 }
 
-/// Atomically patches ONLY `vtable[20]` (8 bytes) via `VirtualProtect` + `AtomicUsize::swap`,
+/// Atomically patches ONE 8-byte vtable slot via `VirtualProtect` + `AtomicUsize::swap`,
 /// restoring the original page protection immediately afterward.
-///
-/// # Safety
-/// `slot_addr` must be the valid 8-byte aligned address of `GAME_MATCH_BUILDER::vtable[20]`,
-/// and `orig_fn` must be its original valid executable function pointer.
 #[cfg(windows)]
-pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
+unsafe fn install_vtable_slot_hook(
+    slot_addr: usize,
+    orig_fn: usize,
+    orig_storage: &AtomicUsize,
+    wrapper_addr: usize,
+    label: &str,
+) -> Result<(), String> {
     if slot_addr == 0 || orig_fn == 0 || (slot_addr & (std::mem::align_of::<usize>() - 1)) != 0 {
         return Err(format!(
-            "invalid hook target (slot={slot_addr:#x}, orig={orig_fn:#x})"
+            "invalid {label} hook target (slot={slot_addr:#x}, orig={orig_fn:#x})"
         ));
     }
 
-    // Store original target with Release ordering BEFORE exposing `vtable20_wrapper`.
-    ORIG_VTABLE20.store(orig_fn, Ordering::Release);
+    // Store original target with Release ordering BEFORE exposing the wrapper.
+    orig_storage.store(orig_fn, Ordering::Release);
 
     let slot_ptr = slot_addr as *mut c_void;
     let mut old_protect: u32 = 0;
@@ -200,11 +226,10 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
     };
     if ok == 0 {
         return Err(format!(
-            "VirtualProtect(PAGE_READWRITE) failed for vtable[20] at {slot_addr:#x}"
+            "VirtualProtect(PAGE_READWRITE) failed for {label} at {slot_addr:#x}"
         ));
     }
 
-    let wrapper_addr = vtable20_wrapper as *const () as usize;
     let prev = unsafe {
         let atomic_slot = &*(slot_addr as *const AtomicUsize);
         atomic_slot.swap(wrapper_addr, Ordering::AcqRel)
@@ -221,18 +246,73 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
     };
     if restore_ok == 0 {
         logger::warn(&format!(
-            "VirtualProtect restore returned 0 for vtable[20] at {slot_addr:#x}"
+            "VirtualProtect restore returned 0 for {label} at {slot_addr:#x}"
         ));
     }
 
     if prev != orig_fn && prev != wrapper_addr {
-        ORIG_VTABLE20.store(prev, Ordering::Release);
+        orig_storage.store(prev, Ordering::Release);
         logger::warn(&format!(
-            "vtable[20] changed concurrently during patch (expected {orig_fn:#x}, observed {prev:#x})"
+            "{label} changed concurrently during patch (expected {orig_fn:#x}, observed {prev:#x})"
         ));
     }
 
     Ok(())
+}
+
+/// Atomically patches ONLY `GAME_MATCH_BUILDER::vtable[20]` (8 bytes).
+///
+/// # Safety
+/// `slot_addr` must be the valid 8-byte aligned address of `GAME_MATCH_BUILDER::vtable[20]`,
+/// and `orig_fn` must be its original valid executable function pointer.
+#[cfg(windows)]
+pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
+    unsafe {
+        install_vtable_slot_hook(
+            slot_addr,
+            orig_fn,
+            &ORIG_VTABLE20,
+            vtable20_wrapper as *const () as usize,
+            "GAME_MATCH_BUILDER::vtable[20]",
+        )
+    }
+}
+
+/// Atomically patches ONLY `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (Plan B-2 primary).
+///
+/// # Safety
+/// `slot_addr` must be the valid 8-byte aligned address of `vtable[1]`, and `orig_fn` its original target.
+#[cfg(windows)]
+pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
+    unsafe {
+        install_vtable_slot_hook(
+            slot_addr,
+            orig_fn,
+            &ORIG_PRESSING_VT1,
+            vtable_pressing1_wrapper as *const () as usize,
+            "MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]",
+        )
+    }
+}
+
+/// Atomically patches ONLY `COMMENTARY_SYSTEM::vtable[4]` (Plan B-1 watched-match fallback).
+///
+/// # Safety
+/// `slot_addr` must be the valid 8-byte aligned address of `vtable[4]`, and `orig_fn` its original target.
+#[cfg(windows)]
+pub unsafe fn install_commentary_vtable4_hook(
+    slot_addr: usize,
+    orig_fn: usize,
+) -> Result<(), String> {
+    unsafe {
+        install_vtable_slot_hook(
+            slot_addr,
+            orig_fn,
+            &ORIG_COMMENTARY_VT4,
+            vtable_commentary4_wrapper as *const () as usize,
+            "COMMENTARY_SYSTEM::vtable[4]",
+        )
+    }
 }
 
 /// Compiler-emitted 10-argument Win64 return wrapper for `GAME_MATCH_BUILDER::vtable[20]`.
@@ -288,12 +368,132 @@ fn post_vtable20_return(playing_data: *mut u8) {
     unsafe {
         std::ptr::copy_nonoverlapping(block_ptr, buf.as_mut_ptr(), ATTR_BLOCK_LEN);
     }
+    let vanilla_snapshot = buf;
 
     let outcome = process_attr_block(&mut buf, &DISABLED, hot_config, &PLAYERS_REMAPPED, None);
     if matches!(outcome, ProcessOutcome::Remapped { .. }) {
+        #[cfg(windows)]
+        if !win32::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN) {
+            return;
+        }
         unsafe {
             std::ptr::copy_nonoverlapping(buf.as_ptr(), block_ptr, ATTR_BLOCK_LEN);
         }
+    }
+
+    // Plan A Star Flair Gate: evaluates strictly on pre-remap `vanilla_snapshot` so
+    // `levers.cfg` Technique/Flair remaps never corrupt eligibility; writes signed i8
+    // Flair floor (`<= 100`) and match-scoped PPM bits onto `playing_data`.
+    if !DISABLED.load(Ordering::Acquire)
+        && matches!(
+            outcome,
+            ProcessOutcome::Remapped { .. } | ProcessOutcome::NoActiveRules
+        )
+    {
+        let cfg = hot_config.get_active();
+        if cfg.star_flair.is_enabled() {
+            unsafe {
+                let _ = star_gate::apply_plan_a_star_gate_to_playing_data(
+                    playing_data,
+                    &vanilla_snapshot,
+                    &cfg.star_flair,
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// Compiler-emitted 4-register Win64 return wrapper for Plan B-2
+/// `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`).
+unsafe extern "system" fn vtable_pressing1_wrapper(
+    this: *mut u8,
+    ctx: *mut c_void,
+    player: *mut c_void,
+    out_vec: *mut c_void,
+) {
+    let orig_addr = ORIG_PRESSING_VT1.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+
+    let orig: PressingVtable1Fn = unsafe { std::mem::transmute(orig_addr) };
+    unsafe {
+        orig(this, ctx, player, out_vec);
+    }
+
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        post_pressing_vtable1_return(this);
+    }));
+}
+
+fn post_pressing_vtable1_return(this: *mut u8) {
+    if DISABLED.load(Ordering::Acquire) || this.is_null() || (this as usize) < 0x10000 {
+        return;
+    }
+    let Some(hot_config) = HOT_CONFIG.get() else {
+        return;
+    };
+    let cfg = hot_config.get_active();
+    if !cfg.star_flair.mode.uses_plan_b2() {
+        return;
+    }
+
+    let match_ptr_slot = unsafe { this.add(PRESSING_MANAGER_MATCH_PTR_OFFSET) };
+    #[cfg(windows)]
+    if !win32::is_range_readable(match_ptr_slot as usize, std::mem::size_of::<usize>()) {
+        return;
+    }
+    let match_ptr = unsafe { std::ptr::read_unaligned(match_ptr_slot as *const usize) as *mut u8 };
+    unsafe {
+        let _ = flair_boost::apply_plan_b_to_match(
+            match_ptr,
+            &cfg.star_flair,
+            PlanBSource::B2Pressing,
+            None,
+        );
+    }
+}
+
+/// Compiler-emitted 2-register Win64 return wrapper for Plan B-1
+/// `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`).
+unsafe extern "system" fn vtable_commentary4_wrapper(
+    listener: *mut c_void,
+    match_ptr: *mut u8,
+) {
+    let orig_addr = ORIG_COMMENTARY_VT4.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+
+    let orig: CommentaryVtable4Fn = unsafe { std::mem::transmute(orig_addr) };
+    unsafe {
+        orig(listener, match_ptr);
+    }
+
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        post_commentary_vtable4_return(match_ptr);
+    }));
+}
+
+fn post_commentary_vtable4_return(match_ptr: *mut u8) {
+    if DISABLED.load(Ordering::Acquire) || match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
+        return;
+    }
+    let Some(hot_config) = HOT_CONFIG.get() else {
+        return;
+    };
+    let cfg = hot_config.get_active();
+    if !cfg.star_flair.mode.uses_plan_b1() {
+        return;
+    }
+    unsafe {
+        let _ = flair_boost::apply_plan_b_to_match(
+            match_ptr,
+            &cfg.star_flair,
+            PlanBSource::B1Commentary,
+            None,
+        );
     }
 }
 
@@ -578,5 +778,70 @@ mod tests {
         assert_eq!(players_remapped(), before_count + 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_b2_pressing_and_plan_b1_commentary_wrappers_forward_exact_args() {
+        use std::sync::Mutex;
+
+        static B2_CAPTURED: Mutex<Option<(usize, usize, usize, usize)>> = Mutex::new(None);
+        static B1_CAPTURED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+        unsafe extern "system" fn fake_pressing_vt1(
+            this: *mut u8,
+            ctx: *mut c_void,
+            player: *mut c_void,
+            out_vec: *mut c_void,
+        ) {
+            *B2_CAPTURED.lock().unwrap() =
+                Some((this as usize, ctx as usize, player as usize, out_vec as usize));
+        }
+
+        unsafe extern "system" fn fake_commentary_vt4(
+            listener: *mut c_void,
+            match_ptr: *mut u8,
+        ) {
+            *B1_CAPTURED.lock().unwrap() = Some((listener as usize, match_ptr as usize));
+        }
+
+        let mut pressing_vt = [0xCAFE_0000usize; 6];
+        let orig_b2 = fake_pressing_vt1 as *const () as usize;
+        pressing_vt[1] = orig_b2;
+        unsafe { install_pressing_vtable1_hook((&pressing_vt[1] as *const usize) as usize, orig_b2) }
+            .expect("B-2 slot patch must succeed");
+        assert_eq!(pressing_vt[0], 0xCAFE_0000);
+        assert_eq!(pressing_vt[1], vtable_pressing1_wrapper as *const () as usize);
+        assert_eq!(pressing_vt[2], 0xCAFE_0000);
+
+        let mut fake_mgr = [0usize; 4]; // this + 0x08 == 0 (null match ptr -> safe skip)
+        let b2_fn: PressingVtable1Fn = unsafe { std::mem::transmute(pressing_vt[1]) };
+        unsafe {
+            b2_fn(
+                fake_mgr.as_mut_ptr() as *mut u8,
+                0x1111 as *mut c_void,
+                0x2222 as *mut c_void,
+                0x3333 as *mut c_void,
+            );
+        }
+        assert_eq!(
+            *B2_CAPTURED.lock().unwrap(),
+            Some((fake_mgr.as_ptr() as usize, 0x1111, 0x2222, 0x3333))
+        );
+
+        let mut comm_vt = [0xBEEF_0000usize; 8];
+        let orig_b1 = fake_commentary_vt4 as *const () as usize;
+        comm_vt[4] = orig_b1;
+        unsafe { install_commentary_vtable4_hook((&comm_vt[4] as *const usize) as usize, orig_b1) }
+            .expect("B-1 slot patch must succeed");
+        assert_eq!(comm_vt[3], 0xBEEF_0000);
+        assert_eq!(comm_vt[4], vtable_commentary4_wrapper as *const () as usize);
+        assert_eq!(comm_vt[5], 0xBEEF_0000);
+
+        let b1_fn: CommentaryVtable4Fn = unsafe { std::mem::transmute(comm_vt[4]) };
+        unsafe {
+            b1_fn(0x4444 as *mut c_void, std::ptr::null_mut());
+        }
+        assert_eq!(*B1_CAPTURED.lock().unwrap(), Some((0x4444, 0)));
     }
 }

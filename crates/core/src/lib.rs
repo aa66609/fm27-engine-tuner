@@ -1,6 +1,7 @@
 pub mod attrs;
 pub mod lang;
 pub mod presets;
+pub mod star_flair;
 
 pub use attrs::{
     AttrCategory, AttrMeta, ENGINE_MAX_RAW, KNOWN_ATTRS, MAX_ATTR_ID, MAX_MIX_RULES, MIN_ATTR_ID,
@@ -9,6 +10,10 @@ pub use attrs::{
 };
 pub use lang::Lang;
 pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};
+pub use star_flair::{
+    ALLOWED_STAR_PPM_MASK, MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED, PPM_BIT_PMOK,
+    PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT, StarFlairConfig, StarFlairMode, StarTierRule,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,6 +137,8 @@ pub struct LeverConfig {
     pub order: Vec<i32>,
     pub channels: BTreeMap<i32, ChannelRule>,
     pub header_note: String,
+    /// Optional Star-only Flair Gate (Plan A) & stateless `eff_flair` breakthrough (Plan B).
+    pub star_flair: StarFlairConfig,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -202,6 +209,7 @@ impl LeverConfig {
                 order: Vec::new(),
                 channels: BTreeMap::new(),
                 header_note: "FM27 Engine Tuner — Vanilla Off (no active rules)".to_string(),
+                star_flair: StarFlairConfig::default(),
             },
         }
     }
@@ -214,6 +222,7 @@ impl LeverConfig {
         let mut channels: BTreeMap<i32, ChannelRule> = BTreeMap::new();
         let mut mix_count = 0usize;
         let mut header_note = "FM27 Engine Tuner — Custom".to_string();
+        let mut star_flair = StarFlairConfig::default();
 
         for (line_idx, raw_line) in text.lines().enumerate() {
             let trimmed = raw_line.trim();
@@ -266,6 +275,16 @@ impl LeverConfig {
                         mix_count += 1;
                     }
                 }
+            } else if parts.len() >= 2 && parts[0] == "star_flair_mode" {
+                if let Some(mode) = StarFlairMode::parse_token(parts[1]) {
+                    star_flair.mode = mode;
+                }
+            } else if parts.len() == 10 && parts[0] == "star_flair_tier" {
+                if let Ok((tier_num, rule)) = star_flair::parse_star_tier_directive(&parts) {
+                    if let Some(slot) = star_flair.tier_mut(tier_num) {
+                        *slot = rule;
+                    }
+                }
             }
         }
 
@@ -273,6 +292,7 @@ impl LeverConfig {
             order,
             channels,
             header_note,
+            star_flair,
         }
     }
 
@@ -510,6 +530,9 @@ impl LeverConfig {
             });
         }
 
+        self.star_flair
+            .validate_lang(lang, &mut rep.errors, &mut rep.warnings);
+
         rep
     }
 
@@ -535,6 +558,7 @@ impl LeverConfig {
                 ));
             }
         }
+        out.push_str(&self.star_flair.serialize_lines(false));
         out
     }
 
@@ -595,6 +619,7 @@ impl LeverConfig {
             }
         }
 
+        out.push_str(&self.star_flair.serialize_lines(true));
         out
     }
 
@@ -989,7 +1014,7 @@ impl LeverConfig {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.channels.values().all(ChannelRule::is_empty)
+        self.channels.values().all(ChannelRule::is_empty) && !self.star_flair.is_enabled()
     }
 
     pub fn active_channel_count(&self) -> usize {
@@ -1000,7 +1025,8 @@ impl LeverConfig {
         self.channels
             .values()
             .map(|ch| ch.mixes.len() + usize::from(ch.remap.is_some()))
-            .sum()
+            .sum::<usize>()
+            + usize::from(self.star_flair.is_enabled())
     }
 
     /// Updates a channel's gap multiplier `a` around its FM 27.2.0 dual-anchor pivot
@@ -1056,6 +1082,7 @@ impl LeverConfig {
         let mut mix_count = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut header_note = "FM27 Engine Tuner — Imported".to_string();
+        let mut star_flair = StarFlairConfig::default();
 
         let check_id = |line_no: usize, id: i32, errs: &mut Vec<String>| -> bool {
             if (0..MIN_ATTR_ID).contains(&id) {
@@ -1269,13 +1296,38 @@ impl LeverConfig {
                     }
                     channels.entry(attr).or_default().remap = Some(RemapRule { a, b, lo, hi });
                 }
+                "star_flair_mode" => {
+                    if parts.len() != 2 {
+                        errors.push(format!(
+                            "Line {line_no}: expected `star_flair_mode <off|plan_a|plan_b_auto|plan_b2|plan_b1>`."
+                        ));
+                        continue;
+                    }
+                    match StarFlairMode::parse_token(parts[1]) {
+                        Some(mode) => star_flair.mode = mode,
+                        None => errors.push(format!(
+                            "Line {line_no}: unknown star_flair_mode \"{}\" (allowed: off, plan_a, plan_b_auto, plan_b2, plan_b1).",
+                            parts[1]
+                        )),
+                    }
+                }
+                "star_flair_tier" => {
+                    match star_flair::parse_star_tier_directive(&parts) {
+                        Ok((tier_num, rule)) => {
+                            if let Some(slot) = star_flair.tier_mut(tier_num) {
+                                *slot = rule;
+                            }
+                        }
+                        Err(msg) => errors.push(format!("Line {line_no}: {msg}")),
+                    }
+                }
                 other => {
                     errors.push(match lang {
-                        Lang::ZhTw => format!("第 {line_no} 行：無法辨識的指令「{other}」，只接受 mix 或 remap。"),
-                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令「{other}」，只接受 mix 或 remap。"),
-                        Lang::En => format!("Line {line_no}: unrecognized directive \"{other}\" (only `mix` and `remap` are allowed)."),
-                        Lang::Ko => format!("{line_no}번째 줄: 알 수 없는 명령어 \"{other}\" (mix 또는 remap만 허용)."),
-                        Lang::Ja => format!("{line_no}行目：不明な命令「{other}」（mix または remap のみ有効）。"),
+                        Lang::ZhTw => format!("第 {line_no} 行：無法辨識的指令「{other}」，只接受 mix、remap、star_flair_mode 或 star_flair_tier。"),
+                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令「{other}」，只接受 mix、remap、star_flair_mode 或 star_flair_tier。"),
+                        Lang::En => format!("Line {line_no}: unrecognized directive \"{other}\" (only `mix`, `remap`, `star_flair_mode`, and `star_flair_tier` are allowed)."),
+                        Lang::Ko => format!("{line_no}번째 줄: 알 수 없는 명령어 \"{other}\" (mix, remap, star_flair_mode, star_flair_tier만 허용)."),
+                        Lang::Ja => format!("{line_no}行目：不明な命令「{other}」（mix / remap / star_flair_mode / star_flair_tier のみ有効）。"),
                     });
                 }
             }
@@ -1286,6 +1338,7 @@ impl LeverConfig {
                 order,
                 channels,
                 header_note,
+                star_flair,
             })
         } else {
             Err(errors)
@@ -1896,5 +1949,58 @@ mod tests {
             Some(RemapRule { a: 0.85, b: 9.0, lo: 1, hi: 100 })
         );
         assert!(!pace_exp.is_channel_modified_from(53, &bal));
+    }
+
+    #[test]
+    fn star_flair_directives_roundtrip_validate_and_reject_unsafe_eff_above_100() {
+        // Default Balanced emits zero star_flair lines (100% backward compatible).
+        let bal = LeverConfig::balanced();
+        assert!(!bal.star_flair.is_enabled());
+        assert!(!bal.serialize().contains("star_flair_"));
+
+        // Valid Plan A and Plan B directives parse strictly and round-trip identically.
+        let txt = "\
+star_flair_mode plan_b_auto
+star_flair_tier 1 145 6500 or 75 75 80 45 none
+star_flair_tier 2 158 7200 and 82 80 88 65 PMtt,PMoo
+star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
+";
+        let cfg = LeverConfig::parse_strict(txt).expect("valid star_flair config");
+        assert!(!cfg.is_empty());
+        assert_eq!(cfg.active_rule_count(), 1);
+        assert_eq!(cfg.star_flair.mode, StarFlairMode::PlanBAuto);
+        assert!(cfg.star_flair.mode.uses_plan_b2());
+        assert!(cfg.star_flair.mode.uses_plan_b1());
+        assert_eq!(cfg.star_flair.t3.plan_b_eff_flair, 90);
+        assert_eq!(
+            cfg.star_flair.t3.ppm_mask,
+            PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO
+        );
+
+        let serialized = cfg.serialize();
+        let reparsed = LeverConfig::parse_strict(&serialized).expect("round-trip must parse");
+        assert_eq!(reparsed.star_flair, cfg.star_flair);
+        assert!(reparsed.has_same_rules(&cfg));
+        assert!(!reparsed.validate().has_errors());
+
+        // Plan B eff_flair > 100 MUST be rejected strictly (prevents Flair_rolled >= 120 overflow!).
+        let unsafe_eff = "\
+star_flair_mode plan_b_auto
+star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
+";
+        let errs = LeverConfig::parse_strict(unsafe_eff)
+            .expect_err("plan_b_eff > 100 must be rejected");
+        assert!(errs[0].contains("100"), "unexpected error: {:?}", errs);
+
+        // PMro opt-in parses cleanly and emits a validation warning when enabled.
+        let pmro_cfg = LeverConfig::parse_strict(
+            "star_flair_mode plan_a\nstar_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMro\n",
+        )
+        .expect("PMro opt-in must parse");
+        assert_eq!(pmro_cfg.star_flair.mode, StarFlairMode::PlanA);
+        assert!(!pmro_cfg.star_flair.mode.uses_plan_b());
+        let rep = pmro_cfg.validate();
+        assert!(!rep.has_errors());
+        assert!(!rep.warnings.is_empty(), "PMro should emit an AI warning");
     }
 }

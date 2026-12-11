@@ -86,6 +86,20 @@ pub fn is_readable_protect(protect: u32) -> bool {
     )
 }
 
+/// Returns `true` if a Win32 memory protection value permits safe writing without triggering
+/// access violations or guard-page faults.
+#[inline]
+pub fn is_writable_protect(protect: u32) -> bool {
+    if protect == 0 || (protect & PAGE_GUARD) != 0 || (protect & PAGE_NOACCESS) != 0 {
+        return false;
+    }
+    let base = protect & 0xFF;
+    matches!(
+        base,
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+    )
+}
+
 /// Returns `true` if a Win32 memory protection value marks executable memory.
 #[inline]
 pub fn is_executable_protect(protect: u32) -> bool {
@@ -123,6 +137,44 @@ pub fn is_range_readable(start: usize, len: usize) -> bool {
             return false;
         }
         if mbi.state != MEM_COMMIT || !is_readable_protect(mbi.protect) {
+            return false;
+        }
+        let region_base = mbi.base_address as usize;
+        let Some(region_end) = region_base.checked_add(mbi.region_size) else {
+            return false;
+        };
+        if region_end <= cursor {
+            return false;
+        }
+        cursor = region_end;
+    }
+    true
+}
+
+/// Verifies via `VirtualQuery` that every virtual memory region covering `[start, start + len)`
+/// is `MEM_COMMIT` and writable (no `PAGE_READONLY` / `PAGE_GUARD` / `PAGE_NOACCESS`).
+#[cfg(windows)]
+pub fn is_range_writable(start: usize, len: usize) -> bool {
+    if start == 0 || len == 0 {
+        return false;
+    }
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    let mut cursor = start;
+    while cursor < end {
+        let mut mbi = MemoryBasicInformation::default();
+        let ret = unsafe {
+            VirtualQuery(
+                cursor as *const c_void,
+                &mut mbi,
+                std::mem::size_of::<MemoryBasicInformation>(),
+            )
+        };
+        if ret == 0 || mbi.region_size == 0 {
+            return false;
+        }
+        if mbi.state != MEM_COMMIT || !is_writable_protect(mbi.protect) {
             return false;
         }
         let region_base = mbi.base_address as usize;
@@ -204,4 +256,34 @@ pub fn is_address_executable(addr: usize) -> bool {
         )
     };
     ret != 0 && mbi.state == MEM_COMMIT && is_executable_protect(mbi.protect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writable_protect_allows_rw_and_rejects_ro_guard_noaccess() {
+        assert!(is_writable_protect(PAGE_READWRITE));
+        assert!(is_writable_protect(PAGE_WRITECOPY));
+        assert!(is_writable_protect(PAGE_EXECUTE_READWRITE));
+        assert!(is_writable_protect(PAGE_EXECUTE_WRITECOPY));
+        assert!(!is_writable_protect(PAGE_READONLY));
+        assert!(!is_writable_protect(PAGE_EXECUTE_READ));
+        assert!(!is_writable_protect(PAGE_NOACCESS));
+        assert!(!is_writable_protect(PAGE_READWRITE | PAGE_GUARD));
+        assert!(!is_writable_protect(0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn is_range_writable_accepts_heap_and_rejects_null_and_readonly_code() {
+        let buf = vec![0u8; 64];
+        assert!(is_range_writable(buf.as_ptr() as usize, buf.len()));
+        assert!(!is_range_writable(0, 8));
+        assert!(!is_range_writable(buf.as_ptr() as usize, 0));
+        // Function pointer in `.text` is executable/readable, not writable.
+        let fn_addr = is_writable_protect as *const () as usize;
+        assert!(!is_range_writable(fn_addr, 4));
+    }
 }

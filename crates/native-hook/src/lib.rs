@@ -4,10 +4,12 @@
 //! - [`fm27_hook_start`]
 //! - [`fm27_hook_players_remapped`]
 
+pub mod flair_boost;
 pub mod hook;
 pub mod hot_reload;
 pub mod logger;
 pub mod rtti;
+pub mod star_gate;
 pub mod win32;
 
 use std::path::PathBuf;
@@ -97,8 +99,14 @@ pub unsafe extern "C" fn fm27_hook_start(
                 cfg_path.display()
             ));
         } else {
+            let sf_mode = hot_cfg.get_active().star_flair.mode;
+            let sf_suffix = if sf_mode.is_enabled() {
+                format!(" | star_flair={}", sf_mode.as_str())
+            } else {
+                String::new()
+            };
             logger::info(&format!(
-                "Loaded {} ({} channels, {} rules)",
+                "Loaded {} ({} channels, {} rules){sf_suffix}",
                 cfg_path.display(),
                 summary.active_channels,
                 summary.active_rules
@@ -132,6 +140,19 @@ pub unsafe extern "C" fn fm27_hook_players_remapped() -> u64 {
     hook::players_remapped()
 }
 
+/// Returns the total number of star players upgraded by Plan A (`vtable[20]`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fm27_hook_star_players_gated() -> u64 {
+    star_gate::star_players_gated()
+}
+
+/// Returns the total number of Plan B `eff_flair` lifts (`B-2 pressing + B-1 commentary`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fm27_hook_plan_b_boosts() -> u64 {
+    let st = flair_boost::plan_b_stats();
+    st.b2_boosts.saturating_add(st.b1_fallback_boosts)
+}
+
 fn worker_main() {
     #[cfg(windows)]
     {
@@ -160,13 +181,65 @@ fn worker_main() {
         {
             Ok(()) => {
                 logger::info(&format!(
-                    "Hook installed on GAME_MATCH_BUILDER vtable[20] (slot={:#x}, orig={:#x}) — hot-reload enabled (1000ms)",
+                    "Hook installed on GAME_MATCH_BUILDER vtable[20] (slot={:#x}, orig={:#x}) — Plan A & levers.cfg hot-reload enabled (1000ms)",
                     target.vtable20_slot_addr, target.orig_fn_addr
                 ));
             }
             Err(e) => {
                 logger::error(&format!(
                     "Failed to install vtable[20] hook — exiting cleanly: {e}"
+                ));
+                return;
+            }
+        }
+
+        // Optional Plan B-2 primary hook (universal + zero 480-tick refresh gap).
+        // Non-fatal if absent on a future game update: Plan A & levers.cfg remain 100% active.
+        match unsafe {
+            rtti::locate_pressing_vtable1_in_image(target.module_base, win32::is_address_executable)
+        } {
+            Ok(b2) => {
+                match unsafe { hook::install_pressing_vtable1_hook(b2.slot_addr, b2.orig_fn_addr) }
+                {
+                    Ok(()) => logger::info(&format!(
+                        "Plan B-2 hook installed on MATCH_PRESSING_MANAGER_DEFENDER::vtable[1] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
+                        b2.vtable_addr, b2.slot_addr, b2.orig_fn_rva
+                    )),
+                    Err(e) => logger::warn(&format!(
+                        "Optional Plan B-2 hook patch failed (Plan A unaffected): {e}"
+                    )),
+                }
+            }
+            Err(diag) => {
+                logger::warn(&format!(
+                    "Optional Plan B-2 RTTI not located (Plan A unaffected): {diag}"
+                ));
+            }
+        }
+
+        // Optional Plan B-1 watched-match fallback hook (safety net when B-2 is absent or in plan_b1 mode).
+        match unsafe {
+            rtti::locate_commentary_vtable4_in_image(
+                target.module_base,
+                win32::is_address_executable,
+            )
+        } {
+            Ok(b1) => {
+                match unsafe {
+                    hook::install_commentary_vtable4_hook(b1.slot_addr, b1.orig_fn_addr)
+                } {
+                    Ok(()) => logger::info(&format!(
+                        "Plan B-1 fallback hook installed on COMMENTARY_SYSTEM::vtable[4] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
+                        b1.vtable_addr, b1.slot_addr, b1.orig_fn_rva
+                    )),
+                    Err(e) => logger::warn(&format!(
+                        "Optional Plan B-1 hook patch failed (Plan A unaffected): {e}"
+                    )),
+                }
+            }
+            Err(diag) => {
+                logger::warn(&format!(
+                    "Optional Plan B-1 RTTI not located (Plan A unaffected): {diag}"
                 ));
             }
         }

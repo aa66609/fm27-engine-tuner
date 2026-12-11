@@ -179,6 +179,11 @@ impl HotConfig {
             Ok(new_cfg) => {
                 let channels = new_cfg.active_channel_count();
                 let rules = new_cfg.active_rule_count();
+                let sf_suffix = if new_cfg.star_flair.is_enabled() {
+                    format!(" | star_flair={}", new_cfg.star_flair.mode.as_str())
+                } else {
+                    String::new()
+                };
                 guard.active = Arc::new(new_cfg);
                 if rules == 0 {
                     emit_info(
@@ -188,7 +193,9 @@ impl HotConfig {
                 } else {
                     emit_info(
                         custom_logger,
-                        &format!("Hot-reloaded levers.cfg ({channels} channels, {rules} rules)"),
+                        &format!(
+                            "Hot-reloaded levers.cfg ({channels} channels, {rules} rules){sf_suffix}"
+                        ),
                     );
                 }
             }
