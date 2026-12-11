@@ -15,7 +15,11 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fm27_tuner_core::{ALLOWED_STAR_PPM_MASK, StarFlairConfig, StarTierRule};
+/// Star tier enum, defined next to the tier predicates in the core crate.
+pub use fm27_tuner_core::StarTier;
+use fm27_tuner_core::{
+    STAR_ATTR_IDX_FLAIR, STAR_ATTR_IDX_GK_POS, STAR_ATTR_IDX_TECHNIQUE, StarFlairConfig,
+};
 
 use crate::hook::{ATTR_BLOCK_LEN, ATTR_BLOCK_OFFSET, LayoutCheck, check_attr_block_layout};
 use crate::logger::{self, Logger};
@@ -23,9 +27,9 @@ use crate::logger::{self, Logger};
 use crate::win32;
 
 /// Attribute indices inside the 69-byte block at `playing_data + 0x1A0`.
-pub const ATTR_IDX_GK_POS: usize = 0; // playing_data + 0x1A0 (1..=20, never remapped)
-pub const ATTR_IDX_TECHNIQUE: usize = 38; // playing_data + 0x1C6 (1..=100 vanilla)
-pub const ATTR_IDX_FLAIR: usize = 41; // playing_data + 0x1C9 (1..=100 vanilla; signed i8 live)
+pub const ATTR_IDX_GK_POS: usize = STAR_ATTR_IDX_GK_POS; // 0: playing_data + 0x1A0 (1..=20, never remapped)
+pub const ATTR_IDX_TECHNIQUE: usize = STAR_ATTR_IDX_TECHNIQUE; // 38: playing_data + 0x1C6 (1..=100 vanilla)
+pub const ATTR_IDX_FLAIR: usize = STAR_ATTR_IDX_FLAIR; // 41: playing_data + 0x1C9 (1..=100 vanilla; signed i8 live)
 
 /// Verified extended offsets inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
 pub const PPM_BITMASK_OFFSET: usize = 0xE88; // u64 -> MATCH_PLAYER + 0x1168
@@ -35,39 +39,8 @@ pub const CA_OFFSET: usize = 0xF68; // u16 (1..=200) -> MATCH_PLAYER + 0x1248
 
 static STAR_PLAYERS_GATED: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StarTier {
-    None = 0,
-    T1 = 1,
-    T2 = 2,
-    T3 = 3,
-}
-
-impl StarTier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::T1 => "T1",
-            Self::T2 => "T2",
-            Self::T3 => "T3",
-        }
-    }
-}
-
 pub fn star_players_gated() -> u64 {
     STAR_PLAYERS_GATED.load(Ordering::Relaxed)
-}
-
-#[inline]
-fn tier_matches(spec: &StarTierRule, vflair: u8, vtech: u8, ca: u16, current_rep: u16) -> bool {
-    if vflair < spec.min_flair_raw || vtech < spec.min_technique_raw {
-        return false;
-    }
-    if spec.require_both_ca_rep {
-        ca >= spec.min_ca && current_rep >= spec.min_reputation
-    } else {
-        ca >= spec.min_ca || current_rep >= spec.min_reputation
-    }
 }
 
 /// Evaluates T3 -> T2 -> T1 strictly on pre-remap `vanilla_attrs`, excludes GKs (`buf[0] >= 15`),
@@ -75,6 +48,9 @@ fn tier_matches(spec: &StarTierRule, vflair: u8, vtech: u8, ca: u16, current_rep
 /// + signed `i8` live Flair floor (`<= 100`).
 ///
 /// Returns `(matched_tier, mutated)` where `mutated == true` iff at least one byte/bit changed.
+///
+/// Mode, goalkeeper, sanity and tier selection, plus the floor / PPM arithmetic, are the pure
+/// functions in `fm27_tuner_core::star_flair` (shared with the GUI preview).
 pub fn apply_plan_a_star_gate_live(
     cfg: &StarFlairConfig,
     vanilla_attrs: &[u8; ATTR_BLOCK_LEN],
@@ -84,43 +60,25 @@ pub fn apply_plan_a_star_gate_live(
     pa: u16,
     current_rep: u16,
 ) -> (StarTier, bool) {
-    if !cfg.is_enabled() || check_attr_block_layout(vanilla_attrs) != LayoutCheck::Valid {
+    if check_attr_block_layout(vanilla_attrs) != LayoutCheck::Valid {
         return (StarTier::None, false);
     }
-    // Hard Goalkeeper exclusion: position byte 0 is NEVER remapped by levers.cfg.
-    if vanilla_attrs[ATTR_IDX_GK_POS] >= 15 {
-        return (StarTier::None, false);
-    }
-    // Sanity-check REAL CA (+0xF68), PA (+0xF4C), and Current Reputation (+0xF66).
-    if ca == 0 || pa == 0 || ca > pa || pa > 200 || current_rep > 10_000 {
-        return (StarTier::None, false);
-    }
-
-    let vflair = vanilla_attrs[ATTR_IDX_FLAIR];
-    let vtech = vanilla_attrs[ATTR_IDX_TECHNIQUE];
-    let (tier, spec) = if tier_matches(&cfg.t3, vflair, vtech, ca, current_rep) {
-        (StarTier::T3, &cfg.t3)
-    } else if tier_matches(&cfg.t2, vflair, vtech, ca, current_rep) {
-        (StarTier::T2, &cfg.t2)
-    } else if tier_matches(&cfg.t1, vflair, vtech, ca, current_rep) {
-        (StarTier::T1, &cfg.t1)
-    } else {
+    let Ok((tier, rule)) = cfg.select_plan_a(
+        vanilla_attrs[ATTR_IDX_GK_POS],
+        vanilla_attrs[ATTR_IDX_FLAIR],
+        vanilla_attrs[ATTR_IDX_TECHNIQUE],
+        ca,
+        pa,
+        current_rep,
+    ) else {
         return (StarTier::None, false);
     };
 
-    let mut mutated = false;
-    let grant_bits = spec.ppm_mask & ALLOWED_STAR_PPM_MASK;
-    if grant_bits != 0 && (*ppm_mask & grant_bits) != grant_bits {
-        *ppm_mask |= grant_bits;
-        mutated = true;
-    }
-
-    // Signed i8 comparison: handles negative live_flair produced by levers.cfg remaps!
-    let flair_floor = spec.flair_floor.min(100);
-    if flair_floor > 0 && (*live_flair as i8) < (flair_floor as i8) {
-        *live_flair = flair_floor;
-        mutated = true;
-    }
+    // Signed i8 view of the live Flair byte: handles negative values produced by levers.cfg remaps!
+    let (new_flair, new_ppm) = rule.plan_a_effect(*live_flair as i8, *ppm_mask);
+    let mutated = new_flair as u8 != *live_flair || new_ppm != *ppm_mask;
+    *live_flair = new_flair as u8;
+    *ppm_mask = new_ppm;
 
     (tier, mutated)
 }
@@ -299,5 +257,332 @@ mod tests {
             playing_data[ATTR_BLOCK_OFFSET + ATTR_IDX_TECHNIQUE],
             (-15i8) as u8
         );
+    }
+}
+
+/// Nails the pure core preview (`fm27_tuner_core::preview`) to the functions the hooks really
+/// run, so the GUI preview can never drift from the runtime.
+#[cfg(test)]
+mod preview_equivalence_tests {
+    use super::*;
+    use crate::flair_boost::compute_plan_b_boost;
+    use fm27_tuner_core::{
+        ALLOWED_STAR_PPM_MASK, LeverConfig, PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT,
+        PreviewInput, PreviewRejected, StarFlairMode, preview_player, preview_star_stages,
+    };
+
+    fn block(gk_pos: u8, flair_raw: u8, tech_raw: u8) -> [u8; ATTR_BLOCK_LEN] {
+        let mut buf = [55u8; ATTR_BLOCK_LEN];
+        for b in &mut buf[..15] {
+            *b = 1;
+        }
+        buf[12] = 20;
+        buf[ATTR_IDX_GK_POS] = gk_pos;
+        buf[ATTR_IDX_FLAIR] = flair_raw;
+        buf[ATTR_IDX_TECHNIQUE] = tech_raw;
+        buf
+    }
+
+    /// Every mode on the default ladder, plus ladders with edge-case and hostile rule values.
+    fn configs() -> Vec<StarFlairConfig> {
+        let mut out: Vec<StarFlairConfig> = [
+            StarFlairMode::Off,
+            StarFlairMode::PlanA,
+            StarFlairMode::PlanBAuto,
+            StarFlairMode::PlanB2Pressing,
+            StarFlairMode::PlanB1Commentary,
+        ]
+        .into_iter()
+        .map(StarFlairConfig::with_mode)
+        .collect();
+
+        // Flipped comparators, floor disabled, PMro-only grant, hostile floor / target / mask.
+        let mut edge = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+        edge.t1.flair_floor = 0;
+        edge.t1.require_both_ca_rep = true;
+        edge.t2.require_both_ca_rep = false;
+        edge.t2.ppm_mask = PPM_BIT_PMRO;
+        edge.t3.flair_floor = 200;
+        edge.t3.plan_b_eff_flair = 150;
+        edge.t3.ppm_mask = ALLOWED_STAR_PPM_MASK | (1 << 3) | (1 << 63);
+        out.push(edge);
+
+        // Plan B target 1 (never below vanilla), Plan B disabled tier, floor below min_flair_raw.
+        let mut low = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
+        low.t1.plan_b_eff_flair = 1;
+        low.t2.plan_b_eff_flair = 0;
+        low.t3.flair_floor = 60;
+        low.t3.ppm_mask = 0;
+        out.push(low);
+        out
+    }
+
+    const GK_POS: [u8; 4] = [1, 14, 15, 20];
+    const VANILLA_FLAIR: [u8; 8] = [0, 74, 75, 81, 82, 87, 88, 100];
+    const VANILLA_TECH: [u8; 7] = [74, 75, 79, 80, 84, 85, 100];
+    const LIVE_FLAIR: [i8; 19] = [
+        -128, -30, -1, 0, 59, 60, 74, 75, 79, 80, 81, 82, 87, 88, 97, 98, 99, 100, 127,
+    ];
+    const PPM: [u64; 5] = [
+        0,
+        PPM_BIT_PMTT,
+        ALLOWED_STAR_PPM_MASK,
+        u64::MAX,
+        PPM_BIT_PMOO | (1 << 60),
+    ];
+
+    /// `(ca, pa, current_rep)`: every tier threshold and its off-by-one, then the sanity edges.
+    fn abilities() -> Vec<(u16, u16, u16)> {
+        let mut out = Vec::new();
+        for ca in [144, 145, 157, 158, 169, 170] {
+            for rep in [6499, 6500, 7199, 7200, 8199, 8200] {
+                out.push((ca, 200, rep));
+            }
+        }
+        out.extend([
+            (0, 200, 9000),
+            (150, 0, 9000),
+            (195, 195, 9000),
+            (196, 195, 9000),
+            (200, 200, 9000),
+            (200, 201, 9000),
+            (190, 195, 10_000),
+            (190, 195, 10_001),
+        ]);
+        out
+    }
+
+    #[test]
+    fn core_preview_star_stages_equal_live_plan_a_and_plan_b_hooks_over_boundary_grid() {
+        let mut plan_a_hits = [0u64; 4];
+        let mut plan_b_hits = [0u64; 4];
+        let mut plan_b_target_one = 0u64;
+        let mut plan_b_hit_without_plan_a = 0u64;
+
+        for cfg in &configs() {
+            for gk_pos in GK_POS {
+                for vflair in VANILLA_FLAIR {
+                    for vtech in VANILLA_TECH {
+                        let vanilla = block(gk_pos, vflair, vtech);
+                        for &(ca, pa, rep) in &abilities() {
+                            for live in LIVE_FLAIR {
+                                for ppm0 in PPM {
+                                    let ctx = || {
+                                        format!(
+                                            "mode={} gk={gk_pos} vflair={vflair} vtech={vtech} ca={ca} pa={pa} rep={rep} live={live} ppm={ppm0:#x} cfg={cfg:?}",
+                                            cfg.mode.as_str()
+                                        )
+                                    };
+
+                                    // The real Plan A hook body.
+                                    let mut hook_flair = live as u8;
+                                    let mut hook_ppm = ppm0;
+                                    let (hook_tier, hook_mutated) = apply_plan_a_star_gate_live(
+                                        cfg,
+                                        &vanilla,
+                                        &mut hook_flair,
+                                        &mut hook_ppm,
+                                        ca,
+                                        pa,
+                                        rep,
+                                    );
+
+                                    let stages =
+                                        preview_star_stages(cfg, &vanilla, live, ppm0, ca, pa, rep);
+                                    match stages.plan_a {
+                                        Ok(a) => {
+                                            assert_ne!(a.tier, StarTier::None, "{}", ctx());
+                                            assert_eq!(
+                                                (a.tier, a.mutated(), a.flair_after as u8, a.ppm_after),
+                                                (hook_tier, hook_mutated, hook_flair, hook_ppm),
+                                                "Plan A: {}",
+                                                ctx()
+                                            );
+                                            assert_eq!(a.ppm_granted(), hook_ppm & !ppm0, "{}", ctx());
+                                            assert_eq!((a.flair_before, a.ppm_before), (live, ppm0));
+                                        }
+                                        Err(_) => assert_eq!(
+                                            (hook_tier, hook_mutated, hook_flair, hook_ppm),
+                                            (StarTier::None, false, live as u8, ppm0),
+                                            "Plan A skip: {}",
+                                            ctx()
+                                        ),
+                                    }
+                                    plan_a_hits[hook_tier as usize] += 1;
+
+                                    // The real Plan B evaluator, fed with the bytes the Plan A hook
+                                    // left behind. `eff_cur = 1` is the lowest vanilla value, so the
+                                    // idempotence guard only hides a target of exactly 1.
+                                    let hook_b = compute_plan_b_boost(
+                                        cfg,
+                                        1,
+                                        gk_pos,
+                                        hook_flair as i8,
+                                        hook_ppm,
+                                        ca,
+                                        pa,
+                                        rep,
+                                        1,
+                                        1,
+                                        0x1234_5678,
+                                        480,
+                                        0,
+                                        3,
+                                    )
+                                    .map(|(tier, eff, _rolled)| (tier, eff));
+                                    match stages.plan_b {
+                                        Ok(b) if b.eff_flair_target > 1 => {
+                                            assert_eq!(
+                                                hook_b,
+                                                Some((b.tier, b.eff_flair_target)),
+                                                "Plan B: {}",
+                                                ctx()
+                                            );
+                                            plan_b_hits[b.tier as usize] += 1;
+                                            if stages.plan_a.is_err() {
+                                                plan_b_hit_without_plan_a += 1;
+                                            }
+                                        }
+                                        Ok(b) => {
+                                            assert_eq!(b.eff_flair_target, 1, "{}", ctx());
+                                            assert_eq!(hook_b, None, "Plan B target 1: {}", ctx());
+                                            plan_b_target_one += 1;
+                                        }
+                                        Err(_) => {
+                                            assert_eq!(hook_b, None, "Plan B skip: {}", ctx());
+                                            plan_b_hits[StarTier::None as usize] += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The grid must really exercise every outcome on both sides.
+        for tier in [StarTier::None, StarTier::T1, StarTier::T2, StarTier::T3] {
+            assert!(plan_a_hits[tier as usize] > 0, "Plan A never produced {}", tier.as_str());
+            assert!(plan_b_hits[tier as usize] > 0, "Plan B never produced {}", tier.as_str());
+        }
+        assert!(plan_b_target_one > 0, "Plan B target-1 edge never reached");
+        assert!(plan_b_hit_without_plan_a > 0, "Plan B never hit without Plan A");
+    }
+
+    #[test]
+    fn core_preview_player_equals_plan_a_hook_through_levers_cfg_and_layout_guard() {
+        let star = |levers: &str, mode| {
+            let mut cfg = LeverConfig::parse(levers);
+            cfg.star_flair = StarFlairConfig::with_mode(mode);
+            cfg
+        };
+        let lever_cfgs = [
+            {
+                let mut cfg = LeverConfig::balanced();
+                cfg.star_flair = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+                cfg
+            },
+            // Live Flair dragged negative (signed) / halved / saturated before Plan A sees it.
+            star("remap 41 1.0 -122.0 -128 100\n", StarFlairMode::PlanBAuto),
+            star("remap 41 0.5 0.0 1 100\n", StarFlairMode::PlanA),
+            star("remap 41 2.0 0.0 1 127\n", StarFlairMode::PlanB1Commentary),
+            LeverConfig::balanced(), // Star ladder off
+        ];
+
+        let mut blocks = Vec::new();
+        for gk_pos in [1, 14, 15] {
+            for vflair in [74, 75, 82, 88, 92, 100] {
+                for vtech in [74, 75, 80, 85, 91] {
+                    blocks.push(block(gk_pos, vflair, vtech));
+                }
+            }
+        }
+        // Blocks the layout guard refuses: all-zero, position rating 21, attribute 101.
+        blocks.push([0u8; ATTR_BLOCK_LEN]);
+        let mut bad_pos = block(1, 92, 91);
+        bad_pos[3] = 21;
+        blocks.push(bad_pos);
+        let mut bad_attr = block(1, 92, 91);
+        bad_attr[ATTR_IDX_FLAIR] = 101;
+        blocks.push(bad_attr);
+        let mut bad_last = block(1, 92, 91);
+        bad_last[ATTR_BLOCK_LEN - 1] = 255;
+        blocks.push(bad_last);
+
+        let mut matched = 0u64;
+        let mut rejected = 0u64;
+        for levers in &lever_cfgs {
+            for raw in &blocks {
+                for (ca, pa, rep) in [(182, 190, 8800), (162, 175, 7600), (148, 160, 6800), (195, 180, 9000)] {
+                    for ppm0 in [0, PPM_BIT_PMTT] {
+                        // What the vtable[20] hook does: remap, then Plan A on the remapped Flair.
+                        let layout = check_attr_block_layout(raw);
+                        let mut hook_flair = levers.simulate_player(raw)[ATTR_IDX_FLAIR] as u8;
+                        let mut hook_ppm = ppm0;
+                        let (hook_tier, hook_mutated) = apply_plan_a_star_gate_live(
+                            &levers.star_flair,
+                            raw,
+                            &mut hook_flair,
+                            &mut hook_ppm,
+                            ca,
+                            pa,
+                            rep,
+                        );
+
+                        let player = PreviewInput {
+                            raw_attrs: *raw,
+                            ca,
+                            pa,
+                            current_rep: rep,
+                            ppm_mask: ppm0,
+                            uid: None,
+                        };
+                        match preview_player(&player, levers, None) {
+                            Err(reason) => {
+                                let expected = match layout {
+                                    LayoutCheck::AllZeroSkip => PreviewRejected::AllZeroBlock,
+                                    LayoutCheck::Mismatch {
+                                        index,
+                                        value,
+                                        max_expected,
+                                    } => PreviewRejected::AttrOutOfRange {
+                                        index,
+                                        value,
+                                        max_expected,
+                                    },
+                                    LayoutCheck::Valid => {
+                                        panic!("preview rejected a block the hook accepts: {raw:?}")
+                                    }
+                                };
+                                assert_eq!(reason, expected);
+                                assert_eq!((hook_tier, hook_mutated), (StarTier::None, false));
+                                rejected += 1;
+                            }
+                            Ok(preview) => {
+                                assert_eq!(layout, LayoutCheck::Valid, "{raw:?}");
+                                match preview.plan_a {
+                                    Ok(a) => {
+                                        assert_eq!(
+                                            (a.tier, a.mutated(), a.flair_after as u8, a.ppm_after),
+                                            (hook_tier, hook_mutated, hook_flair, hook_ppm),
+                                            "raw={raw:?} ca={ca} pa={pa} rep={rep}"
+                                        );
+                                        matched += 1;
+                                    }
+                                    Err(_) => assert_eq!(
+                                        (hook_tier, hook_mutated, hook_ppm),
+                                        (StarTier::None, false, ppm0),
+                                        "raw={raw:?} ca={ca} pa={pa} rep={rep}"
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(matched > 0, "no player ever matched a tier");
+        assert_eq!(rejected, 4 * lever_cfgs.len() as u64 * 4 * 2);
     }
 }

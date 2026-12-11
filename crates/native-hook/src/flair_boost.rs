@@ -23,10 +23,11 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fm27_tuner_core::{
-    MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED, PPM_BIT_PMTT, StarFlairConfig,
-    StarTierRule,
-};
+use fm27_tuner_core::{MAX_SAFE_STAR_FLAIR_ROLLED, StarFlairConfig};
+// Only the unit tests below still name these (through `use super::*`); the predicates that
+// used them now live in `fm27_tuner_core::star_flair`.
+#[cfg(test)]
+use fm27_tuner_core::{MAX_SAFE_STAR_EFF_FLAIR, PPM_BIT_PMTT};
 
 use crate::logger::{self, Logger};
 use crate::star_gate::StarTier;
@@ -104,39 +105,6 @@ pub fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-#[inline]
-fn stateless_tier_matches(
-    rule: &StarTierRule,
-    ca: u16,
-    current_rep: u16,
-    flair_signed: i8,
-    ppm: u64,
-) -> bool {
-    if rule.plan_b_eff_flair <= 0 {
-        return false;
-    }
-    // Compare against the smaller of `min_flair_raw` and `flair_floor` (when floor > 0)
-    // so Plan A's `.pkm`-preserved Flair byte always satisfies Plan B statelessly without
-    // ever reading `+0x4A6` (Technique).
-    let req_flair = if rule.flair_floor > 0 {
-        rule.min_flair_raw.min(rule.flair_floor)
-    } else {
-        rule.min_flair_raw
-    }
-    .min(100) as i8;
-    if flair_signed < req_flair {
-        return false;
-    }
-    if (rule.ppm_mask & PPM_BIT_PMTT) != 0 && (ppm & PPM_BIT_PMTT) == 0 {
-        return false;
-    }
-    if rule.require_both_ca_rep {
-        ca >= rule.min_ca && current_rep >= rule.min_reputation
-    } else {
-        ca >= rule.min_ca || current_rep >= rule.min_reputation
-    }
-}
-
 /// Pure, stateless, event-driven Plan B evaluator for a single `MATCH_PLAYER`.
 ///
 /// - Fires ONLY when `eff_cur` was freshly computed by vanilla `0x1800351b0` (`1..=50`)
@@ -162,29 +130,16 @@ pub fn compute_plan_b_boost(
     team_idx: usize,
     slot_idx: usize,
 ) -> Option<(StarTier, i32, i32)> {
-    if !cfg.mode.uses_plan_b() {
-        return None;
-    }
     // Exact 0x180033810 active player status bitmask 0x92: 1 (on-pitch), 4 (treatment), 7 (active).
     if !matches!(status, 1 | 4 | 7) {
         return None;
     }
-    // Exclude goalkeepers and validate CA/PA/CurrentRep bounds.
-    if gk_pos >= 15 || ca == 0 || pa == 0 || ca > pa || pa > 200 || current_rep > 10_000 {
-        return None;
-    }
-
-    let (tier, raw_target) = if stateless_tier_matches(&cfg.t3, ca, current_rep, flair_signed, ppm) {
-        (StarTier::T3, cfg.t3.plan_b_eff_flair)
-    } else if stateless_tier_matches(&cfg.t2, ca, current_rep, flair_signed, ppm) {
-        (StarTier::T2, cfg.t2.plan_b_eff_flair)
-    } else if stateless_tier_matches(&cfg.t1, ca, current_rep, flair_signed, ppm) {
-        (StarTier::T1, cfg.t1.plan_b_eff_flair)
-    } else {
-        return None;
-    };
-
-    let target_eff = raw_target.clamp(1, MAX_SAFE_STAR_EFF_FLAIR);
+    // Mode, goalkeeper, CA/PA/CurrentRep bounds and the T3 -> T2 -> T1 ladder are the pure
+    // functions in `fm27_tuner_core::star_flair` (shared with the GUI preview); `target_eff`
+    // arrives already clamped to `1..=MAX_SAFE_STAR_EFF_FLAIR`.
+    let (tier, target_eff) = cfg
+        .select_plan_b(gk_pos, flair_signed, ppm, ca, pa, current_rep)
+        .ok()?;
     // Idempotent refresh guard: vanilla 0x1800351b0 caps eff_flair at 50.
     if eff_cur <= 0 || eff_cur > 50 || eff_cur >= target_eff {
         return None;

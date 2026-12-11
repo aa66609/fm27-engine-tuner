@@ -2,6 +2,7 @@ pub mod attrs;
 pub mod hero_mode;
 pub mod lang;
 pub mod presets;
+pub mod preview;
 pub mod star_flair;
 
 pub use attrs::{
@@ -20,9 +21,16 @@ pub use hero_mode::{
 };
 pub use lang::Lang;
 pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};
+pub use preview::{
+    HeroPreview, HeroPreviewMode, HeroSkip, HeroZonePreview, PlanAPreview, PlanBPreview, PlanBSkip,
+    PlayerPreview, PreviewInput, PreviewRejected, SlotPreview, StarStagesPreview, preview_player,
+    preview_star_stages,
+};
 pub use star_flair::{
-    ALLOWED_STAR_PPM_MASK, MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED, PPM_BIT_PMOK,
-    PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT, StarFlairConfig, StarFlairMode, StarTierRule,
+    ALLOWED_STAR_PPM_MASK, GOALKEEPER_POS_MIN, MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED,
+    PPM_BIT_PMOK, PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT, STAR_ATTR_IDX_FLAIR,
+    STAR_ATTR_IDX_GK_POS, STAR_ATTR_IDX_TECHNIQUE, StarFlairConfig, StarFlairMode, StarSkip,
+    StarTier, StarTierRule, check_star_eligibility,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
