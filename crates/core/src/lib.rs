@@ -1,4 +1,5 @@
 pub mod attrs;
+pub mod hero_file;
 pub mod hero_mode;
 pub mod lang;
 pub mod presets;
@@ -9,6 +10,12 @@ pub use attrs::{
     AttrCategory, AttrMeta, ENGINE_MAX_RAW, KNOWN_ATTRS, MAX_ATTR_ID, MAX_MIX_RULES, MIN_ATTR_ID,
     PIVOT_RAW, PIVOT_TOP_RAW, attr_category, attr_en, attr_matches_query, attr_meta, attr_name,
     is_foot_attr, pivot_fm_for, pivot_raw_for,
+};
+pub use hero_file::{
+    HERO_FILE_RESERVED_UIDS, HeroBackup, HeroFileError, HeroFileFingerprint, HeroFileInvalid,
+    HeroFileIoError, HeroFileIoStep, HeroFileOp, HeroFileOutcome, HeroFileSnapshot, HeroFileState,
+    MAX_HERO_FILE_WAIT, MAX_HERO_NOTE_CHARS, apply_op, apply_to_config, is_reserved_hero_uid,
+    read_snapshot, replace_if_unchanged,
 };
 pub use hero_mode::{
     ALLOWED_HERO_PPM_MASK, ALLOWED_HERO_ZONE_MASK, HERO_PPM_PMBM, HERO_PPM_PMOK, HERO_PPM_PMOO,
@@ -23,8 +30,8 @@ pub use lang::Lang;
 pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};
 pub use preview::{
     HeroPreview, HeroPreviewMode, HeroSkip, HeroZonePreview, PlanAPreview, PlanBPreview, PlanBSkip,
-    PlayerPreview, PreviewInput, PreviewRejected, SlotPreview, StarStagesPreview, preview_player,
-    preview_star_stages,
+    PlayerPreview, PreviewInput, PreviewMatchKind, PreviewRejected, RemapPreview, SlotPreview,
+    StarStagesPreview, preview_player, preview_star_stages,
 };
 pub use star_flair::{
     ALLOWED_STAR_PPM_MASK, GOALKEEPER_POS_MIN, MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED,

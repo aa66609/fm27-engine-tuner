@@ -2,7 +2,8 @@
 //!
 //! Chains the same stages, in the same order, as the native hook does for one player:
 //!
-//! 1. `levers.cfg` remap of the 69-byte attribute block ([`LeverConfig::simulate_player`]);
+//! 1. `levers.cfg` remap of the 69-byte attribute block ([`LeverConfig::simulate_player`]),
+//!    unless `scope watched_only` keeps it off the match the player is in ([`RemapPreview`]);
 //! 2. Plan A Star Gate: tier matched on the PRE-remap attributes, signed `i8` Flair floor and
 //!    match-scoped PPM grant applied on top of the POST-remap live Flair;
 //! 3. Plan B: tier matched on the signed Flair and PPM mask left by Plan A (it never reads
@@ -14,7 +15,7 @@
 //! so the preview cannot drift from the runtime. A stage that does not apply reports why
 //! instead of returning default values.
 
-use crate::LeverConfig;
+use crate::{LeverConfig, MatchScope};
 use crate::hero_mode::{
     ALLOWED_HERO_ZONE_MASK, HeroConfig, HeroMode, MAX_SAFE_HERO_FLAIR_ROLLED, ResolvedHeroSpec,
 };
@@ -39,6 +40,37 @@ pub struct PreviewInput {
     pub ppm_mask: u64,
     /// Database UID, when known (only Hero Mode needs it).
     pub uid: Option<u32>,
+    /// The kind of match build the player is previewed in (decides only whether
+    /// `scope watched_only` skips the `levers.cfg` remap).
+    pub match_kind: PreviewMatchKind,
+}
+
+/// Whether the match build passes the hook's `scope watched_only` check
+/// (`a10 == 0 && GAME_MATCH_BUILDER::vtable[1](this) == 1`).
+///
+/// This is the hook's verdict, not the effect: the remap is skipped only when `levers.cfg`
+/// says `scope watched_only` AND has at least one active mix/remap rule AND the build is
+/// [`Self::NotWatched`]; [`preview_player`] derives that itself and reports it as
+/// [`PlayerPreview::remap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewMatchKind {
+    /// A match the user watches (live / spectated match, mid-match Instant Result).
+    #[default]
+    Watched,
+    /// Everything else the hook sees: background Full Detail AI vs AI, pre-kickoff Instant
+    /// Result, Holiday and non-match builds. (The hook also takes this path, failing safe, when
+    /// the `vtable[1]` getter is unavailable.)
+    NotWatched,
+}
+
+/// What happened to the `levers.cfg` mix/remap stage for the previewed player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemapPreview {
+    /// The mix/remap ran (it may still have left every slot unchanged, e.g. without any rule).
+    Applied,
+    /// `scope watched_only` kept the mix/remap off this match: every slot keeps its vanilla
+    /// value. Plan A, Plan B and Hero Mode are not gated by `scope` and are still reported.
+    SkippedByScope,
 }
 
 /// Before / after values of one attribute slot.
@@ -46,8 +78,9 @@ pub struct PreviewInput {
 pub struct SlotPreview {
     /// Vanilla raw value.
     pub before: u8,
-    /// Signed `i8` value written by `levers.cfg` ([`LeverConfig::simulate_player`]). Plan A's
-    /// Flair floor is NOT folded in here; see [`PlanAPreview::flair_after`].
+    /// Signed `i8` value written by `levers.cfg` ([`LeverConfig::simulate_player`]); equal to
+    /// `before` when the remap is [`RemapPreview::SkippedByScope`]. Plan A's Flair floor is NOT
+    /// folded in here; see [`PlanAPreview::flair_after`].
     pub after: i8,
 }
 
@@ -63,7 +96,8 @@ impl SlotPreview {
 pub struct PlanAPreview {
     /// Matched tier (never [`StarTier::None`]).
     pub tier: StarTier,
-    /// Signed live Flair entering Plan A (after `levers.cfg`).
+    /// Signed live Flair entering Plan A: the `levers.cfg` result, or the vanilla Flair when
+    /// the remap is [`RemapPreview::SkippedByScope`].
     pub flair_before: i8,
     /// Signed live Flair after the tier's `flair_floor`.
     pub flair_after: i8,
@@ -178,6 +212,8 @@ pub enum PreviewRejected {
 pub struct PlayerPreview {
     /// Per-slot vanilla value and `levers.cfg` result.
     pub slots: [SlotPreview; 69],
+    /// Whether the `levers.cfg` mix/remap ran or was skipped by `scope watched_only`.
+    pub remap: RemapPreview,
     pub plan_a: Result<PlanAPreview, StarSkip>,
     pub plan_b: Result<PlanBPreview, PlanBSkip>,
     pub hero: Result<HeroPreview, HeroSkip>,
@@ -287,6 +323,19 @@ fn preview_hero(
 
 /// Previews everything the tuner does to one player: `levers.cfg` remap, Plan A, Plan B and
 /// Hero Mode, chained exactly as the native hook chains them.
+///
+/// `scope watched_only` gates the remap only. In a [`PreviewMatchKind::NotWatched`] build the
+/// slots keep their vanilla values, Plan A puts its floor on the vanilla signed Flair, and
+/// Plan B / Hero Mode are evaluated as in any other match.
+///
+/// Not modelled: with `star_flair_mode plan_b1` the Plan B boost comes only from the commentary
+/// hook, which is documented as a watched-match hook. Whether it fires in a not-watched match
+/// has not been verified in the running game, so `plan_b` reports the tier the player qualifies
+/// for, not a promise that the boost is delivered there.
+///
+/// A block that fails the layout check is always [`PreviewRejected`], also where the hook would
+/// not even read it (remap skipped, Star ladder off, Hero Mode not active): nothing is applied
+/// to it either way.
 pub fn preview_player(
     player: &PreviewInput,
     levers: &LeverConfig,
@@ -294,7 +343,21 @@ pub fn preview_player(
 ) -> Result<PlayerPreview, PreviewRejected> {
     check_attr_block(&player.raw_attrs)?;
 
-    let after = levers.simulate_player(&player.raw_attrs);
+    // Same condition as the hook: `scope` is only evaluated when there is a mix/remap rule to
+    // gate, and it skips the remap only on a build that fails the watched check.
+    let remap = if levers.scope == MatchScope::WatchedOnly
+        && levers.active_channel_count() > 0
+        && player.match_kind == PreviewMatchKind::NotWatched
+    {
+        RemapPreview::SkippedByScope
+    } else {
+        RemapPreview::Applied
+    };
+    let after: [i8; 69] = match remap {
+        RemapPreview::Applied => levers.simulate_player(&player.raw_attrs),
+        // The layout check above bounds every byte to `<= 100`, so the cast keeps the value.
+        RemapPreview::SkippedByScope => player.raw_attrs.map(|raw| raw as i8),
+    };
     let slots = std::array::from_fn(|i| SlotPreview {
         before: player.raw_attrs[i],
         after: after[i],
@@ -321,6 +384,7 @@ pub fn preview_player(
 
     Ok(PlayerPreview {
         slots,
+        remap,
         plan_a: star.plan_a,
         plan_b,
         hero,
@@ -354,6 +418,7 @@ mod tests {
             current_rep,
             ppm_mask: 0,
             uid: None,
+            match_kind: PreviewMatchKind::Watched,
         }
     }
 
@@ -733,5 +798,129 @@ mod tests {
         assert_eq!(h.flair_band, (105, 105));
         assert_eq!(h.zone.map(|z| z.flair_band), Some((105, 105)));
         assert_eq!(MAX_SAFE_HERO_FLAIR_ROLLED, 105);
+    }
+
+    /// T2 star of the hook's own scope test: Flair 84 / Technique 82, CA 162 / PA 175 / Rep 7600.
+    fn t2_star(match_kind: PreviewMatchKind) -> PreviewInput {
+        let mut raw = outfield_block(55);
+        raw[STAR_ATTR_IDX_FLAIR] = 84;
+        raw[STAR_ATTR_IDX_TECHNIQUE] = 82;
+        PreviewInput {
+            match_kind,
+            ..player(raw, 162, 175, 7600)
+        }
+    }
+
+    const SCOPED_CFG: &str = "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n";
+
+    #[test]
+    fn scope_skipped_remap_leaves_every_slot_vanilla_and_plan_a_floors_the_raw_flair() {
+        let levers = LeverConfig::parse_strict(SCOPED_CFG).expect("scope + remap + star_flair parse");
+        assert_eq!(levers.scope, MatchScope::WatchedOnly);
+
+        // Watched: the remap runs. Passing 2.25*55 - 75 = 48.75 -> 49; Flair 84 + 10 = 94, which
+        // is already above the T2 floor 88.
+        let watched = preview_player(&t2_star(PreviewMatchKind::Watched), &levers, None).unwrap();
+        assert_eq!(watched.remap, RemapPreview::Applied);
+        assert_eq!(watched.slots[22], SlotPreview { before: 55, after: 49 });
+        assert_eq!(watched.slots[41], SlotPreview { before: 84, after: 94 });
+        let a = watched.plan_a.expect("T2");
+        assert_eq!((a.tier, a.flair_before, a.flair_after), (StarTier::T2, 94, 94));
+
+        // Not watched: the remap is skipped, so every slot keeps its vanilla value ...
+        let p = t2_star(PreviewMatchKind::NotWatched);
+        let skipped = preview_player(&p, &levers, None).unwrap();
+        assert_eq!(skipped.remap, RemapPreview::SkippedByScope);
+        for (i, slot) in skipped.slots.iter().enumerate() {
+            assert_eq!(slot.before, p.raw_attrs[i], "slot {i} before");
+            assert_eq!(slot.after as i16, slot.before as i16, "slot {i} after");
+            assert_eq!(slot.delta(), 0, "slot {i} delta");
+        }
+        // ... and Plan A still runs, with its floor on the raw signed Flair 84 (-> 88), not on
+        // the remapped 94. The PPM grant is the same in both matches.
+        let a_skipped = skipped.plan_a.expect("T2 on the raw attributes");
+        assert_eq!(
+            (a_skipped.tier, a_skipped.flair_before, a_skipped.flair_after),
+            (StarTier::T2, 84, 88)
+        );
+        assert_eq!(a_skipped.ppm_granted(), PPM_BIT_PMTT | PPM_BIT_PMOO);
+        assert_eq!(a_skipped.ppm_after, a.ppm_after);
+        assert!(a_skipped.mutated());
+    }
+
+    #[test]
+    fn remap_is_skipped_only_for_watched_only_scope_with_rules_in_a_not_watched_match() {
+        let not_watched = t2_star(PreviewMatchKind::NotWatched);
+        let watched = t2_star(PreviewMatchKind::Watched);
+        assert_eq!(PreviewMatchKind::default(), PreviewMatchKind::Watched);
+
+        // `scope all` (default): a not-watched match is remapped like any other.
+        let all = LeverConfig::parse_strict(&SCOPED_CFG.replace("scope watched_only\n", "")).unwrap();
+        assert_eq!(all.scope, MatchScope::All);
+        let out = preview_player(&not_watched, &all, None).unwrap();
+        assert_eq!(out.remap, RemapPreview::Applied);
+        assert_eq!(out.slots[41], SlotPreview { before: 84, after: 94 });
+        assert_eq!(Ok(out), preview_player(&watched, &all, None));
+
+        // `scope watched_only` without any mix/remap rule: there is nothing to gate, and the
+        // hook does not even evaluate the scope.
+        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_a\n").unwrap();
+        assert_eq!(star_only.active_channel_count(), 0);
+        let out = preview_player(&not_watched, &star_only, None).unwrap();
+        assert_eq!(out.remap, RemapPreview::Applied);
+        assert_eq!(out.plan_a.map(|a| (a.flair_before, a.flair_after)), Ok((84, 88)));
+
+        // Star ladder off: the skip is still reported, with the Star stages' own skip reason.
+        let no_star = LeverConfig::parse_strict("scope watched_only\nremap 22 2.25 -75.0 -55 127\n").unwrap();
+        let out = preview_player(&not_watched, &no_star, None).unwrap();
+        assert_eq!(out.remap, RemapPreview::SkippedByScope);
+        assert_eq!(out.slots[22], SlotPreview { before: 55, after: 55 });
+        assert_eq!(out.plan_a, Err(StarSkip::ModeDisabled));
+        let out = preview_player(&watched, &no_star, None).unwrap();
+        assert_eq!(out.remap, RemapPreview::Applied);
+        assert_eq!(out.slots[22], SlotPreview { before: 55, after: 49 });
+    }
+
+    #[test]
+    fn scope_skip_gates_neither_plan_b_nor_hero_nor_the_layout_check() {
+        // Live Flair dragged to 84 - 122 = -38 by the remap: Plan B (which reads the signed live
+        // Flair) only matches because Plan A floors it to 88 first, in both kinds of match.
+        let mut levers = LeverConfig::parse_strict("scope watched_only\nremap 41 1.0 -122.0 -128 100\n").unwrap();
+        levers.star_flair = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
+        let mut p = t2_star(PreviewMatchKind::NotWatched);
+        p.uid = Some(1234);
+        let hero = hero_cfg(HeroMode::Observe, HeroPlayerEntry::new(1234, HeroPresetKind::Showman));
+
+        let skipped = preview_player(&p, &levers, Some(&hero)).unwrap();
+        assert_eq!(skipped.remap, RemapPreview::SkippedByScope);
+        assert_eq!(skipped.slots[41], SlotPreview { before: 84, after: 84 });
+        assert_eq!(skipped.plan_a.map(|a| (a.flair_before, a.flair_after)), Ok((84, 88)));
+        assert_eq!(skipped.plan_b.map(|b| (b.tier, b.eff_flair_target)), Ok((StarTier::T2, 65)));
+        assert_eq!(skipped.hero.map(|h| h.mode), Ok(HeroPreviewMode::Observe));
+
+        p.match_kind = PreviewMatchKind::Watched;
+        let watched = preview_player(&p, &levers, Some(&hero)).unwrap();
+        assert_eq!(watched.remap, RemapPreview::Applied);
+        assert_eq!(watched.slots[41], SlotPreview { before: 84, after: -38 });
+        assert_eq!(watched.plan_a.map(|a| (a.flair_before, a.flair_after)), Ok((-38, 88)));
+        assert_eq!(watched.plan_b, skipped.plan_b);
+        assert_eq!(watched.hero, skipped.hero);
+
+        // An applied Hero still takes precedence over Plan B in a not-watched match.
+        p.match_kind = PreviewMatchKind::NotWatched;
+        let on = hero_cfg(HeroMode::On, HeroPlayerEntry::new(1234, HeroPresetKind::Showman));
+        let out = preview_player(&p, &levers, Some(&on)).unwrap();
+        assert_eq!(out.plan_b, Err(PlanBSkip::HeroTakesPrecedence));
+
+        // A block the hook refuses stays rejected when the remap is skipped.
+        p.raw_attrs[41] = 101;
+        assert_eq!(
+            preview_player(&p, &levers, None),
+            Err(PreviewRejected::AttrOutOfRange {
+                index: 41,
+                value: 101,
+                max_expected: 100
+            })
+        );
     }
 }

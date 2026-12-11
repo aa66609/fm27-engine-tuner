@@ -390,7 +390,7 @@ impl HeroPlayerEntry {
 /// Makes a free-text note safe to write as a single-line inline `# comment`: every run of
 /// control characters (line breaks, tabs, NUL, ...) becomes one space, then the ends are trimmed.
 /// A raw line break would otherwise start a new `heroes.cfg` line and get the whole file rejected.
-fn sanitize_note(note: &str) -> String {
+pub(crate) fn sanitize_note(note: &str) -> String {
     let mut out = String::with_capacity(note.len());
     let mut in_control_run = false;
     for c in note.chars() {

@@ -268,7 +268,8 @@ mod preview_equivalence_tests {
     use crate::flair_boost::compute_plan_b_boost;
     use fm27_tuner_core::{
         ALLOWED_STAR_PPM_MASK, LeverConfig, PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT,
-        PreviewInput, PreviewRejected, StarFlairMode, preview_player, preview_star_stages,
+        PreviewInput, PreviewMatchKind, PreviewRejected, RemapPreview, StarFlairMode,
+        preview_player, preview_star_stages,
     };
 
     fn block(gk_pos: u8, flair_raw: u8, tech_raw: u8) -> [u8; ATTR_BLOCK_LEN] {
@@ -537,6 +538,7 @@ mod preview_equivalence_tests {
                             current_rep: rep,
                             ppm_mask: ppm0,
                             uid: None,
+                            match_kind: PreviewMatchKind::Watched,
                         };
                         match preview_player(&player, levers, None) {
                             Err(reason) => {
@@ -584,5 +586,160 @@ mod preview_equivalence_tests {
         }
         assert!(matched > 0, "no player ever matched a tier");
         assert_eq!(rejected, 4 * lever_cfgs.len() as u64 * 4 * 2);
+    }
+
+    /// The scope case of the preview, pinned against the real `vtable[20]` post-call body
+    /// ([`apply_vtable20_post_call`]) on synthetic `playing_data`: for every `scope` x rules x
+    /// watched-check verdict, the bytes the hook leaves in memory are the bytes the preview
+    /// reports (remap applied or skipped, then Plan A on whatever Flair the remap left).
+    #[test]
+    fn core_preview_player_equals_vtable20_hook_when_scope_skips_the_remap() {
+        use crate::hook::{ProcessOutcome, Vtable20State, apply_vtable20_post_call};
+        use std::sync::atomic::AtomicBool;
+
+        let lever_cfgs = [
+            // Flair is remapped too, so its byte tells which stage wrote it.
+            "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
+            // Live Flair dragged negative by the remap; raw when the remap is skipped.
+            "scope watched_only\nremap 41 1.0 -122.0 -128 100\nstar_flair_mode plan_b_auto\n",
+            // Star ladder off: a skipped call has nothing left to do.
+            "scope watched_only\nremap 22 2.25 -75.0 -55 127\n",
+            // No mix/remap rule: the hook never evaluates the scope.
+            "scope watched_only\nstar_flair_mode plan_a\n",
+            // scope all: never skipped.
+            "scope all\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
+        ]
+        .map(|text| LeverConfig::parse_strict(text).expect("levers.cfg parses"));
+
+        // (what the preview is told, a10, vtable[1] answer) as the hook's scope check sees them.
+        let verdicts = [
+            (PreviewMatchKind::Watched, 0u8, Some(1u8)),
+            (PreviewMatchKind::NotWatched, 0, Some(0)), // background Full Detail AI vs AI
+            (PreviewMatchKind::NotWatched, 1, Some(1)), // non-match build
+            (PreviewMatchKind::NotWatched, 0, None),    // getter unavailable: fails safe
+            (PreviewMatchKind::NotWatched, 0, Some(7)), // unexpected value: fails safe
+        ];
+
+        let mut blocks = Vec::new();
+        for gk_pos in [1, 15] {
+            for (vflair, vtech) in [(74, 74), (75, 75), (84, 82), (92, 91), (100, 85)] {
+                blocks.push(block(gk_pos, vflair, vtech));
+            }
+        }
+        blocks.push([0u8; ATTR_BLOCK_LEN]);
+        let mut bad_attr = block(1, 92, 91);
+        bad_attr[ATTR_IDX_FLAIR] = 101;
+        blocks.push(bad_attr);
+
+        let logger = Logger::new(); // never initialised: swallows the hook's warnings
+        let (mut skipped, mut applied, mut rejected) = (0u64, 0u64, 0u64);
+        let (mut floor_on_raw, mut skipped_untouched) = (0u64, 0u64);
+        for levers in &lever_cfgs {
+            for (match_kind, a10, vt1) in verdicts {
+                for raw in &blocks {
+                    for (ca, pa, rep) in [(182u16, 190u16, 8800u16), (162, 175, 7600), (110, 120, 4500)] {
+                        for ppm0 in [0u64, PPM_BIT_PMTT] {
+                            let ctx = || format!("scope={:?} star={:?} {match_kind:?} a10={a10} vt1={vt1:?} raw={raw:?} ca={ca} pa={pa} rep={rep} ppm0={ppm0:#x}", levers.scope, levers.star_flair.mode);
+
+                            let mut vanilla = vec![0u8; 0x1000];
+                            vanilla[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].copy_from_slice(raw);
+                            vanilla[PPM_BITMASK_OFFSET..PPM_BITMASK_OFFSET + 8].copy_from_slice(&ppm0.to_le_bytes());
+                            vanilla[PA_OFFSET..PA_OFFSET + 2].copy_from_slice(&pa.to_le_bytes());
+                            vanilla[CURRENT_REPUTATION_OFFSET..CURRENT_REPUTATION_OFFSET + 2].copy_from_slice(&rep.to_le_bytes());
+                            vanilla[CA_OFFSET..CA_OFFSET + 2].copy_from_slice(&ca.to_le_bytes());
+
+                            // Fresh state per call: `disabled` latches on a layout mismatch.
+                            let (disabled, warned_missing, warned_invalid) =
+                                (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+                            let (remapped, skipped_scope) = (AtomicU64::new(0), AtomicU64::new(0));
+                            let state = Vtable20State {
+                                disabled: &disabled,
+                                remapped: &remapped,
+                                skipped_scope: &skipped_scope,
+                                warned_missing_vt1: &warned_missing,
+                                warned_invalid_vt1: &warned_invalid,
+                            };
+                            let mut pd = vanilla.clone();
+                            let outcome = unsafe {
+                                apply_vtable20_post_call(pd.as_mut_ptr(), a10, || vt1, levers, || false, &state, Some(&logger))
+                            }
+                            .expect("synthetic playing_data is readable");
+                            let hook_skipped = matches!(outcome, ProcessOutcome::SkippedByScope { .. });
+
+                            let player = PreviewInput {
+                                raw_attrs: *raw,
+                                ca,
+                                pa,
+                                current_rep: rep,
+                                ppm_mask: ppm0,
+                                uid: None,
+                                match_kind,
+                            };
+                            match preview_player(&player, levers, None) {
+                                Err(_) => {
+                                    // A block the layout guard refuses: the hook either stops at
+                                    // the guard or (remap skipped, nothing else to do) never
+                                    // reads it. No byte changes either way.
+                                    assert_ne!(check_attr_block_layout(raw), LayoutCheck::Valid, "{}", ctx());
+                                    assert_eq!(pd, vanilla, "{}", ctx());
+                                    rejected += 1;
+                                }
+                                Ok(preview) => {
+                                    assert_eq!(
+                                        preview.remap == RemapPreview::SkippedByScope,
+                                        hook_skipped,
+                                        "hook outcome {outcome:?}: {}",
+                                        ctx()
+                                    );
+                                    // Expected memory: the preview's slots, then Plan A's Flair
+                                    // floor and PPM grant on top.
+                                    let mut expected = vanilla.clone();
+                                    for (i, slot) in preview.slots.iter().enumerate() {
+                                        expected[ATTR_BLOCK_OFFSET + i] = slot.after as u8;
+                                    }
+                                    if let Ok(a) = preview.plan_a {
+                                        assert_eq!(a.flair_before, preview.slots[ATTR_IDX_FLAIR].after, "{}", ctx());
+                                        expected[ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR] = a.flair_after as u8;
+                                        expected[PPM_BITMASK_OFFSET..PPM_BITMASK_OFFSET + 8]
+                                            .copy_from_slice(&a.ppm_after.to_le_bytes());
+                                    }
+                                    assert_eq!(pd, expected, "{}", ctx());
+
+                                    if hook_skipped {
+                                        skipped += 1;
+                                        for (i, slot) in preview.slots.iter().enumerate() {
+                                            assert_eq!(slot.after as i16, raw[i] as i16, "slot {i}: {}", ctx());
+                                        }
+                                        match preview.plan_a {
+                                            Ok(a) if a.flair_after != a.flair_before => {
+                                                assert_eq!(a.flair_before, raw[ATTR_IDX_FLAIR] as i8, "{}", ctx());
+                                                floor_on_raw += 1;
+                                            }
+                                            Ok(_) => {}
+                                            Err(_) => {
+                                                assert_eq!(pd, vanilla, "{}", ctx());
+                                                skipped_untouched += 1;
+                                            }
+                                        }
+                                    } else {
+                                        applied += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The grid must really reach every branch it claims to pin.
+        assert!(skipped > 0, "no cell was skipped by scope");
+        assert!(applied > 0, "no cell was remapped");
+        assert!(rejected > 0, "no block was rejected");
+        assert!(floor_on_raw > 0, "Plan A never floored the raw Flair of a scope-skipped player");
+        assert!(skipped_untouched > 0, "no scope-skipped player was left entirely untouched");
+        // Skipped cells are exactly: the three watched_only configs with a mix/remap rule, the
+        // four not-watched verdicts, every valid block.
+        let valid_blocks = blocks.iter().filter(|b| check_attr_block_layout(b) == LayoutCheck::Valid).count() as u64;
+        assert_eq!(skipped, 3 * 4 * valid_blocks * 3 * 2);
     }
 }
