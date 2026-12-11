@@ -1,6 +1,6 @@
 [package]
 name = "fm27-engine-hook"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Native x64 match-engine attribute hook DLL for FM27 Engine Tuner (atomic single-slot vtable[20] wrapper, layout sanity guard, mtime hot-reload)"
 

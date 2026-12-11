@@ -8,7 +8,7 @@
 //!   `0x1845cbaf0`): statelessly lifts `eff_flair (+0x2280)` above the vanilla 50 cap up to
 //!   `MAX_SAFE_STAR_EFF_FLAIR = 100`, with `Flair_rolled (+0x1E68)` hard-capped at
 //!   `MAX_SAFE_STAR_FLAIR_ROLLED = 105` (strictly `< 120` to avoid negative `40 - Flair_rolled / 3`
-//!   at `0x184778350` L5873).
+//!   at `0x184778350:L3106-3110`).
 
 use crate::Lang;
 

@@ -3,8 +3,12 @@
 //! Exports a UTF-8 C ABI consumed by the thin BepInEx 6 IL2CPP loader (`FM27EngineTuner.dll`):
 //! - [`fm27_hook_start`]
 //! - [`fm27_hook_players_remapped`]
+//! - [`fm27_hook_star_players_gated`]
+//! - [`fm27_hook_plan_b_boosts`]
+//! - [`fm27_hook_hero_boosts`]
 
 pub mod flair_boost;
+pub mod hero_runtime;
 pub mod hook;
 pub mod hot_reload;
 pub mod logger;
@@ -15,7 +19,7 @@ pub mod win32;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hot_reload::HotConfig;
+use hot_reload::{HotConfig, HotHeroConfig};
 
 /// Return codes for [`fm27_hook_start`].
 pub const HOOK_START_OK: i32 = 0;
@@ -113,9 +117,25 @@ pub unsafe extern "C" fn fm27_hook_start(
             ));
         }
 
+        let (hot_hero, hero_summary) = HotHeroConfig::load_for_levers_path(&cfg_path);
+        if hero_summary.file_present && !hero_summary.had_parse_error {
+            logger::info(&format!(
+                "Loaded sibling {} (mode={}, players={})",
+                hot_hero.hero_path().display(),
+                hero_summary.mode.as_str(),
+                hero_summary.player_count
+            ));
+        } else if !hero_summary.file_present {
+            logger::info(&format!(
+                "No sibling {} found — Hero Mode off (watching for hot-reload)",
+                hot_hero.hero_path().display()
+            ));
+        }
+
         if hook::init_hot_config(hot_cfg).is_err() {
             return HOOK_START_ALREADY_STARTED;
         }
+        let _ = hook::init_hot_hero_config(hot_hero);
 
         let spawn_res = std::thread::Builder::new()
             .name("fm27-tuner-hook".to_string())
@@ -151,6 +171,12 @@ pub unsafe extern "C" fn fm27_hook_star_players_gated() -> u64 {
 pub unsafe extern "C" fn fm27_hook_plan_b_boosts() -> u64 {
     let st = flair_boost::plan_b_stats();
     st.b2_boosts.saturating_add(st.b1_fallback_boosts)
+}
+
+/// Returns the total number of Hero Mode per-tick boosts applied across all active heroes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fm27_hook_hero_boosts() -> u64 {
+    hero_runtime::hero_boosts()
 }
 
 fn worker_main() {

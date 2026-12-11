@@ -1,4 +1,5 @@
 pub mod attrs;
+pub mod hero_mode;
 pub mod lang;
 pub mod presets;
 pub mod star_flair;
@@ -7,6 +8,14 @@ pub use attrs::{
     AttrCategory, AttrMeta, ENGINE_MAX_RAW, KNOWN_ATTRS, MAX_ATTR_ID, MAX_MIX_RULES, MIN_ATTR_ID,
     PIVOT_RAW, PIVOT_TOP_RAW, attr_category, attr_en, attr_matches_query, attr_meta, attr_name,
     is_foot_attr, pivot_fm_for, pivot_raw_for,
+};
+pub use hero_mode::{
+    ALLOWED_HERO_PPM_MASK, ALLOWED_HERO_ZONE_MASK, HERO_PPM_PMBM, HERO_PPM_PMOK, HERO_PPM_PMOO,
+    HERO_PPM_PMPO, HERO_PPM_PMRO, HERO_PPM_PMTT, HERO_ZONE_CLUTCH75, HERO_ZONE_CROWD_1VN,
+    HERO_ZONE_TRAILING, HeroArchetype, HeroConfig, HeroMode, HeroParseError, HeroPlayerEntry,
+    HeroPresetKind, HeroPresetSpec, HeroSaltLockMode, HeroValidationReport, MAX_HERO_PLAYERS,
+    MAX_SAFE_HERO_DRIB_FLOOR, MAX_SAFE_HERO_FLAIR_ROLLED, MAX_SAFE_HERO_FT_FLOOR,
+    MAX_SAFE_HERO_RAW_FLAIR, RECOMMENDED_HERO_PLAYERS, ResolvedHeroSpec,
 };
 pub use lang::Lang;
 pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};

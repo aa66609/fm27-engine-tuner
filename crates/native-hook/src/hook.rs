@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::flair_boost::{self, PRESSING_MANAGER_MATCH_PTR_OFFSET, PlanBSource};
-use crate::hot_reload::HotConfig;
+use crate::hero_runtime;
+use crate::hot_reload::{HotConfig, HotHeroConfig};
 use crate::logger::{self, Logger};
 use crate::star_gate;
 use crate::win32;
@@ -58,6 +59,7 @@ static ORIG_COMMENTARY_VT4: AtomicUsize = AtomicUsize::new(0);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static PLAYERS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
+static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
 
 /// Result of validating a 69-byte attribute block before applying remaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,11 @@ pub enum ProcessOutcome {
 /// Installs the active `HotConfig` before starting the hook worker thread.
 pub fn init_hot_config(cfg: HotConfig) -> Result<(), HotConfig> {
     HOT_CONFIG.set(cfg)
+}
+
+/// Installs the sibling `heroes.cfg` hot-reload holder before starting the hook worker thread.
+pub fn init_hot_hero_config(cfg: HotHeroConfig) -> Result<(), HotHeroConfig> {
+    HOT_HERO_CONFIG.set(cfg)
 }
 
 /// Returns total number of players remapped since hook startup.
@@ -428,14 +435,7 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
 }
 
 fn post_pressing_vtable1_return(this: *mut u8) {
-    if DISABLED.load(Ordering::Acquire) || this.is_null() || (this as usize) < 0x10000 {
-        return;
-    }
-    let Some(hot_config) = HOT_CONFIG.get() else {
-        return;
-    };
-    let cfg = hot_config.get_active();
-    if !cfg.star_flair.mode.uses_plan_b2() {
+    if this.is_null() || (this as usize) < 0x10000 {
         return;
     }
 
@@ -445,13 +445,64 @@ fn post_pressing_vtable1_return(this: *mut u8) {
         return;
     }
     let match_ptr = unsafe { std::ptr::read_unaligned(match_ptr_slot as *const usize) as *mut u8 };
-    unsafe {
-        let _ = flair_boost::apply_plan_b_to_match(
-            match_ptr,
-            &cfg.star_flair,
-            PlanBSource::B2Pressing,
-            None,
-        );
+
+    // If DISABLED latched mid-match, restore any previously boosted heroes before returning!
+    if DISABLED.load(Ordering::Acquire) {
+        if hero_runtime::has_active_snapshots() {
+            unsafe {
+                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
+            }
+        }
+        return;
+    }
+
+    let hero_cfg = HOT_HERO_CONFIG.get().map(|h| h.get_active());
+    let run_hero = hero_cfg
+        .as_ref()
+        .is_some_and(|h| h.mode.is_active())
+        || hero_runtime::has_active_snapshots();
+
+    let star_cfg = HOT_CONFIG.get().map(|h| h.get_active());
+    let run_star = star_cfg
+        .as_ref()
+        .is_some_and(|c| c.star_flair.mode.uses_plan_b2());
+
+    if !run_hero && !run_star {
+        return;
+    }
+
+    let handled_heroes = if run_hero {
+        if let Some(ref hcfg) = hero_cfg {
+            unsafe {
+                hero_runtime::apply_hero_mode_to_match(
+                    match_ptr,
+                    hcfg,
+                    PlanBSource::B2Pressing,
+                    None,
+                )
+            }
+        } else {
+            unsafe {
+                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
+            }
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    if run_star {
+        if let Some(ref cfg) = star_cfg {
+            unsafe {
+                let _ = flair_boost::apply_plan_b_to_match_excluding(
+                    match_ptr,
+                    &cfg.star_flair,
+                    PlanBSource::B2Pressing,
+                    &handled_heroes,
+                    None,
+                );
+            }
+        }
     }
 }
 
@@ -477,23 +528,67 @@ unsafe extern "system" fn vtable_commentary4_wrapper(
 }
 
 fn post_commentary_vtable4_return(match_ptr: *mut u8) {
-    if DISABLED.load(Ordering::Acquire) || match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
+    if match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
         return;
     }
-    let Some(hot_config) = HOT_CONFIG.get() else {
+
+    // If DISABLED latched mid-match, restore any previously boosted heroes before returning!
+    if DISABLED.load(Ordering::Acquire) {
+        if hero_runtime::has_active_snapshots() {
+            unsafe {
+                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
+            }
+        }
         return;
+    }
+
+    let hero_cfg = HOT_HERO_CONFIG.get().map(|h| h.get_active());
+    let run_hero = hero_cfg
+        .as_ref()
+        .is_some_and(|h| h.mode.is_active())
+        || hero_runtime::has_active_snapshots();
+
+    let star_cfg = HOT_CONFIG.get().map(|h| h.get_active());
+    let run_star = star_cfg
+        .as_ref()
+        .is_some_and(|c| c.star_flair.mode.uses_plan_b1());
+
+    if !run_hero && !run_star {
+        return;
+    }
+
+    let handled_heroes = if run_hero {
+        if let Some(ref hcfg) = hero_cfg {
+            unsafe {
+                hero_runtime::apply_hero_mode_to_match(
+                    match_ptr,
+                    hcfg,
+                    PlanBSource::B1Commentary,
+                    None,
+                )
+            }
+        } else {
+            unsafe {
+                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
+            }
+            Vec::new()
+        }
+    } else {
+        Vec::new()
     };
-    let cfg = hot_config.get_active();
-    if !cfg.star_flair.mode.uses_plan_b1() {
-        return;
-    }
-    unsafe {
-        let _ = flair_boost::apply_plan_b_to_match(
-            match_ptr,
-            &cfg.star_flair,
-            PlanBSource::B1Commentary,
-            None,
-        );
+
+    if run_star {
+        if let Some(ref cfg) = star_cfg {
+            unsafe {
+                let _ = flair_boost::apply_plan_b_to_match_excluding(
+                    match_ptr,
+                    &cfg.star_flair,
+                    PlanBSource::B1Commentary,
+                    &handled_heroes,
+                    None,
+                );
+            }
+        }
     }
 }
 

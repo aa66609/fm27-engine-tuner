@@ -250,6 +250,21 @@ pub unsafe fn apply_plan_b_to_match(
     source: PlanBSource,
     custom_logger: Option<&Logger>,
 ) -> usize {
+    unsafe { apply_plan_b_to_match_excluding(match_ptr, cfg, source, &[], custom_logger) }
+}
+
+/// Same as [`apply_plan_b_to_match`], skipping any `MATCH_PLAYER*` address listed in
+/// `excluded_player_ptrs` (used so active Hero Mode players never collide with Star Tiers).
+///
+/// # Safety
+/// Same safety preconditions as [`apply_plan_b_to_match`].
+pub unsafe fn apply_plan_b_to_match_excluding(
+    match_ptr: *mut u8,
+    cfg: &StarFlairConfig,
+    source: PlanBSource,
+    excluded_player_ptrs: &[usize],
+    custom_logger: Option<&Logger>,
+) -> usize {
     let source_enabled = match source {
         PlanBSource::B2Pressing => cfg.mode.uses_plan_b2(),
         PlanBSource::B1Commentary => cfg.mode.uses_plan_b1(),
@@ -311,7 +326,7 @@ pub unsafe fn apply_plan_b_to_match(
                 )
             };
             let player_ptr = p_addr as *mut u8;
-            if !ptr_plausible(player_ptr) {
+            if !ptr_plausible(player_ptr) || excluded_player_ptrs.contains(&p_addr) {
                 continue;
             }
 

@@ -1,6 +1,6 @@
 [package]
 name = "fm27-tuner-core"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "Shared pure-Rust core for FM27 Engine Tuner: strict levers.cfg parser, bit-exact 69-byte attribute simulator, and original presets"
 
