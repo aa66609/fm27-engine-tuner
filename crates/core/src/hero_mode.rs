@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 
 use crate::Lang;
 
+/// File name of the standalone Hero Mode config that sits next to `levers.cfg`.
+pub const HEROES_CFG_FILE_NAME: &str = "heroes.cfg";
+
 /// Hard safety ceiling for Hero `raw_Flair` (`MATCH_PLAYER + 0x4A9`).
 pub const MAX_SAFE_HERO_RAW_FLAIR: u8 = 100;
 /// Hard safety ceiling for Hero `Flair_rolled` (`MATCH_PLAYER + 0x1E68`), strictly `< 120`.
@@ -90,7 +93,7 @@ impl HeroMode {
 pub enum HeroPresetKind {
     /// Conservative showtime: zero 1v1 contest inflation (`drib=6`), `Flair_rolled [64..80]`.
     Steady,
-    /// Recommended default: clearly exceeds Superstar T3 (`Flair_rolled [85..100]`, `drib=16`), no salt lock.
+    /// Recommended default: clearly exceeds Superstar T3 (`Flair_rolled [85..100]`, `drib=25`), no salt lock.
     #[default]
     Showman,
     /// Maximum showtime: `Flair_rolled [95..105]`, opt-in on-ball `+0..+2` Mod-3 salt lock + Zone awakening.
@@ -199,7 +202,7 @@ pub struct HeroPresetSpec {
     pub flair_rolled_min: i32,
     /// Upper bound of target `Flair_rolled (+0x1E68)` band (`<= 105`).
     pub flair_rolled_max: i32,
-    /// Floor for `Dribbling_rolled (+0x1E74)` (`0..=20`; `6` = exact entry gate, `16+` = elite).
+    /// Floor for `Dribbling_rolled (+0x1E74)` (`0..=30`; `6` = exact entry gate, `16+` = elite).
     pub drib_rolled_floor: i32,
     /// Floor for `FirstTouch_rolled (+0x1E78)` (`0..=12`; `6` = exact `0x26` trap-skill gate).
     pub ft_rolled_floor: i32,
@@ -375,13 +378,33 @@ impl HeroPlayerEntry {
             out.push_str(&format!(" ppm={}", format_hero_ppm_tokens(ppm)));
         }
         if let Some(ref note) = self.note {
-            let clean = note.trim();
+            let clean = sanitize_note(note);
             if !clean.is_empty() {
                 out.push_str(&format!("   # {clean}"));
             }
         }
         out
     }
+}
+
+/// Makes a free-text note safe to write as a single-line inline `# comment`: every run of
+/// control characters (line breaks, tabs, NUL, ...) becomes one space, then the ends are trimmed.
+/// A raw line break would otherwise start a new `heroes.cfg` line and get the whole file rejected.
+fn sanitize_note(note: &str) -> String {
+    let mut out = String::with_capacity(note.len());
+    let mut in_control_run = false;
+    for c in note.chars() {
+        if c.is_control() {
+            if !in_control_run {
+                out.push(' ');
+            }
+            in_control_run = true;
+        } else {
+            out.push(c);
+            in_control_run = false;
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Fully resolved runtime specification for one designated Hero player.
@@ -515,10 +538,16 @@ impl HeroConfig {
         })
     }
 
-    /// Strict parser used by the native hook hot-reloader and export cross-checkers.
+    /// Strict parser used by the native hook hot-reloader and export cross-checkers (English diagnostics).
     /// Rejects unknown directives, duplicate UIDs (citing both line numbers), sentinel UIDs,
     /// and any unsafe out-of-range values.
     pub fn parse_strict(text: &str) -> Result<Self, Vec<HeroParseError>> {
+        Self::parse_strict_lang(text, Lang::En)
+    }
+
+    /// [`Self::parse_strict`] with every [`HeroParseError::message`] localized to `lang`.
+    /// All languages accept and reject exactly the same input; only the message text differs.
+    pub fn parse_strict_lang(text: &str, lang: Lang) -> Result<Self, Vec<HeroParseError>> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut cfg = Self::default();
         let mut errors: Vec<HeroParseError> = Vec::new();
@@ -543,7 +572,7 @@ impl HeroConfig {
                     if parts.len() != 2 {
                         errors.push(HeroParseError {
                             line: line_no,
-                            message: "expected `hero_mode <off|observe|on>`".to_string(),
+                            message: msg_expected_syntax(lang, HERO_MODE_SYNTAX),
                         });
                         continue;
                     }
@@ -551,14 +580,16 @@ impl HeroConfig {
                         Some(mode) => cfg.mode = mode,
                         None => errors.push(HeroParseError {
                             line: line_no,
-                            message: format!(
-                                "invalid hero_mode \"{}\" (expected off, observe, or on)",
-                                parts[1]
+                            message: msg_invalid_choice(
+                                lang,
+                                "hero_mode",
+                                parts[1],
+                                &["off", "observe", "on"],
                             ),
                         }),
                     }
                 }
-                "hero_preset" => match parse_hero_preset_directive(&parts) {
+                "hero_preset" => match parse_hero_preset_directive(&parts, lang) {
                     Ok((kind, spec)) => {
                         *cfg.preset_spec_mut(kind) = spec;
                     }
@@ -567,15 +598,29 @@ impl HeroConfig {
                         message: msg,
                     }),
                 },
-                "hero_player" => match parse_hero_player_directive(&parts, note_part) {
+                "hero_player" => match parse_hero_player_directive(&parts, note_part, lang) {
                     Ok(entry) => {
                         if let Some(&prev_line) = seen_uids.get(&entry.uid) {
+                            let uid = entry.uid;
                             errors.push(HeroParseError {
                                 line: line_no,
-                                message: format!(
-                                    "duplicate hero UID {} (first defined on line {prev_line}, duplicated on line {line_no})",
-                                    entry.uid
-                                ),
+                                message: match lang {
+                                    Lang::ZhTw => format!(
+                                        "英雄 UID {uid} 重複（首次出現在第 {prev_line} 行，第 {line_no} 行重複）"
+                                    ),
+                                    Lang::ZhCn => format!(
+                                        "英雄 UID {uid} 重复（首次出现在第 {prev_line} 行，第 {line_no} 行重复）"
+                                    ),
+                                    Lang::En => format!(
+                                        "duplicate hero UID {uid} (first defined on line {prev_line}, duplicated on line {line_no})"
+                                    ),
+                                    Lang::Ko => format!(
+                                        "히어로 UID {uid} 중복 ({prev_line}번째 줄에서 처음 정의, {line_no}번째 줄에서 중복)"
+                                    ),
+                                    Lang::Ja => format!(
+                                        "ヒーロー UID {uid} が重複しています（{prev_line}行目で定義済み、{line_no}行目で重複）"
+                                    ),
+                                },
                             });
                         } else {
                             seen_uids.insert(entry.uid, line_no);
@@ -589,20 +634,44 @@ impl HeroConfig {
                 },
                 other => errors.push(HeroParseError {
                     line: line_no,
-                    message: format!(
-                        "unknown directive \"{other}\" (expected hero_mode, hero_preset, or hero_player)"
-                    ),
+                    message: match lang {
+                        Lang::ZhTw => format!(
+                            "無法辨識的指令「{other}」（只接受 hero_mode、hero_preset 或 hero_player）"
+                        ),
+                        Lang::ZhCn => format!(
+                            "无法识别的指令「{other}」（只接受 hero_mode、hero_preset 或 hero_player）"
+                        ),
+                        Lang::En => format!(
+                            "unknown directive \"{other}\" (expected hero_mode, hero_preset, or hero_player)"
+                        ),
+                        Lang::Ko => format!(
+                            "알 수 없는 명령어 \"{other}\" (hero_mode, hero_preset, hero_player만 허용)"
+                        ),
+                        Lang::Ja => format!(
+                            "不明な命令「{other}」（hero_mode / hero_preset / hero_player のみ有効）"
+                        ),
+                    },
                 }),
             }
         }
 
         if cfg.players.len() > MAX_HERO_PLAYERS {
+            let count = cfg.players.len();
             errors.push(HeroParseError {
                 line: text.lines().count().max(1),
-                message: format!(
-                    "hero player count {} exceeds maximum {MAX_HERO_PLAYERS}",
-                    cfg.players.len()
-                ),
+                message: match lang {
+                    Lang::ZhTw => format!("英雄名單人數 {count} 超過上限 {MAX_HERO_PLAYERS}"),
+                    Lang::ZhCn => format!("英雄名单人数 {count} 超过上限 {MAX_HERO_PLAYERS}"),
+                    Lang::En => {
+                        format!("hero player count {count} exceeds maximum {MAX_HERO_PLAYERS}")
+                    }
+                    Lang::Ko => format!(
+                        "히어로 명단 인원 {count}명이 상한 {MAX_HERO_PLAYERS}명을 초과했습니다"
+                    ),
+                    Lang::Ja => {
+                        format!("ヒーロー登録数 {count} が上限 {MAX_HERO_PLAYERS} を超えています")
+                    }
+                },
             });
         }
 
@@ -638,8 +707,16 @@ impl HeroConfig {
                     "英雄名单人数 {} 超过上限 {MAX_HERO_PLAYERS}",
                     self.players.len()
                 ),
-                _ => format!(
+                Lang::En => format!(
                     "Hero roster size {} exceeds limit {MAX_HERO_PLAYERS}",
+                    self.players.len()
+                ),
+                Lang::Ko => format!(
+                    "히어로 명단 인원 {}명이 상한 {MAX_HERO_PLAYERS}명을 초과했습니다",
+                    self.players.len()
+                ),
+                Lang::Ja => format!(
+                    "ヒーロー登録数 {} が上限 {MAX_HERO_PLAYERS} を超えています",
                     self.players.len()
                 ),
             });
@@ -653,8 +730,16 @@ impl HeroConfig {
                     "当前指定了 {} 位英雄（建议控制在 {RECOMMENDED_HERO_PLAYERS} 位以内，避免破坏比赛节奏）",
                     self.players.len()
                 ),
-                _ => format!(
+                Lang::En => format!(
                     "{} hero players configured ({RECOMMENDED_HERO_PLAYERS} or fewer recommended for match pacing)",
+                    self.players.len()
+                ),
+                Lang::Ko => format!(
+                    "히어로가 {}명 지정되어 있습니다 (경기 흐름을 위해 {RECOMMENDED_HERO_PLAYERS}명 이하 권장)",
+                    self.players.len()
+                ),
+                Lang::Ja => format!(
+                    "ヒーローが {} 人指定されています（試合のテンポを保つため {RECOMMENDED_HERO_PLAYERS} 人以下を推奨）",
                     self.players.len()
                 ),
             });
@@ -662,18 +747,53 @@ impl HeroConfig {
 
         let mut seen = BTreeMap::<u32, usize>::new();
         for (idx, p) in self.players.iter().enumerate() {
+            let entry_no = idx + 1;
             if p.uid == 0 || p.uid == u32::MAX {
-                rep.errors.push(format!(
-                    "hero_player #{} uses sentinel UID {} (not allowed)",
-                    idx + 1,
-                    p.uid
-                ));
-            } else if let Some(prev) = seen.insert(p.uid, idx + 1) {
-                rep.errors.push(format!(
-                    "duplicate hero UID {} (entries #{prev} and #{})",
-                    p.uid,
-                    idx + 1
-                ));
+                rep.errors.push(match lang {
+                    Lang::ZhTw => format!(
+                        "hero_player 第 {entry_no} 筆使用了保留的 UID {}（不允許）",
+                        p.uid
+                    ),
+                    Lang::ZhCn => format!(
+                        "hero_player 第 {entry_no} 条使用了保留的 UID {}（不允许）",
+                        p.uid
+                    ),
+                    Lang::En => format!(
+                        "hero_player #{entry_no} uses sentinel UID {} (not allowed)",
+                        p.uid
+                    ),
+                    Lang::Ko => format!(
+                        "hero_player #{entry_no} 항목의 UID {} 값은 예약된 센티널이라 사용할 수 없습니다",
+                        p.uid
+                    ),
+                    Lang::Ja => format!(
+                        "hero_player #{entry_no} の UID {} は予約値のため使用できません",
+                        p.uid
+                    ),
+                });
+            } else if let Some(prev) = seen.insert(p.uid, entry_no) {
+                rep.errors.push(match lang {
+                    Lang::ZhTw => format!(
+                        "英雄 UID {} 重複（第 {prev} 筆與第 {entry_no} 筆）",
+                        p.uid
+                    ),
+                    Lang::ZhCn => format!(
+                        "英雄 UID {} 重复（第 {prev} 条与第 {entry_no} 条）",
+                        p.uid
+                    ),
+                    Lang::En => format!(
+                        "duplicate hero UID {} (entries #{prev} and #{entry_no})",
+                        p.uid
+                    ),
+                    Lang::Ko => format!(
+                        "히어로 UID {} 중복 (항목 #{prev} 및 #{entry_no})",
+                        p.uid
+                    ),
+                    Lang::Ja => format!(
+                        "ヒーロー UID {} が重複しています（#{prev} と #{entry_no}）",
+                        p.uid
+                    ),
+                });
             }
             if let Some(resolved) = self.resolve_player(p.uid) {
                 validate_spec(&format!("uid {}", p.uid), resolved.spec, lang, &mut rep);
@@ -687,8 +807,16 @@ impl HeroConfig {
                             "UID {} 启用了 carry (PMro bit 51)，运行期将仅对自然进攻位 (>=15) 生效",
                             p.uid
                         ),
-                        _ => format!(
+                        Lang::En => format!(
                             "UID {} enables carry (PMro bit 51); runtime gates it to natural attacking positions (>=15)",
+                            p.uid
+                        ),
+                        Lang::Ko => format!(
+                            "UID {}에 carry(PMro bit 51)가 활성화되었습니다. 런타임에서는 자연 공격 포지션(>=15)에만 적용됩니다",
+                            p.uid
+                        ),
+                        Lang::Ja => format!(
+                            "UID {} は carry（PMro bit 51）が有効です。実行時は本来の攻撃的ポジション（>=15）にのみ適用されます",
                             p.uid
                         ),
                     });
@@ -749,10 +877,14 @@ fn validate_spec(
     rep: &mut HeroValidationReport,
 ) {
     if spec.raw_flair_floor > MAX_SAFE_HERO_RAW_FLAIR {
-        rep.errors.push(format!(
-            "hero {label}: raw_flair_floor={} exceeds {MAX_SAFE_HERO_RAW_FLAIR}",
-            spec.raw_flair_floor
-        ));
+        let v = spec.raw_flair_floor;
+        rep.errors.push(match lang {
+            Lang::ZhTw => format!("hero {label}: raw_flair_floor={v} 超過上限 {MAX_SAFE_HERO_RAW_FLAIR}"),
+            Lang::ZhCn => format!("hero {label}: raw_flair_floor={v} 超过上限 {MAX_SAFE_HERO_RAW_FLAIR}"),
+            Lang::En => format!("hero {label}: raw_flair_floor={v} exceeds {MAX_SAFE_HERO_RAW_FLAIR}"),
+            Lang::Ko => format!("hero {label}: raw_flair_floor={v} 값이 상한({MAX_SAFE_HERO_RAW_FLAIR})을 초과했습니다"),
+            Lang::Ja => format!("hero {label}: raw_flair_floor={v} が上限 {MAX_SAFE_HERO_RAW_FLAIR} を超えています"),
+        });
     }
     if spec.flair_rolled_min < 0
         || spec.flair_rolled_max > MAX_SAFE_HERO_FLAIR_ROLLED
@@ -763,28 +895,54 @@ fn validate_spec(
                 "hero {label}: flair_rolled 區間 [{}..{}] 超出安全上限 (0..={MAX_SAFE_HERO_FLAIR_ROLLED}，須嚴格 < 120)",
                 spec.flair_rolled_min, spec.flair_rolled_max
             ),
-            _ => format!(
+            Lang::ZhCn => format!(
+                "hero {label}: flair_rolled 区间 [{}..{}] 超出安全上限 (0..={MAX_SAFE_HERO_FLAIR_ROLLED}，须严格 < 120)",
+                spec.flair_rolled_min, spec.flair_rolled_max
+            ),
+            Lang::En => format!(
                 "hero {label}: flair_rolled band [{}..{}] out of safe bounds (0..={MAX_SAFE_HERO_FLAIR_ROLLED}, strictly < 120)",
+                spec.flair_rolled_min, spec.flair_rolled_max
+            ),
+            Lang::Ko => format!(
+                "hero {label}: flair_rolled 구간 [{}..{}] 값이 안전 범위(0..={MAX_SAFE_HERO_FLAIR_ROLLED}, 반드시 120 미만)를 벗어났습니다",
+                spec.flair_rolled_min, spec.flair_rolled_max
+            ),
+            Lang::Ja => format!(
+                "hero {label}: flair_rolled 区間 [{}..{}] が安全範囲（0..={MAX_SAFE_HERO_FLAIR_ROLLED}、必ず 120 未満）外です",
                 spec.flair_rolled_min, spec.flair_rolled_max
             ),
         });
     }
+    // `<field>=<value> out of range (<lo>..=<hi>)` shared by the three plain range checks below.
+    let out_of_range = |field: &str, value: i32, lo: i32, hi: i32| match lang {
+        Lang::ZhTw => format!("hero {label}: {field}={value} 超出合法範圍 ({lo}..={hi})"),
+        Lang::ZhCn => format!("hero {label}: {field}={value} 超出合法范围 ({lo}..={hi})"),
+        Lang::En => format!("hero {label}: {field}={value} out of range ({lo}..={hi})"),
+        Lang::Ko => format!("hero {label}: {field}={value} 값이 허용 범위({lo}..={hi})를 벗어났습니다"),
+        Lang::Ja => format!("hero {label}: {field}={value} が有効範囲（{lo}..={hi}）外です"),
+    };
     if !(0..=MAX_SAFE_HERO_DRIB_FLOOR).contains(&spec.drib_rolled_floor) {
-        rep.errors.push(format!(
-            "hero {label}: drib_rolled_floor={} out of range (0..={MAX_SAFE_HERO_DRIB_FLOOR})",
-            spec.drib_rolled_floor
+        rep.errors.push(out_of_range(
+            "drib_rolled_floor",
+            spec.drib_rolled_floor,
+            0,
+            MAX_SAFE_HERO_DRIB_FLOOR,
         ));
     }
     if !(0..=MAX_SAFE_HERO_FT_FLOOR).contains(&spec.ft_rolled_floor) {
-        rep.errors.push(format!(
-            "hero {label}: ft_rolled_floor={} out of range (0..={MAX_SAFE_HERO_FT_FLOOR})",
-            spec.ft_rolled_floor
+        rep.errors.push(out_of_range(
+            "ft_rolled_floor",
+            spec.ft_rolled_floor,
+            0,
+            MAX_SAFE_HERO_FT_FLOOR,
         ));
     }
     if !(33..=100).contains(&spec.rare_prob_pct) {
-        rep.errors.push(format!(
-            "hero {label}: rare_prob_pct={} out of range (33..=100)",
-            spec.rare_prob_pct
+        rep.errors.push(out_of_range(
+            "rare_prob_pct",
+            i32::from(spec.rare_prob_pct),
+            33,
+            100,
         ));
     }
     if spec.salt_lock == HeroSaltLockMode::OnBallMod3 && spec.raw_flair_floor < 98 {
@@ -797,23 +955,39 @@ fn validate_spec(
                 "hero {label}: 启用 salt_lock=on_ball_mod3 但 raw_flair_floor={} (< 98)；FM27 仅在 raw_Flair >= 98 时使用 denom=3，较低 raw_Flair 将无法达到目标 RARE 概率",
                 spec.raw_flair_floor
             ),
-            _ => format!(
+            Lang::En => format!(
                 "hero {label}: salt_lock=on_ball_mod3 with raw_flair_floor={} (< 98); FM27 only uses denom=3 at raw_Flair >= 98, so lower raw_Flair will not reach the target RARE probability",
+                spec.raw_flair_floor
+            ),
+            Lang::Ko => format!(
+                "hero {label}: salt_lock=on_ball_mod3이 켜져 있지만 raw_flair_floor={} (< 98)입니다. FM27은 raw_Flair >= 98일 때만 denom=3을 사용하므로, 더 낮은 raw_Flair로는 목표 RARE 확률에 도달할 수 없습니다",
+                spec.raw_flair_floor
+            ),
+            Lang::Ja => format!(
+                "hero {label}: salt_lock=on_ball_mod3 が有効ですが raw_flair_floor={} (< 98) です。FM27 は raw_Flair >= 98 のときのみ denom=3 を使うため、それより低い raw_Flair では目標の RARE 確率に届きません",
                 spec.raw_flair_floor
             ),
         });
     }
     if (spec.zone_mask & !ALLOWED_HERO_ZONE_MASK) != 0 {
-        rep.errors.push(format!(
-            "hero {label}: zone_mask {:#x} contains unsupported bits",
-            spec.zone_mask
-        ));
+        let m = spec.zone_mask;
+        rep.errors.push(match lang {
+            Lang::ZhTw => format!("hero {label}: zone_mask {m:#x} 含有不支援的位元"),
+            Lang::ZhCn => format!("hero {label}: zone_mask {m:#x} 含有不支持的位"),
+            Lang::En => format!("hero {label}: zone_mask {m:#x} contains unsupported bits"),
+            Lang::Ko => format!("hero {label}: zone_mask {m:#x}에 지원되지 않는 비트가 포함되어 있습니다"),
+            Lang::Ja => format!("hero {label}: zone_mask {m:#x} に未対応のビットが含まれています"),
+        });
     }
     if (spec.ppm_mask & !ALLOWED_HERO_PPM_MASK) != 0 {
-        rep.errors.push(format!(
-            "hero {label}: ppm_mask {:#x} contains unsupported PPM bits",
-            spec.ppm_mask
-        ));
+        let m = spec.ppm_mask;
+        rep.errors.push(match lang {
+            Lang::ZhTw => format!("hero {label}: ppm_mask {m:#x} 含有不支援的 PPM 位元"),
+            Lang::ZhCn => format!("hero {label}: ppm_mask {m:#x} 含有不支持的 PPM 位"),
+            Lang::En => format!("hero {label}: ppm_mask {m:#x} contains unsupported PPM bits"),
+            Lang::Ko => format!("hero {label}: ppm_mask {m:#x}에 지원되지 않는 PPM 비트가 포함되어 있습니다"),
+            Lang::Ja => format!("hero {label}: ppm_mask {m:#x} に未対応の PPM ビットが含まれています"),
+        });
     }
 }
 
@@ -835,7 +1009,13 @@ pub fn format_zone_tokens(mask: u8) -> String {
     }
 }
 
+/// Parses a comma-separated Zone trigger list (`none`, `all`, or `trailing,clutch75,crowd_1vn`)
+/// with English diagnostics.
 pub fn parse_zone_tokens(raw: &str) -> Result<u8, String> {
+    parse_zone_tokens_lang(raw, Lang::En)
+}
+
+fn parse_zone_tokens_lang(raw: &str, lang: Lang) -> Result<u8, String> {
     let t = raw.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("none") || t == "0" || t.eq_ignore_ascii_case("off") {
         return Ok(0);
@@ -854,9 +1034,23 @@ pub fn parse_zone_tokens(raw: &str) -> Result<u8, String> {
             "clutch75" | "clutch" | "late" => mask |= HERO_ZONE_CLUTCH75,
             "crowd_1vn" | "crowd" | "1vn" => mask |= HERO_ZONE_CROWD_1VN,
             other => {
-                return Err(format!(
-                    "unknown zone trigger \"{other}\" (allowed: none, all, trailing, clutch75, crowd_1vn)"
-                ));
+                return Err(match lang {
+                    Lang::ZhTw => format!(
+                        "無法辨識的 zone 觸發條件「{other}」（可用：none、all、trailing、clutch75、crowd_1vn）"
+                    ),
+                    Lang::ZhCn => format!(
+                        "无法识别的 zone 触发条件「{other}」（可用：none、all、trailing、clutch75、crowd_1vn）"
+                    ),
+                    Lang::En => format!(
+                        "unknown zone trigger \"{other}\" (allowed: none, all, trailing, clutch75, crowd_1vn)"
+                    ),
+                    Lang::Ko => format!(
+                        "알 수 없는 zone 트리거 \"{other}\" (허용: none, all, trailing, clutch75, crowd_1vn)"
+                    ),
+                    Lang::Ja => format!(
+                        "不明な zone トリガー「{other}」（指定可能：none / all / trailing / clutch75 / crowd_1vn）"
+                    ),
+                });
             }
         }
     }
@@ -890,7 +1084,13 @@ pub fn format_hero_ppm_tokens(mask: u64) -> String {
     }
 }
 
+/// Parses a comma-separated Hero PPM token list (`none` or `PMtt,PMoo,PMok,PMBM,PMpo,PMro`)
+/// with English diagnostics.
 pub fn parse_hero_ppm_tokens(raw: &str) -> Result<u64, String> {
+    parse_hero_ppm_tokens_lang(raw, Lang::En)
+}
+
+fn parse_hero_ppm_tokens_lang(raw: &str, lang: Lang) -> Result<u64, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
         return Ok(0);
@@ -909,105 +1109,269 @@ pub fn parse_hero_ppm_tokens(raw: &str) -> Result<u64, String> {
             "pmbm" => mask |= HERO_PPM_PMBM,
             "pmro" => mask |= HERO_PPM_PMRO,
             other => {
-                return Err(format!(
-                    "unknown hero PPM token \"{other}\" (allowed: none, PMtt, PMoo, PMok, PMBM, PMpo, PMro)"
-                ));
+                return Err(match lang {
+                    Lang::ZhTw => format!(
+                        "無法辨識的英雄 PPM 代號「{other}」（可用：none、PMtt、PMoo、PMok、PMBM、PMpo、PMro）"
+                    ),
+                    Lang::ZhCn => format!(
+                        "无法识别的英雄 PPM 代号「{other}」（可用：none、PMtt、PMoo、PMok、PMBM、PMpo、PMro）"
+                    ),
+                    Lang::En => format!(
+                        "unknown hero PPM token \"{other}\" (allowed: none, PMtt, PMoo, PMok, PMBM, PMpo, PMro)"
+                    ),
+                    Lang::Ko => format!(
+                        "알 수 없는 히어로 PPM 토큰 \"{other}\" (허용: none, PMtt, PMoo, PMok, PMBM, PMpo, PMro)"
+                    ),
+                    Lang::Ja => format!(
+                        "不明なヒーロー PPM トークン「{other}」（指定可能：none / PMtt / PMoo / PMok / PMBM / PMpo / PMro）"
+                    ),
+                });
             }
         }
     }
     Ok(mask)
 }
 
-fn parse_bool_flag(raw: &str, key: &str) -> Result<bool, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
-        other => Err(format!("invalid boolean for {key}=\"{other}\" (expected 0|1|true|false)")),
+// ---- Localized strict-parser diagnostics shared by several directives ----
+// Field names, option keys, and tokens stay verbatim in every language because they are the
+// literal `heroes.cfg` spellings the user has to type.
+
+const HERO_MODE_SYNTAX: &str = "hero_mode <off|observe|on>";
+const HERO_PRESET_SYNTAX: &str = "hero_preset <steady|showman|overload> <raw_flair> <flair_min> <flair_max> <drib_floor> <ft_floor> <off|on_ball_mod3> <rare_pct> <zone> <ppm>";
+const HERO_PLAYER_SYNTAX: &str = "hero_player <uid> [steady|showman|overload] [key=val ...]";
+const HERO_PRESET_CHOICES: &[&str] = &["steady", "showman", "overload"];
+const HERO_SALT_LOCK_CHOICES: &[&str] = &["off", "on_ball_mod3"];
+
+fn msg_expected_syntax(lang: Lang, syntax: &str) -> String {
+    match lang {
+        Lang::ZhTw => format!("格式應為 `{syntax}`"),
+        Lang::ZhCn => format!("格式应为 `{syntax}`"),
+        Lang::En => format!("expected `{syntax}`"),
+        Lang::Ko => format!("`{syntax}` 형식이어야 합니다"),
+        Lang::Ja => format!("`{syntax}` 形式で指定してください"),
     }
 }
 
-fn parse_flair_band(raw: &str) -> Result<(i32, i32), String> {
+/// `invalid <field> "<raw>" (expected a, b, or c)` for a token that must be one of `choices`.
+fn msg_invalid_choice(lang: Lang, field: &str, raw: &str, choices: &[&str]) -> String {
+    // "a <or> b" for two choices, "a<sep>b<last_sep>c" for three or more.
+    let join = |sep: &str, last_sep: &str, pair_sep: &str| match choices {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [a, b] => format!("{a}{pair_sep}{b}"),
+        [head @ .., last] => format!("{}{last_sep}{last}", head.join(sep)),
+    };
+    match lang {
+        Lang::ZhTw => format!("{field}「{raw}」無效（只接受 {}）", join("、", " 或 ", " 或 ")),
+        Lang::ZhCn => format!("{field}「{raw}」无效（只接受 {}）", join("、", " 或 ", " 或 ")),
+        Lang::En => format!(
+            "invalid {field} \"{raw}\" (expected {})",
+            join(", ", ", or ", " or ")
+        ),
+        Lang::Ko => format!(
+            "잘못된 {field} \"{raw}\" ({} 중 하나여야 함)",
+            join(", ", ", ", ", ")
+        ),
+        Lang::Ja => format!(
+            "{field}「{raw}」は無効です（{} のいずれか）",
+            join(" / ", " / ", " / ")
+        ),
+    }
+}
+
+/// `invalid <field> "<raw>"` for a `key=value` option whose value does not parse.
+fn msg_invalid_value(lang: Lang, field: &str, raw: &str) -> String {
+    match lang {
+        Lang::ZhTw => format!("{field}「{raw}」無效"),
+        Lang::ZhCn => format!("{field}「{raw}」无效"),
+        Lang::En => format!("invalid {field} \"{raw}\""),
+        Lang::Ko => format!("잘못된 {field} \"{raw}\""),
+        Lang::Ja => format!("{field}「{raw}」は無効です"),
+    }
+}
+
+fn msg_not_integer(lang: Lang, field: &str, raw: &str) -> String {
+    match lang {
+        Lang::ZhTw => format!("{field}「{raw}」不是整數"),
+        Lang::ZhCn => format!("{field}「{raw}」不是整数"),
+        Lang::En => format!("{field} \"{raw}\" is not an integer"),
+        Lang::Ko => format!("{field} \"{raw}\" 값이 정수가 아닙니다"),
+        Lang::Ja => format!("{field}「{raw}」が整数ではありません"),
+    }
+}
+
+fn msg_not_u8(lang: Lang, field: &str, raw: &str) -> String {
+    match lang {
+        Lang::ZhTw => format!("{field}「{raw}」不是有效的 u8（0–255 整數）"),
+        Lang::ZhCn => format!("{field}「{raw}」不是有效的 u8（0–255 整数）"),
+        Lang::En => format!("{field} \"{raw}\" is not a valid u8"),
+        Lang::Ko => format!("{field} \"{raw}\" 값이 유효한 u8(0–255 정수)이 아닙니다"),
+        Lang::Ja => format!("{field}「{raw}」は有効な u8（0–255 の整数）ではありません"),
+    }
+}
+
+fn msg_out_of_range(lang: Lang, field: &str, value: i32, lo: i32, hi: i32) -> String {
+    match lang {
+        Lang::ZhTw => format!("{field} {value} 超出合法範圍 ({lo}..={hi})"),
+        Lang::ZhCn => format!("{field} {value} 超出合法范围 ({lo}..={hi})"),
+        Lang::En => format!("{field} {value} out of range ({lo}..={hi})"),
+        Lang::Ko => format!("{field} {value} 값이 허용 범위({lo}..={hi})를 벗어났습니다"),
+        Lang::Ja => format!("{field} {value} が有効範囲（{lo}..={hi}）外です"),
+    }
+}
+
+fn msg_raw_flair_exceeds(lang: Lang, value: u8) -> String {
+    match lang {
+        Lang::ZhTw => format!("raw_flair {value} 超過上限 {MAX_SAFE_HERO_RAW_FLAIR}"),
+        Lang::ZhCn => format!("raw_flair {value} 超过上限 {MAX_SAFE_HERO_RAW_FLAIR}"),
+        Lang::En => format!("raw_flair {value} exceeds {MAX_SAFE_HERO_RAW_FLAIR}"),
+        Lang::Ko => format!("raw_flair {value} 값이 상한({MAX_SAFE_HERO_RAW_FLAIR})을 초과했습니다"),
+        Lang::Ja => format!("raw_flair {value} が上限 {MAX_SAFE_HERO_RAW_FLAIR} を超えています"),
+    }
+}
+
+fn parse_bool_flag(raw: &str, key: &str, lang: Lang) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(match lang {
+            Lang::ZhTw => format!("{key}=「{other}」不是有效的布林值（只接受 0|1|true|false）"),
+            Lang::ZhCn => format!("{key}=「{other}」不是有效的布尔值（只接受 0|1|true|false）"),
+            Lang::En => format!("invalid boolean for {key}=\"{other}\" (expected 0|1|true|false)"),
+            Lang::Ko => format!(
+                "{key}=\"{other}\" 값이 유효한 불리언이 아닙니다 (0|1|true|false 중 하나여야 함)"
+            ),
+            Lang::Ja => format!(
+                "{key}=「{other}」は有効な真偽値ではありません（0|1|true|false のいずれか）"
+            ),
+        }),
+    }
+}
+
+fn parse_flair_band(raw: &str, lang: Lang) -> Result<(i32, i32), String> {
     let (a, b) = raw
         .split_once("..")
         .or_else(|| raw.split_once('-'))
-        .ok_or_else(|| format!("invalid flair band \"{raw}\" (expected <min>..<max>, e.g. 85..100)"))?;
+        .ok_or_else(|| match lang {
+            Lang::ZhTw => format!("flair 區間「{raw}」無效（格式應為 <min>..<max>，例如 85..100）"),
+            Lang::ZhCn => format!("flair 区间「{raw}」无效（格式应为 <min>..<max>，例如 85..100）"),
+            Lang::En => format!("invalid flair band \"{raw}\" (expected <min>..<max>, e.g. 85..100)"),
+            Lang::Ko => format!("잘못된 flair 구간 \"{raw}\" (<min>..<max> 형식, 예: 85..100)"),
+            Lang::Ja => format!("flair 区間「{raw}」は無効です（<min>..<max> 形式で指定、例：85..100）"),
+        })?;
     let lo = a
         .trim()
         .parse::<i32>()
-        .map_err(|_| format!("invalid flair min \"{a}\""))?;
+        .map_err(|_| msg_invalid_value(lang, "flair min", a))?;
     let hi = b
         .trim()
         .parse::<i32>()
-        .map_err(|_| format!("invalid flair max \"{b}\""))?;
+        .map_err(|_| msg_invalid_value(lang, "flair max", b))?;
     if lo < 0 || hi > MAX_SAFE_HERO_FLAIR_ROLLED || lo > hi {
-        return Err(format!(
-            "flair band {lo}..{hi} out of safe range (0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED})"
-        ));
+        return Err(match lang {
+            Lang::ZhTw => format!(
+                "flair 區間 {lo}..{hi} 超出安全範圍（須滿足 0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED}）"
+            ),
+            Lang::ZhCn => format!(
+                "flair 区间 {lo}..{hi} 超出安全范围（须满足 0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED}）"
+            ),
+            Lang::En => format!(
+                "flair band {lo}..{hi} out of safe range (0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED})"
+            ),
+            Lang::Ko => format!(
+                "flair 구간 {lo}..{hi} 값이 안전 범위(0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED})를 벗어났습니다"
+            ),
+            Lang::Ja => format!(
+                "flair 区間 {lo}..{hi} が安全範囲（0 <= min <= max <= {MAX_SAFE_HERO_FLAIR_ROLLED}）外です"
+            ),
+        });
     }
     Ok((lo, hi))
 }
 
-fn parse_hero_preset_directive(parts: &[&str]) -> Result<(HeroPresetKind, HeroPresetSpec), String> {
+fn parse_hero_preset_directive(
+    parts: &[&str],
+    lang: Lang,
+) -> Result<(HeroPresetKind, HeroPresetSpec), String> {
     if parts.len() != 11 {
-        return Err(
-            "expected `hero_preset <steady|showman|overload> <raw_flair> <flair_min> <flair_max> <drib_floor> <ft_floor> <off|on_ball_mod3> <rare_pct> <zone> <ppm>`"
-                .to_string(),
-        );
+        return Err(msg_expected_syntax(lang, HERO_PRESET_SYNTAX));
     }
-    let kind = HeroPresetKind::parse_token(parts[1]).ok_or_else(|| {
-        format!(
-            "invalid preset \"{}\" (expected steady, showman, or overload)",
-            parts[1]
-        )
-    })?;
+    let kind = HeroPresetKind::parse_token(parts[1])
+        .ok_or_else(|| msg_invalid_choice(lang, "preset", parts[1], HERO_PRESET_CHOICES))?;
     let raw_flair_floor = parts[2]
         .parse::<u8>()
-        .map_err(|_| format!("raw_flair \"{}\" is not a valid u8", parts[2]))?;
+        .map_err(|_| msg_not_u8(lang, "raw_flair", parts[2]))?;
     if raw_flair_floor > MAX_SAFE_HERO_RAW_FLAIR {
-        return Err(format!(
-            "raw_flair {raw_flair_floor} exceeds {MAX_SAFE_HERO_RAW_FLAIR}"
-        ));
+        return Err(msg_raw_flair_exceeds(lang, raw_flair_floor));
     }
     let flair_rolled_min = parts[3]
         .parse::<i32>()
-        .map_err(|_| format!("flair_min \"{}\" is not an integer", parts[3]))?;
+        .map_err(|_| msg_not_integer(lang, "flair_min", parts[3]))?;
     let flair_rolled_max = parts[4]
         .parse::<i32>()
-        .map_err(|_| format!("flair_max \"{}\" is not an integer", parts[4]))?;
+        .map_err(|_| msg_not_integer(lang, "flair_max", parts[4]))?;
     if flair_rolled_min < 0
         || flair_rolled_max > MAX_SAFE_HERO_FLAIR_ROLLED
         || flair_rolled_min > flair_rolled_max
     {
-        return Err(format!(
-            "flair band [{flair_rolled_min}..{flair_rolled_max}] out of safe bounds (0..={MAX_SAFE_HERO_FLAIR_ROLLED})"
-        ));
+        return Err(match lang {
+            Lang::ZhTw => format!(
+                "flair 區間 [{flair_rolled_min}..{flair_rolled_max}] 超出安全範圍 (0..={MAX_SAFE_HERO_FLAIR_ROLLED})"
+            ),
+            Lang::ZhCn => format!(
+                "flair 区间 [{flair_rolled_min}..{flair_rolled_max}] 超出安全范围 (0..={MAX_SAFE_HERO_FLAIR_ROLLED})"
+            ),
+            Lang::En => format!(
+                "flair band [{flair_rolled_min}..{flair_rolled_max}] out of safe bounds (0..={MAX_SAFE_HERO_FLAIR_ROLLED})"
+            ),
+            Lang::Ko => format!(
+                "flair 구간 [{flair_rolled_min}..{flair_rolled_max}] 값이 안전 범위(0..={MAX_SAFE_HERO_FLAIR_ROLLED})를 벗어났습니다"
+            ),
+            Lang::Ja => format!(
+                "flair 区間 [{flair_rolled_min}..{flair_rolled_max}] が安全範囲（0..={MAX_SAFE_HERO_FLAIR_ROLLED}）外です"
+            ),
+        });
     }
     let drib_rolled_floor = parts[5]
         .parse::<i32>()
-        .map_err(|_| format!("drib_floor \"{}\" is not an integer", parts[5]))?;
+        .map_err(|_| msg_not_integer(lang, "drib_floor", parts[5]))?;
     if !(0..=MAX_SAFE_HERO_DRIB_FLOOR).contains(&drib_rolled_floor) {
-        return Err(format!(
-            "drib_floor {drib_rolled_floor} out of range (0..={MAX_SAFE_HERO_DRIB_FLOOR})"
+        return Err(msg_out_of_range(
+            lang,
+            "drib_floor",
+            drib_rolled_floor,
+            0,
+            MAX_SAFE_HERO_DRIB_FLOOR,
         ));
     }
     let ft_rolled_floor = parts[6]
         .parse::<i32>()
-        .map_err(|_| format!("ft_floor \"{}\" is not an integer", parts[6]))?;
+        .map_err(|_| msg_not_integer(lang, "ft_floor", parts[6]))?;
     if !(0..=MAX_SAFE_HERO_FT_FLOOR).contains(&ft_rolled_floor) {
-        return Err(format!(
-            "ft_floor {ft_rolled_floor} out of range (0..={MAX_SAFE_HERO_FT_FLOOR})"
+        return Err(msg_out_of_range(
+            lang,
+            "ft_floor",
+            ft_rolled_floor,
+            0,
+            MAX_SAFE_HERO_FT_FLOOR,
         ));
     }
     let salt_lock = HeroSaltLockMode::parse_token(parts[7])
-        .ok_or_else(|| format!("invalid salt_lock \"{}\" (expected off or on_ball_mod3)", parts[7]))?;
+        .ok_or_else(|| msg_invalid_choice(lang, "salt_lock", parts[7], HERO_SALT_LOCK_CHOICES))?;
     let rare_prob_pct = parts[8]
         .parse::<u8>()
-        .map_err(|_| format!("rare_pct \"{}\" is not a valid u8", parts[8]))?;
+        .map_err(|_| msg_not_u8(lang, "rare_pct", parts[8]))?;
     if !(33..=100).contains(&rare_prob_pct) {
-        return Err(format!("rare_pct {rare_prob_pct} out of range (33..=100)"));
+        return Err(msg_out_of_range(
+            lang,
+            "rare_pct",
+            i32::from(rare_prob_pct),
+            33,
+            100,
+        ));
     }
-    let zone_mask = parse_zone_tokens(parts[9])?;
-    let ppm_mask = parse_hero_ppm_tokens(parts[10])?;
+    let zone_mask = parse_zone_tokens_lang(parts[9], lang)?;
+    let ppm_mask = parse_hero_ppm_tokens_lang(parts[10], lang)?;
 
     Ok((
         kind,
@@ -1028,27 +1392,40 @@ fn parse_hero_preset_directive(parts: &[&str]) -> Result<(HeroPresetKind, HeroPr
 fn parse_hero_player_directive(
     parts: &[&str],
     note: Option<String>,
+    lang: Lang,
 ) -> Result<HeroPlayerEntry, String> {
     if parts.len() < 2 {
-        return Err("expected `hero_player <uid> [steady|showman|overload] [key=val ...]`".to_string());
+        return Err(msg_expected_syntax(lang, HERO_PLAYER_SYNTAX));
     }
-    let uid = parts[1]
-        .parse::<u32>()
-        .map_err(|_| format!("invalid UID \"{}\" (expected unsigned 32-bit integer)", parts[1]))?;
+    let uid = parts[1].parse::<u32>().map_err(|_| {
+        let raw = parts[1];
+        match lang {
+            Lang::ZhTw => format!("UID「{raw}」無效（須為 32 位元無號整數）"),
+            Lang::ZhCn => format!("UID「{raw}」无效（须为 32 位无符号整数）"),
+            Lang::En => format!("invalid UID \"{raw}\" (expected unsigned 32-bit integer)"),
+            Lang::Ko => format!("잘못된 UID \"{raw}\" (부호 없는 32비트 정수여야 함)"),
+            Lang::Ja => format!("UID「{raw}」は無効です（符号なし 32 ビット整数で指定）"),
+        }
+    })?;
     if uid == 0 || uid == u32::MAX {
-        return Err(format!(
-            "UID {uid} is a reserved engine sentinel (0 and 4294967295 are disallowed)"
-        ));
+        return Err(match lang {
+            Lang::ZhTw => format!("UID {uid} 是引擎保留值（不可使用 0 與 4294967295）"),
+            Lang::ZhCn => format!("UID {uid} 是引擎保留值（不可使用 0 与 4294967295）"),
+            Lang::En => format!(
+                "UID {uid} is a reserved engine sentinel (0 and 4294967295 are disallowed)"
+            ),
+            Lang::Ko => format!(
+                "UID {uid} 값은 엔진 예약 센티널입니다 (0과 4294967295는 사용할 수 없음)"
+            ),
+            Lang::Ja => format!("UID {uid} はエンジンの予約値です（0 と 4294967295 は使用不可）"),
+        });
     }
 
     let mut kv_start = 2usize;
     let preset = if parts.len() >= 3 && !parts[2].contains('=') {
         kv_start = 3;
         HeroPresetKind::parse_token(parts[2]).ok_or_else(|| {
-            format!(
-                "invalid hero preset \"{}\" (expected steady, showman, or overload)",
-                parts[2]
-            )
+            msg_invalid_choice(lang, "hero preset", parts[2], HERO_PRESET_CHOICES)
         })?
     } else {
         HeroPresetKind::Showman
@@ -1059,76 +1436,100 @@ fn parse_hero_player_directive(
 
     for &tok in &parts[kv_start..] {
         let Some((k, v)) = tok.split_once('=') else {
-            return Err(format!(
-                "unexpected positional token \"{tok}\" (use key=value, e.g. archetype=samba)"
-            ));
+            return Err(match lang {
+                Lang::ZhTw => format!(
+                    "多餘的位置參數「{tok}」（請用 key=value，例如 archetype=samba）"
+                ),
+                Lang::ZhCn => format!(
+                    "多余的位置参数「{tok}」（请用 key=value，例如 archetype=samba）"
+                ),
+                Lang::En => format!(
+                    "unexpected positional token \"{tok}\" (use key=value, e.g. archetype=samba)"
+                ),
+                Lang::Ko => format!(
+                    "예상치 못한 위치 토큰 \"{tok}\" (key=value 형식 사용, 예: archetype=samba)"
+                ),
+                Lang::Ja => format!(
+                    "予期しない位置引数「{tok}」（key=value 形式で指定、例：archetype=samba）"
+                ),
+            });
         };
         match k.to_ascii_lowercase().as_str() {
             "archetype" | "style" => {
                 entry.archetype = HeroArchetype::parse_token(v).ok_or_else(|| {
-                    format!(
-                        "invalid archetype \"{v}\" (expected default, samba, street, or acrobat)"
+                    msg_invalid_choice(
+                        lang,
+                        "archetype",
+                        v,
+                        &["default", "samba", "street", "acrobat"],
                     )
                 })?;
             }
             "gk" | "allow_gk" => {
-                entry.allow_gk = parse_bool_flag(v, k)?;
+                entry.allow_gk = parse_bool_flag(v, k, lang)?;
             }
             "carry" | "pmro" => {
-                entry.carry = parse_bool_flag(v, k)?;
+                entry.carry = parse_bool_flag(v, k, lang)?;
             }
             "raw_flair" => {
                 let rf = v
                     .parse::<u8>()
-                    .map_err(|_| format!("invalid raw_flair \"{v}\""))?;
+                    .map_err(|_| msg_invalid_value(lang, "raw_flair", v))?;
                 if rf > MAX_SAFE_HERO_RAW_FLAIR {
-                    return Err(format!("raw_flair {rf} exceeds {MAX_SAFE_HERO_RAW_FLAIR}"));
+                    return Err(msg_raw_flair_exceeds(lang, rf));
                 }
                 entry.raw_flair_override = Some(rf);
             }
             "flair" => {
-                entry.flair_band_override = Some(parse_flair_band(v)?);
+                entry.flair_band_override = Some(parse_flair_band(v, lang)?);
             }
             "drib" => {
                 let d = v
                     .parse::<i32>()
-                    .map_err(|_| format!("invalid drib \"{v}\""))?;
+                    .map_err(|_| msg_invalid_value(lang, "drib", v))?;
                 if !(0..=MAX_SAFE_HERO_DRIB_FLOOR).contains(&d) {
-                    return Err(format!("drib {d} out of range (0..={MAX_SAFE_HERO_DRIB_FLOOR})"));
+                    return Err(msg_out_of_range(lang, "drib", d, 0, MAX_SAFE_HERO_DRIB_FLOOR));
                 }
                 entry.drib_floor_override = Some(d);
             }
             "ft" => {
                 let ft = v
                     .parse::<i32>()
-                    .map_err(|_| format!("invalid ft \"{v}\""))?;
+                    .map_err(|_| msg_invalid_value(lang, "ft", v))?;
                 if !(0..=MAX_SAFE_HERO_FT_FLOOR).contains(&ft) {
-                    return Err(format!("ft {ft} out of range (0..={MAX_SAFE_HERO_FT_FLOOR})"));
+                    return Err(msg_out_of_range(lang, "ft", ft, 0, MAX_SAFE_HERO_FT_FLOOR));
                 }
                 entry.ft_floor_override = Some(ft);
             }
             "salt" | "salt_lock" => {
-                entry.salt_lock_override = Some(HeroSaltLockMode::parse_token(v).ok_or_else(|| {
-                    format!("invalid salt \"{v}\" (expected off or on_ball_mod3)")
-                })?);
+                entry.salt_lock_override = Some(
+                    HeroSaltLockMode::parse_token(v)
+                        .ok_or_else(|| msg_invalid_choice(lang, "salt", v, HERO_SALT_LOCK_CHOICES))?,
+                );
             }
             "rare" | "rare_pct" => {
                 let rp = v
                     .parse::<u8>()
-                    .map_err(|_| format!("invalid rare \"{v}\""))?;
+                    .map_err(|_| msg_invalid_value(lang, "rare", v))?;
                 if !(33..=100).contains(&rp) {
-                    return Err(format!("rare {rp} out of range (33..=100)"));
+                    return Err(msg_out_of_range(lang, "rare", i32::from(rp), 33, 100));
                 }
                 entry.rare_prob_override = Some(rp);
             }
             "zone" => {
-                entry.zone_mask_override = Some(parse_zone_tokens(v)?);
+                entry.zone_mask_override = Some(parse_zone_tokens_lang(v, lang)?);
             }
             "ppm" => {
-                entry.ppm_override = Some(parse_hero_ppm_tokens(v)?);
+                entry.ppm_override = Some(parse_hero_ppm_tokens_lang(v, lang)?);
             }
             other => {
-                return Err(format!("unknown hero_player option \"{other}\""));
+                return Err(match lang {
+                    Lang::ZhTw => format!("無法辨識的 hero_player 選項「{other}」"),
+                    Lang::ZhCn => format!("无法识别的 hero_player 选项「{other}」"),
+                    Lang::En => format!("unknown hero_player option \"{other}\""),
+                    Lang::Ko => format!("알 수 없는 hero_player 옵션 \"{other}\""),
+                    Lang::Ja => format!("不明な hero_player オプション「{other}」"),
+                });
             }
         }
     }
@@ -1139,6 +1540,7 @@ fn parse_hero_player_directive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::test_support::assert_localized;
 
     #[test]
     fn round_trip_serialize_and_parse_strict() {
@@ -1248,5 +1650,383 @@ mod tests {
             HERO_PPM_PMTT | HERO_PPM_PMBM | HERO_PPM_PMPO
         );
         assert_eq!(res.spec.ppm_mask & HERO_PPM_PMRO, 0);
+    }
+
+    // ---- validate_lang: every diagnostic kind in all 5 languages ----
+
+    /// One config per diagnostic kind: `(label, config, is_warning, pinned English text)`.
+    fn validate_cases() -> Vec<(&'static str, HeroConfig, bool, &'static str)> {
+        let roster = |mode: HeroMode, uids: &[u32]| HeroConfig {
+            mode,
+            players: uids
+                .iter()
+                .map(|&uid| HeroPlayerEntry::new(uid, HeroPresetKind::Steady))
+                .collect(),
+            ..HeroConfig::default()
+        };
+        let steady = |edit: fn(&mut HeroPresetSpec)| {
+            let mut cfg = HeroConfig::default();
+            edit(&mut cfg.steady);
+            cfg
+        };
+        let over_limit: Vec<u32> = (1..=65).collect();
+        let mut carry = roster(HeroMode::On, &[7]);
+        carry.players[0].carry = true;
+        let mut salt = HeroConfig::default();
+        salt.overload.raw_flair_floor = 80;
+        vec![
+            (
+                "roster_over_limit",
+                roster(HeroMode::Off, &over_limit),
+                false,
+                "Hero roster size 65 exceeds limit 64",
+            ),
+            (
+                "roster_over_recommended",
+                roster(HeroMode::Observe, &[1, 2, 3, 4, 5, 6]),
+                true,
+                "6 hero players configured (5 or fewer recommended for match pacing)",
+            ),
+            (
+                "sentinel_uid",
+                roster(HeroMode::Off, &[0]),
+                false,
+                "hero_player #1 uses sentinel UID 0 (not allowed)",
+            ),
+            (
+                "duplicate_uid",
+                roster(HeroMode::Off, &[7, 7]),
+                false,
+                "duplicate hero UID 7 (entries #1 and #2)",
+            ),
+            (
+                "carry_warning",
+                carry,
+                true,
+                "UID 7 enables carry (PMro bit 51); runtime gates it to natural attacking positions (>=15)",
+            ),
+            (
+                "raw_flair_floor",
+                steady(|s| s.raw_flair_floor = 101),
+                false,
+                "hero steady: raw_flair_floor=101 exceeds 100",
+            ),
+            (
+                "flair_rolled_band",
+                steady(|s| s.flair_rolled_max = 106),
+                false,
+                "hero steady: flair_rolled band [64..106] out of safe bounds (0..=105, strictly < 120)",
+            ),
+            (
+                "drib_rolled_floor",
+                steady(|s| s.drib_rolled_floor = 31),
+                false,
+                "hero steady: drib_rolled_floor=31 out of range (0..=30)",
+            ),
+            (
+                "ft_rolled_floor",
+                steady(|s| s.ft_rolled_floor = 13),
+                false,
+                "hero steady: ft_rolled_floor=13 out of range (0..=12)",
+            ),
+            (
+                "rare_prob_pct",
+                steady(|s| s.rare_prob_pct = 32),
+                false,
+                "hero steady: rare_prob_pct=32 out of range (33..=100)",
+            ),
+            (
+                "salt_lock_warning",
+                salt,
+                true,
+                "hero overload: salt_lock=on_ball_mod3 with raw_flair_floor=80 (< 98); FM27 only uses denom=3 at raw_Flair >= 98, so lower raw_Flair will not reach the target RARE probability",
+            ),
+            (
+                "zone_mask",
+                steady(|s| s.zone_mask = 0x80),
+                false,
+                "hero steady: zone_mask 0x80 contains unsupported bits",
+            ),
+            (
+                "ppm_mask",
+                steady(|s| s.ppm_mask = 1 << 1),
+                false,
+                "hero steady: ppm_mask 0x2 contains unsupported PPM bits",
+            ),
+        ]
+    }
+
+    /// Returns `(is_warning, text)` for a config built to raise exactly one diagnostic.
+    fn single_validate_diagnostic(label: &str, cfg: &HeroConfig, lang: Lang) -> (bool, String) {
+        let mut rep = cfg.validate_lang(lang);
+        assert_eq!(
+            rep.errors.len() + rep.warnings.len(),
+            1,
+            "[{label}] expected exactly one {lang:?} diagnostic, got {rep:?}"
+        );
+        match rep.errors.pop() {
+            Some(e) => (false, e),
+            None => (true, rep.warnings.remove(0)),
+        }
+    }
+
+    #[test]
+    fn validate_lang_english_messages_are_pinned() {
+        for (label, cfg, is_warning, expected_en) in validate_cases() {
+            assert_eq!(
+                single_validate_diagnostic(label, &cfg, Lang::En),
+                (is_warning, expected_en.to_string()),
+                "[{label}] English text changed"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_lang_localizes_every_diagnostic_in_all_five_languages() {
+        for (label, cfg, is_warning, _) in validate_cases() {
+            assert_localized(label, |lang| {
+                let (got_warning, msg) = single_validate_diagnostic(label, &cfg, lang);
+                assert_eq!(got_warning, is_warning, "[{label}] severity differs in {lang:?}");
+                msg
+            });
+        }
+    }
+
+    // ---- parse_strict / parse_strict_lang: every error kind ----
+
+    /// One input per parse-error kind: `(text, 1-based error line, pinned English message)`.
+    fn parse_error_cases() -> Vec<(String, usize, &'static str)> {
+        // `hero_preset` with exactly one field replaced by a bad token (index 1..=10).
+        let preset = |idx: usize, bad: &str| {
+            let mut parts = vec![
+                "hero_preset", "steady", "98", "64", "80", "6", "6", "off", "33", "none", "none",
+            ];
+            parts[idx] = bad;
+            parts.join(" ")
+        };
+        let player = |opt: &str| format!("hero_player 5 showman {opt}");
+        let sixty_five: String = (1..=65).map(|uid| format!("hero_player {uid}\n")).collect();
+        const ZONE_UNKNOWN: &str =
+            "unknown zone trigger \"bogus\" (allowed: none, all, trailing, clutch75, crowd_1vn)";
+        const PPM_UNKNOWN: &str =
+            "unknown hero PPM token \"bogus\" (allowed: none, PMtt, PMoo, PMok, PMBM, PMpo, PMro)";
+        vec![
+            // Top-level directives
+            ("hero_mode".into(), 1, "expected `hero_mode <off|observe|on>`"),
+            (
+                "hero_mode maybe".into(),
+                1,
+                "invalid hero_mode \"maybe\" (expected off, observe, or on)",
+            ),
+            (
+                "bogus 1".into(),
+                1,
+                "unknown directive \"bogus\" (expected hero_mode, hero_preset, or hero_player)",
+            ),
+            (
+                "hero_player 5\nhero_player 5".into(),
+                2,
+                "duplicate hero UID 5 (first defined on line 1, duplicated on line 2)",
+            ),
+            (sixty_five, 65, "hero player count 65 exceeds maximum 64"),
+            // hero_preset
+            (
+                "hero_preset steady".into(),
+                1,
+                "expected `hero_preset <steady|showman|overload> <raw_flair> <flair_min> <flair_max> <drib_floor> <ft_floor> <off|on_ball_mod3> <rare_pct> <zone> <ppm>`",
+            ),
+            (
+                preset(1, "bogus"),
+                1,
+                "invalid preset \"bogus\" (expected steady, showman, or overload)",
+            ),
+            (preset(2, "x"), 1, "raw_flair \"x\" is not a valid u8"),
+            (preset(2, "101"), 1, "raw_flair 101 exceeds 100"),
+            (preset(3, "x"), 1, "flair_min \"x\" is not an integer"),
+            (preset(4, "x"), 1, "flair_max \"x\" is not an integer"),
+            (
+                preset(4, "106"),
+                1,
+                "flair band [64..106] out of safe bounds (0..=105)",
+            ),
+            (preset(5, "x"), 1, "drib_floor \"x\" is not an integer"),
+            (preset(5, "31"), 1, "drib_floor 31 out of range (0..=30)"),
+            (preset(6, "x"), 1, "ft_floor \"x\" is not an integer"),
+            (preset(6, "13"), 1, "ft_floor 13 out of range (0..=12)"),
+            (
+                preset(7, "bogus"),
+                1,
+                "invalid salt_lock \"bogus\" (expected off or on_ball_mod3)",
+            ),
+            (preset(8, "x"), 1, "rare_pct \"x\" is not a valid u8"),
+            (preset(8, "32"), 1, "rare_pct 32 out of range (33..=100)"),
+            (preset(9, "bogus"), 1, ZONE_UNKNOWN),
+            (preset(10, "bogus"), 1, PPM_UNKNOWN),
+            // hero_player
+            (
+                "hero_player".into(),
+                1,
+                "expected `hero_player <uid> [steady|showman|overload] [key=val ...]`",
+            ),
+            (
+                "hero_player abc".into(),
+                1,
+                "invalid UID \"abc\" (expected unsigned 32-bit integer)",
+            ),
+            (
+                "hero_player 0".into(),
+                1,
+                "UID 0 is a reserved engine sentinel (0 and 4294967295 are disallowed)",
+            ),
+            (
+                "hero_player 5 bogus".into(),
+                1,
+                "invalid hero preset \"bogus\" (expected steady, showman, or overload)",
+            ),
+            (
+                player("stray"),
+                1,
+                "unexpected positional token \"stray\" (use key=value, e.g. archetype=samba)",
+            ),
+            (
+                player("archetype=bogus"),
+                1,
+                "invalid archetype \"bogus\" (expected default, samba, street, or acrobat)",
+            ),
+            (
+                player("gk=maybe"),
+                1,
+                "invalid boolean for gk=\"maybe\" (expected 0|1|true|false)",
+            ),
+            (player("raw_flair=x"), 1, "invalid raw_flair \"x\""),
+            (player("raw_flair=101"), 1, "raw_flair 101 exceeds 100"),
+            (
+                player("flair=85"),
+                1,
+                "invalid flair band \"85\" (expected <min>..<max>, e.g. 85..100)",
+            ),
+            (player("flair=x..100"), 1, "invalid flair min \"x\""),
+            (player("flair=85..x"), 1, "invalid flair max \"x\""),
+            (
+                player("flair=95..120"),
+                1,
+                "flair band 95..120 out of safe range (0 <= min <= max <= 105)",
+            ),
+            (player("drib=x"), 1, "invalid drib \"x\""),
+            (player("drib=31"), 1, "drib 31 out of range (0..=30)"),
+            (player("ft=x"), 1, "invalid ft \"x\""),
+            (player("ft=13"), 1, "ft 13 out of range (0..=12)"),
+            (
+                player("salt=bogus"),
+                1,
+                "invalid salt \"bogus\" (expected off or on_ball_mod3)",
+            ),
+            (player("rare=x"), 1, "invalid rare \"x\""),
+            (player("rare=32"), 1, "rare 32 out of range (33..=100)"),
+            (player("zone=bogus"), 1, ZONE_UNKNOWN),
+            (player("ppm=bogus"), 1, PPM_UNKNOWN),
+            (player("speed=1"), 1, "unknown hero_player option \"speed\""),
+        ]
+    }
+
+    #[test]
+    fn parse_strict_english_messages_are_pinned() {
+        for (text, line, expected_en) in parse_error_cases() {
+            let errs = HeroConfig::parse_strict(&text).expect_err(expected_en);
+            assert_eq!(
+                errs,
+                vec![HeroParseError {
+                    line,
+                    message: expected_en.to_string()
+                }],
+                "English parse_strict diagnostics changed for {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_strict_lang_localizes_every_error_in_all_five_languages() {
+        for (text, line, expected_en) in parse_error_cases() {
+            // `parse_strict` stays the English entry point used by the native hook.
+            assert_eq!(
+                HeroConfig::parse_strict_lang(&text, Lang::En),
+                HeroConfig::parse_strict(&text),
+                "parse_strict must equal parse_strict_lang(.., En) for {text:?}"
+            );
+            assert_localized(expected_en, |lang| {
+                let mut errs = HeroConfig::parse_strict_lang(&text, lang).expect_err(expected_en);
+                assert_eq!(errs.len(), 1, "expected one {lang:?} error for {text:?}: {errs:?}");
+                let err = errs.remove(0);
+                assert_eq!(err.line, line, "{lang:?} line number differs for {text:?}");
+                err.message
+            });
+        }
+    }
+
+    #[test]
+    fn parse_strict_lang_accepts_the_same_input_in_every_language() {
+        let text = "\u{feff}hero_mode on\nhero_preset steady 98 64 80 6 6 off 33 none none\nhero_player 2000123456 overload archetype=samba gk=1 carry=1 raw_flair=99 flair=90..105 drib=30 ft=12 salt=mod3 rare=80 zone=all ppm=PMtt,PMro   # Wonderkid\n";
+        let expected = HeroConfig::parse_strict(text).expect("valid heroes.cfg");
+        assert_eq!(expected.players.len(), 1);
+        for lang in Lang::ALL {
+            assert_eq!(HeroConfig::parse_strict_lang(text, lang).as_ref(), Ok(&expected));
+        }
+    }
+
+    #[test]
+    fn heroes_cfg_file_name_is_pinned_and_reexported() {
+        assert_eq!(HEROES_CFG_FILE_NAME, "heroes.cfg");
+        assert_eq!(crate::HEROES_CFG_FILE_NAME, "heroes.cfg");
+    }
+
+    // ---- note sanitization ----
+
+    #[test]
+    fn serialize_sanitizes_note_control_chars_so_parse_strict_reads_it_back() {
+        for dirty in [
+            "Line one\nLine two",
+            "Windows\r\nnewline",
+            "Tab\tseparated",
+            "x\nhero_player 999 overload",
+            "x\nhero_mode off",
+            "\n\nleading and trailing\r\n",
+            "nul\0 bell\u{7} nel\u{85}",
+            "\n\t\r\n",
+        ] {
+            let mut cfg = HeroConfig {
+                mode: HeroMode::On,
+                ..HeroConfig::default()
+            };
+            let mut noted = HeroPlayerEntry::new(12345, HeroPresetKind::Showman);
+            noted.note = Some(dirty.to_string());
+            cfg.players.push(noted);
+            cfg.players
+                .push(HeroPlayerEntry::new(67890, HeroPresetKind::Steady));
+
+            let text = cfg.serialize();
+            let parsed = HeroConfig::parse_strict(&text).unwrap_or_else(|errs| {
+                panic!("note {dirty:?} broke heroes.cfg round-trip: {errs:?}\n{text}")
+            });
+            assert_eq!(parsed.mode, cfg.mode, "note {dirty:?} changed hero_mode");
+            assert_eq!(
+                parsed.players.iter().map(|p| p.uid).collect::<Vec<_>>(),
+                vec![12345, 67890],
+                "note {dirty:?} changed the roster"
+            );
+            let note = parsed.players[0].note.clone().unwrap_or_default();
+            assert!(
+                !note.chars().any(char::is_control),
+                "note {dirty:?} kept a control character: {note:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn note_control_char_runs_become_one_space_and_are_trimmed() {
+        let mut p = HeroPlayerEntry::new(12345, HeroPresetKind::Showman);
+        p.note = Some("  A\r\nB\tC  D \n".to_string());
+        assert_eq!(p.format_directive(), "hero_player 12345 showman   # A B C  D");
+        p.note = Some("\n\t\r\n".to_string());
+        assert_eq!(p.format_directive(), "hero_player 12345 showman");
     }
 }

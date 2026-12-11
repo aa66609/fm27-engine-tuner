@@ -247,21 +247,27 @@ impl StarFlairConfig {
                 errors.push(match lang {
                     Lang::ZhTw => format!("star_flair T{tier_num} min_ca={} 超出合法範圍 (0–200)", t.min_ca),
                     Lang::ZhCn => format!("star_flair T{tier_num} min_ca={} 超出合法范围 (0–200)", t.min_ca),
-                    _ => format!("star_flair T{tier_num} min_ca={} is outside valid range (0–200)", t.min_ca),
+                    Lang::En => format!("star_flair T{tier_num} min_ca={} is outside valid range (0–200)", t.min_ca),
+                    Lang::Ko => format!("star_flair T{tier_num} min_ca={} 값이 허용 범위(0–200)를 벗어났습니다", t.min_ca),
+                    Lang::Ja => format!("star_flair T{tier_num} min_ca={} が有効範囲（0–200）外です", t.min_ca),
                 });
             }
             if t.min_reputation > 10_000 {
                 errors.push(match lang {
                     Lang::ZhTw => format!("star_flair T{tier_num} min_reputation={} 超出合法範圍 (0–10000)", t.min_reputation),
                     Lang::ZhCn => format!("star_flair T{tier_num} min_reputation={} 超出合法范围 (0–10000)", t.min_reputation),
-                    _ => format!("star_flair T{tier_num} min_reputation={} is outside valid range (0–10000)", t.min_reputation),
+                    Lang::En => format!("star_flair T{tier_num} min_reputation={} is outside valid range (0–10000)", t.min_reputation),
+                    Lang::Ko => format!("star_flair T{tier_num} min_reputation={} 값이 허용 범위(0–10000)를 벗어났습니다", t.min_reputation),
+                    Lang::Ja => format!("star_flair T{tier_num} min_reputation={} が有効範囲（0–10000）外です", t.min_reputation),
                 });
             }
             if t.min_flair_raw > 100 || t.min_technique_raw > 100 || t.flair_floor > 100 {
                 errors.push(match lang {
                     Lang::ZhTw => format!("star_flair T{tier_num} raw Flair/Technique/floor 須介於 0–100"),
                     Lang::ZhCn => format!("star_flair T{tier_num} raw Flair/Technique/floor 须介于 0–100"),
-                    _ => format!("star_flair T{tier_num} raw Flair/Technique/floor must be in 0–100"),
+                    Lang::En => format!("star_flair T{tier_num} raw Flair/Technique/floor must be in 0–100"),
+                    Lang::Ko => format!("star_flair T{tier_num} raw Flair/Technique/floor 값은 0–100 범위여야 합니다"),
+                    Lang::Ja => format!("star_flair T{tier_num} raw Flair/Technique/floor は 0–100 の範囲で指定してください"),
                 });
             }
             if !(0..=MAX_SAFE_STAR_EFF_FLAIR).contains(&t.plan_b_eff_flair) {
@@ -274,23 +280,36 @@ impl StarFlairConfig {
                         "star_flair T{tier_num} plan_b_eff_flair={} 超出安全上限 (0–{MAX_SAFE_STAR_EFF_FLAIR}；避免 Flair_rolled >= 120 触发负号溢出)",
                         t.plan_b_eff_flair
                     ),
-                    _ => format!(
+                    Lang::En => format!(
                         "star_flair T{tier_num} plan_b_eff_flair={} exceeds safe range (0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120 overflows 0x184778350)",
+                        t.plan_b_eff_flair
+                    ),
+                    Lang::Ko => format!(
+                        "star_flair T{tier_num} plan_b_eff_flair={} 값이 안전 범위(0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120이면 0x184778350에서 오버플로 발생)를 벗어났습니다",
+                        t.plan_b_eff_flair
+                    ),
+                    Lang::Ja => format!(
+                        "star_flair T{tier_num} plan_b_eff_flair={} が安全範囲（0–{MAX_SAFE_STAR_EFF_FLAIR}；Flair_rolled >= 120 は 0x184778350 でオーバーフロー）を超えています",
                         t.plan_b_eff_flair
                     ),
                 });
             }
             if (t.ppm_mask & !ALLOWED_STAR_PPM_MASK) != 0 {
-                errors.push(format!(
-                    "star_flair T{tier_num} ppm_mask {:#x} contains unsupported PPM bit(s)",
-                    t.ppm_mask
-                ));
+                errors.push(match lang {
+                    Lang::ZhTw => format!("star_flair T{tier_num} ppm_mask {:#x} 含有不支援的 PPM 位元", t.ppm_mask),
+                    Lang::ZhCn => format!("star_flair T{tier_num} ppm_mask {:#x} 含有不支持的 PPM 位", t.ppm_mask),
+                    Lang::En => format!("star_flair T{tier_num} ppm_mask {:#x} contains unsupported PPM bit(s)", t.ppm_mask),
+                    Lang::Ko => format!("star_flair T{tier_num} ppm_mask {:#x}에 지원되지 않는 PPM 비트가 포함되어 있습니다", t.ppm_mask),
+                    Lang::Ja => format!("star_flair T{tier_num} ppm_mask {:#x} に未対応の PPM ビットが含まれています", t.ppm_mask),
+                });
             }
             if self.is_enabled() && (t.ppm_mask & PPM_BIT_PMRO) != 0 {
                 warnings.push(match lang {
                     Lang::ZhTw => format!("star_flair T{tier_num} 啟用了 PMro (bit 51)，此習慣會影響 4+ 處 AI 盤帶與傳球決策"),
                     Lang::ZhCn => format!("star_flair T{tier_num} 启用了 PMro (bit 51)，此习惯会影响 4+ 处 AI 盘带与传球决策"),
-                    _ => format!("star_flair T{tier_num} enables PMro (bit 51), which modifies 4+ AI dribble/pass consumers"),
+                    Lang::En => format!("star_flair T{tier_num} enables PMro (bit 51), which modifies 4+ AI dribble/pass consumers"),
+                    Lang::Ko => format!("star_flair T{tier_num}에서 PMro(bit 51)가 활성화되었습니다. 이 습관은 4곳 이상의 AI 드리블/패스 판단에 영향을 줍니다"),
+                    Lang::Ja => format!("star_flair T{tier_num} で PMro（bit 51）が有効です。この特性は 4 か所以上の AI ドリブル／パス判断に影響します"),
                 });
             }
         }
@@ -391,4 +410,97 @@ pub fn parse_star_tier_directive(parts: &[&str]) -> Result<(u8, StarTierRule), S
             ppm_mask,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::test_support::assert_localized;
+
+    /// One config per diagnostic kind: `(label, config, is_warning, pinned English text)`.
+    fn single_diagnostic_cases() -> Vec<(&'static str, StarFlairConfig, bool, &'static str)> {
+        let t1 = |edit: fn(&mut StarTierRule)| {
+            let mut cfg = StarFlairConfig::default();
+            edit(&mut cfg.t1);
+            cfg
+        };
+        let mut pmro = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        pmro.t2.ppm_mask |= PPM_BIT_PMRO;
+        vec![
+            (
+                "min_ca",
+                t1(|t| t.min_ca = 201),
+                false,
+                "star_flair T1 min_ca=201 is outside valid range (0–200)",
+            ),
+            (
+                "min_reputation",
+                t1(|t| t.min_reputation = 10_001),
+                false,
+                "star_flair T1 min_reputation=10001 is outside valid range (0–10000)",
+            ),
+            (
+                "raw_range",
+                t1(|t| t.flair_floor = 101),
+                false,
+                "star_flair T1 raw Flair/Technique/floor must be in 0–100",
+            ),
+            (
+                "plan_b_eff_flair",
+                t1(|t| t.plan_b_eff_flair = 101),
+                false,
+                "star_flair T1 plan_b_eff_flair=101 exceeds safe range (0–100; Flair_rolled >= 120 overflows 0x184778350)",
+            ),
+            (
+                "ppm_mask",
+                t1(|t| t.ppm_mask = 1 << 1),
+                false,
+                "star_flair T1 ppm_mask 0x2 contains unsupported PPM bit(s)",
+            ),
+            (
+                "pmro_warning",
+                pmro,
+                true,
+                "star_flair T2 enables PMro (bit 51), which modifies 4+ AI dribble/pass consumers",
+            ),
+        ]
+    }
+
+    /// Returns `(is_warning, text)` for a config built to raise exactly one diagnostic.
+    fn single_diagnostic(label: &str, cfg: &StarFlairConfig, lang: Lang) -> (bool, String) {
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        cfg.validate_lang(lang, &mut errors, &mut warnings);
+        assert_eq!(
+            errors.len() + warnings.len(),
+            1,
+            "[{label}] expected exactly one {lang:?} diagnostic, got errors={errors:?} warnings={warnings:?}"
+        );
+        match errors.pop() {
+            Some(e) => (false, e),
+            None => (true, warnings.remove(0)),
+        }
+    }
+
+    #[test]
+    fn validate_lang_english_messages_are_pinned() {
+        for (label, cfg, is_warning, expected_en) in single_diagnostic_cases() {
+            assert_eq!(
+                single_diagnostic(label, &cfg, Lang::En),
+                (is_warning, expected_en.to_string()),
+                "[{label}] English text changed"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_lang_localizes_every_diagnostic_in_all_five_languages() {
+        for (label, cfg, is_warning, _) in single_diagnostic_cases() {
+            assert_localized(label, |lang| {
+                let (got_warning, msg) = single_diagnostic(label, &cfg, lang);
+                assert_eq!(got_warning, is_warning, "[{label}] severity differs in {lang:?}");
+                msg
+            });
+        }
+    }
 }

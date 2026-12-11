@@ -12,7 +12,8 @@ pub use attrs::{
 pub use hero_mode::{
     ALLOWED_HERO_PPM_MASK, ALLOWED_HERO_ZONE_MASK, HERO_PPM_PMBM, HERO_PPM_PMOK, HERO_PPM_PMOO,
     HERO_PPM_PMPO, HERO_PPM_PMRO, HERO_PPM_PMTT, HERO_ZONE_CLUTCH75, HERO_ZONE_CROWD_1VN,
-    HERO_ZONE_TRAILING, HeroArchetype, HeroConfig, HeroMode, HeroParseError, HeroPlayerEntry,
+    HERO_ZONE_TRAILING, HEROES_CFG_FILE_NAME, HeroArchetype, HeroConfig, HeroMode, HeroParseError,
+    HeroPlayerEntry,
     HeroPresetKind, HeroPresetSpec, HeroSaltLockMode, HeroValidationReport, MAX_HERO_PLAYERS,
     MAX_SAFE_HERO_DRIB_FLOOR, MAX_SAFE_HERO_FLAIR_ROLLED, MAX_SAFE_HERO_FT_FLOOR,
     MAX_SAFE_HERO_RAW_FLAIR, RECOMMENDED_HERO_PLAYERS, ResolvedHeroSpec,

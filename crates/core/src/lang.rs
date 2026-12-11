@@ -67,3 +67,30 @@ impl Lang {
         }
     }
 }
+
+/// Shared assertions for the per-module "every diagnostic exists in all 5 languages" tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Lang;
+
+    /// `true` when `s` contains a CJK Unified Ideograph (`U+4E00..=U+9FFF`).
+    pub(crate) fn has_cjk(s: &str) -> bool {
+        s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    }
+
+    /// Asserts one diagnostic is non-empty in every [`Lang`], carries no CJK ideographs in
+    /// English or Korean, and is genuinely translated (differs from English) everywhere else.
+    pub(crate) fn assert_localized(label: &str, message: impl Fn(Lang) -> String) {
+        let en = message(Lang::En);
+        for lang in Lang::ALL {
+            let msg = message(lang);
+            assert!(!msg.trim().is_empty(), "[{label}] empty {lang:?} message");
+            if matches!(lang, Lang::En | Lang::Ko) {
+                assert!(!has_cjk(&msg), "[{label}] CJK leaked into {lang:?}: {msg}");
+            }
+            if lang != Lang::En {
+                assert_ne!(msg, en, "[{label}] {lang:?} falls back to the English text");
+            }
+        }
+    }
+}
