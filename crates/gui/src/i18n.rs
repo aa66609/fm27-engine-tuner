@@ -1,4 +1,4 @@
-use crate::model::{AttrCategory, BuiltinPreset, PlainDiff, PlainDiffKind};
+use crate::model::{AttrCategory, BuiltinPreset, MatchScope, PlainDiff, PlainDiffKind};
 pub use fm27_tuner_core::{Lang, attr_name};
 
 /// Compiler-checked 5-language inline selector.
@@ -1156,6 +1156,94 @@ pub fn zoom_auto_toast(lang: Lang, enabled: bool) -> &'static str {
     }
 }
 
+/// Compact topbar pill label for the active `MatchScope`.
+pub fn match_scope_pill_label(scope: MatchScope, lang: Lang) -> &'static str {
+    match scope {
+        MatchScope::All => pick(
+            lang,
+            "全部完整比賽",
+            "全部完整比赛",
+            "All Full Matches",
+            "전체 경기",
+            "全フル試合",
+        ),
+        MatchScope::WatchedOnly => pick(
+            lang,
+            "僅觀看比賽",
+            "仅观看比赛",
+            "Watched Only",
+            "관전 경기만",
+            "観戦試合のみ",
+        ),
+    }
+}
+
+/// Short status/meta badge label when `MatchScope::WatchedOnly` is active.
+pub fn match_scope_short_badge(scope: MatchScope, lang: Lang) -> &'static str {
+    match scope {
+        MatchScope::All => pick(
+            lang,
+            "含背景 Full Detail",
+            "含后台 Full Detail",
+            "incl. background Full Detail",
+            "백그라운드 Full Detail 포함",
+            "背景 Full Detail 含む",
+        ),
+        MatchScope::WatchedOnly => pick(
+            lang,
+            "僅觀看比賽",
+            "仅观看比赛",
+            "Watched only",
+            "관전만",
+            "観戦のみ",
+        ),
+    }
+}
+
+/// Explanatory subtitle for the Match Scope setting (Deploy dialog & summary).
+pub fn match_scope_desc(scope: MatchScope, lang: Lang) -> &'static str {
+    match scope {
+        MatchScope::All => pick(
+            lang,
+            "所有 Full Detail 比賽皆套用調整（包含背景模擬的 AI vs AI；QME 原本即不受影響）",
+            "所有 Full Detail 比赛均应用调整（包含后台模拟的 AI vs AI；QME 本身不受影响）",
+            "Applies remaps to all Full Detail matches, including background AI vs AI (QME is always unaffected)",
+            "백그라운드 AI vs AI를 포함한 모든 Full Detail 경기에 적용됩니다 (QME는 원래 영향 없음)",
+            "背景の AI vs AI を含むすべての Full Detail 試合に適用されます（QME は元より影響外）",
+        ),
+        MatchScope::WatchedOnly => pick(
+            lang,
+            "僅套用於你進入觀看的比賽（含預定觀戰 AI vs AI）；背景 Full Detail AI vs AI、賽前即時結果與度假維持 100% 原版",
+            "仅应用于你进入观看的比赛（含预定观战 AI vs AI）；后台 Full Detail AI vs AI、赛前即时结果与度假保持 100% 原版",
+            "Remaps only matches you watch (incl. scheduled spectated AI vs AI); background Full Detail AI vs AI, pre-kickoff Instant Result, and Holiday stay 100% vanilla",
+            "직접 관전하는 경기(예약 관전 AI vs AI 포함)만 적용됩니다. 백그라운드 Full Detail AI vs AI, 경기 전 즉시 결과, 휴가는 100% 순정 유지",
+            "観戦する試合（予定観戦 AI vs AI 含む）のみ適用。背景の Full Detail AI vs AI・試合前インスタントリザルト・休暇は 100% バニラ維持",
+        ),
+    }
+}
+
+/// Toast feedback message when the user toggles `MatchScope`.
+pub fn match_scope_toast(scope: MatchScope, lang: Lang) -> &'static str {
+    match scope {
+        MatchScope::All => pick(
+            lang,
+            "已切換為「全部完整比賽」：所有 Full Detail 比賽（含背景 AI vs AI）皆會套用設定（記得部署至 FM27）",
+            "已切换为「全部完整比赛」：所有 Full Detail 比赛（含后台 AI vs AI）都会应用设置（记得部署至 FM27）",
+            "Scope: All Full Matches — all Full Detail matches (incl. background AI vs AI) receive remaps (deploy to apply)",
+            "적용 범위: 전체 경기 — 백그라운드 AI vs AI 포함 모든 Full Detail 경기에 적용됩니다 (배포 필요)",
+            "適用範囲：全フル試合 — 背景の AI vs AI を含むすべての Full Detail 試合に適用されます（導入で反映）",
+        ),
+        MatchScope::WatchedOnly => pick(
+            lang,
+            "已切換為「僅觀看比賽」：背景 Full Detail AI vs AI 維持原版，僅套用於你進入觀看的比賽（記得部署至 FM27）",
+            "已切换为「仅观看比赛」：后台 Full Detail AI vs AI 保持原版，仅应用于你进入观看的比赛（记得部署至 FM27）",
+            "Scope: Watched Only — background Full Detail AI vs AI stays vanilla; only live/watched matches are remapped (deploy to apply)",
+            "적용 범위: 관전 경기만 — 백그라운드 Full Detail AI vs AI는 원판 유지, 직접 관전하는 경기만 적용됩니다 (배포 필요)",
+            "適用範囲：観戦試合のみ — 背景の Full Detail AI vs AI はバニラ維持、観戦する試合のみ適用されます（導入で反映）",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1283,6 +1371,44 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn match_scope_i18n_covers_all_five_languages_without_cjk_leaks() {
+        let has_cjk = |s: &str| {
+            s.chars().any(|c| {
+                ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                    || ('\u{3400}'..='\u{4DBF}').contains(&c)
+                    || ('\u{3040}'..='\u{30FF}').contains(&c)
+            })
+        };
+        for lang in Lang::ALL {
+            for scope in [MatchScope::All, MatchScope::WatchedOnly] {
+                let pill = match_scope_pill_label(scope, lang);
+                let badge = match_scope_short_badge(scope, lang);
+                let desc = match_scope_desc(scope, lang);
+                let toast = match_scope_toast(scope, lang);
+                assert!(!pill.is_empty() && !badge.is_empty() && !desc.is_empty() && !toast.is_empty());
+                if matches!(lang, Lang::En | Lang::Ko) {
+                    for (name, text) in [
+                        ("pill", pill),
+                        ("badge", badge),
+                        ("desc", desc),
+                        ("toast", toast),
+                    ] {
+                        assert!(
+                            !has_cjk(text),
+                            "CJK/Kana leaked into {:?} match_scope {name} ({scope:?}): {text}",
+                            lang
+                        );
+                    }
+                }
+            }
+            assert_ne!(
+                match_scope_pill_label(MatchScope::All, lang),
+                match_scope_pill_label(MatchScope::WatchedOnly, lang)
+            );
         }
     }
 }

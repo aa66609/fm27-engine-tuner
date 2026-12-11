@@ -19,7 +19,7 @@
 
 .PARAMETER Version
     Release version string (with or without leading 'v'). Defaults to the version in
-    crates/gui/Cargo.toml (fallback: 2.1.0).
+    crates/gui/Cargo.toml (fallback: 2.2.0).
 
 .PARAMETER Fm27Dir
     Optional FM27 installation directory containing `BepInEx\core\` and `dotnet\` assemblies.
@@ -374,9 +374,9 @@ if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
     $TargetRoot = [System.IO.Path]::Combine($RepoRoot, "target")
 }
 
-# Resolve default version from crates/gui/Cargo.toml (fallback: 2.1.0)
+# Resolve default version from crates/gui/Cargo.toml (fallback: 2.2.0)
 if (-not $VersionExplicit) {
-    $Version = "2.1.0"
+    $Version = "2.2.0"
     $guiCargo = [System.IO.Path]::Combine($RepoRoot, "crates", "gui", "Cargo.toml")
     $rootCargo = [System.IO.Path]::Combine($RepoRoot, "Cargo.toml")
     foreach ($toml in @($guiCargo, $rootCargo)) {

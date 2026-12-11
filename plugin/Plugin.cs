@@ -12,9 +12,9 @@ using BepInEx.Unity.IL2CPP;
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
 [assembly: AssemblyTitle("FM27 Engine Tuner")]
 [assembly: AssemblyProduct("FM27 Engine Tuner")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
-[assembly: AssemblyInformationalVersion("2.1.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyFileVersion("2.2.0.0")]
+[assembly: AssemblyInformationalVersion("2.2.0")]
 
 namespace FM27EngineTuner;
 
@@ -27,7 +27,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27enginetuner.plugin";
     public const string PluginName = "FM27 Engine Tuner";
-    public const string PluginVersion = "2.1.0";
+    public const string PluginVersion = "2.2.0";
 
     // Intentionally retained for the lifetime of the game process while vtable[20] points into the DLL.
     private static IntPtr _nativeHookHandle;

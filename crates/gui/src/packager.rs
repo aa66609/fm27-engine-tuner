@@ -362,6 +362,33 @@ pub struct DeployOutcome {
     pub wrote_dlls: bool,
     pub skipped_locked_dlls: bool,
     pub plugin_installed: bool,
+    /// `true` when `levers.cfg` requested `scope watched_only` but the on-disk `fm27_engine_hook.dll`
+    /// could not be updated and lacks the `fm27_hook_players_skipped_scope` export (pre-scope v2.1.0).
+    /// In that case `levers.cfg` is intentionally NOT overwritten to avoid breaking hot-reload/startup.
+    pub hook_lacks_scope_support: bool,
+}
+
+const SCOPE_EXPORT_MARKER: &[u8] = b"fm27_hook_players_skipped_scope";
+
+fn dll_supports_match_scope(bytes: &[u8]) -> bool {
+    bytes
+        .windows(SCOPE_EXPORT_MARKER.len())
+        .any(|w| w == SCOPE_EXPORT_MARKER)
+}
+
+/// Returns `true` when `cfg_text` requests `MatchScope::WatchedOnly` AND `target_cfg_path`'s
+/// parent directory contains an existing `fm27_engine_hook.dll` lacking `scope` support.
+pub fn target_dir_has_incompatible_hook(target_cfg_path: &Path, cfg_text: &str) -> bool {
+    if crate::model::LeverConfig::parse(cfg_text).scope != crate::model::MatchScope::WatchedOnly {
+        return false;
+    }
+    let Some(sibling_hook) = target_cfg_path.parent().map(|p| p.join(FILE_NATIVE_DLL)) else {
+        return false;
+    };
+    sibling_hook.is_file()
+        && !fs::read(&sibling_hook)
+            .map(|bytes| dll_supports_match_scope(&bytes))
+            .unwrap_or(false)
 }
 
 /// Checks whether BepInEx 6 (IL2CPP) is genuinely installed in `dir`
@@ -401,6 +428,7 @@ pub fn deploy_to_fm27_folder(
 
     let mut wrote_dlls = false;
     let mut skipped_locked_dlls = false;
+    let mut native_up_to_date = false;
     let csharp_bytes = load_asset_bytes(origin, REL_CSHARP_DLL)?;
     let native_bytes = load_asset_bytes(origin, REL_NATIVE_DLL)?;
 
@@ -409,6 +437,9 @@ pub fn deploy_to_fm27_folder(
             let dst = dest_plugin_dir.join(fname);
             // Skip writing if identical on disk (avoids Windows sharing violation while FM27 is running).
             if dst.is_file() && fs::read(&dst).ok().as_deref() == Some(buf.as_slice()) {
+                if fname == FILE_NATIVE_DLL {
+                    native_up_to_date = true;
+                }
                 continue;
             }
             if let Err(err) = fs::write(&dst, &buf) {
@@ -425,15 +456,33 @@ pub fn deploy_to_fm27_folder(
                     format!("Failed to write {} to {}", fname, dst.display())
                 });
             }
+            if fname == FILE_NATIVE_DLL {
+                native_up_to_date = true;
+            }
         }
         wrote_dlls = !skipped_locked_dlls;
     }
 
-    let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
-    export_levers_to_path(&dest_cfg, cfg_text)?;
-
     let plugin_installed = dest_plugin_dir.join(FILE_CSHARP_DLL).is_file()
         && dest_plugin_dir.join(FILE_NATIVE_DLL).is_file();
+
+    let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
+
+    // Fail-safe upgrade guard: if levers.cfg requests `scope watched_only` and we could not
+    // install/match our bundled native hook DLL, inspect the existing on-disk DLL before writing
+    // `levers.cfg`. Older pre-scope DLLs (v2.1.0) reject `scope` both on hot-reload and startup.
+    if !native_up_to_date && target_dir_has_incompatible_hook(&dest_cfg, cfg_text) {
+        return Ok(DeployOutcome {
+            plugin_dir: dest_plugin_dir,
+            has_bepinex_core,
+            wrote_dlls,
+            skipped_locked_dlls,
+            plugin_installed,
+            hook_lacks_scope_support: true,
+        });
+    }
+
+    export_levers_to_path(&dest_cfg, cfg_text)?;
 
     Ok(DeployOutcome {
         plugin_dir: dest_plugin_dir,
@@ -441,6 +490,7 @@ pub fn deploy_to_fm27_folder(
         wrote_dlls,
         skipped_locked_dlls,
         plugin_installed,
+        hook_lacks_scope_support: false,
     })
 }
 
@@ -911,6 +961,10 @@ mod tests {
             assert!(nat.len() > 10_000);
             assert_eq!(&cs[..2], b"MZ");
             assert_eq!(&nat[..2], b"MZ");
+            assert!(
+                dll_supports_match_scope(nat),
+                "bundled fm27_engine_hook.dll must export fm27_hook_players_skipped_scope"
+            );
         }
     }
 
@@ -1189,5 +1243,77 @@ mod tests {
         assert!(inspect_fm27_dir(&fm27, Fm27DetectSource::Manual).has_bepinex);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploy_blocks_watched_only_cfg_over_locked_or_unbundled_pre_scope_dll() {
+        let mock_root = make_mock_mod_root("scope_guard");
+        let tmp_game = std::env::temp_dir().join("fm27_tuner_scope_guard_test");
+        let _ = fs::remove_dir_all(&tmp_game);
+        let dest_plugin = tmp_game
+            .join("BepInEx")
+            .join("plugins")
+            .join(PLUGIN_DIR_NAME);
+        fs::create_dir_all(&dest_plugin).unwrap();
+        fs::write(tmp_game.join("fm.exe"), b"").unwrap();
+
+        let existing_cs = dest_plugin.join(FILE_CSHARP_DLL);
+        let existing_hook = dest_plugin.join(FILE_NATIVE_DLL);
+        let existing_cfg = dest_plugin.join(FILE_LEVERS_CFG);
+        let old_cfg = LeverConfig::balanced().serialize();
+        fs::write(&existing_cs, b"MZ_OLD_CSHARP").unwrap();
+        fs::write(&existing_hook, b"MZ_OLD_PRE_SCOPE_HOOK").unwrap();
+        fs::write(&existing_cfg, &old_cfg).unwrap();
+
+        let mut watched_cfg = LeverConfig::balanced();
+        watched_cfg.scope = crate::model::MatchScope::WatchedOnly;
+        let watched_text = watched_cfg.serialize();
+
+        let empty_root = std::env::temp_dir().join("fm27_tuner_scope_guard_empty_origin");
+        let _ = fs::remove_dir_all(&empty_root);
+        fs::create_dir_all(&empty_root).unwrap();
+        let unbundled_origin = ModAssetOrigin::External(empty_root.clone());
+
+        // Case 0: Direct export helper catches sibling pre-scope DLL only for WatchedOnly
+        assert!(target_dir_has_incompatible_hook(&existing_cfg, &watched_text));
+        assert!(!target_dir_has_incompatible_hook(&existing_cfg, &old_cfg));
+        assert!(!target_dir_has_incompatible_hook(
+            &empty_root.join(FILE_LEVERS_CFG),
+            &watched_text
+        ));
+
+        // Case 1: Unbundled origin over pre-scope on-disk DLL refuses to overwrite levers.cfg
+        let out_unbundled =
+            deploy_to_fm27_folder(&unbundled_origin, &watched_text, &tmp_game).unwrap();
+        assert!(out_unbundled.hook_lacks_scope_support);
+        assert!(!out_unbundled.skipped_locked_dlls);
+        assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
+
+        // Case 2: Bundled/External build where pre-scope DLL is locked/read-only also refuses overwrite
+        let mut perms = fs::metadata(&existing_hook).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&existing_hook, perms).unwrap();
+
+        let origin = ModAssetOrigin::External(mock_root.clone());
+        let out_locked = deploy_to_fm27_folder(&origin, &watched_text, &tmp_game).unwrap();
+        assert!(out_locked.hook_lacks_scope_support);
+        assert!(out_locked.skipped_locked_dlls);
+        assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
+
+        // Case 3: Once DLL is unlocked and upgraded (or already carries the scope export), deploy succeeds
+        let mut perms2 = fs::metadata(&existing_hook).unwrap().permissions();
+        perms2.set_readonly(false);
+        fs::set_permissions(&existing_hook, perms2).unwrap();
+
+        fs::write(&existing_hook, b"MZ_NEW_HOOK_fm27_hook_players_skipped_scope").unwrap();
+        assert!(!target_dir_has_incompatible_hook(&existing_cfg, &watched_text));
+        let out_unbundled_new =
+            deploy_to_fm27_folder(&unbundled_origin, &watched_text, &tmp_game).unwrap();
+        assert!(!out_unbundled_new.hook_lacks_scope_support);
+        assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), watched_text);
+
+        let _ = fs::remove_dir_all(&empty_root);
+        let _ = fs::remove_dir_all(&tmp_game);
+        let _ = fs::remove_dir_all(&mock_root);
     }
 }

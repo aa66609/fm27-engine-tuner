@@ -38,12 +38,37 @@ pub const PRESSING_TYPE_NAME: &[u8] = b".?AVMATCH_PRESSING_MANAGER_DEFENDER@pres
 /// Plan B-1 watched-match fallback RTTI target (`COMMENTARY_SYSTEM::vtable[4]`).
 pub const COMMENTARY_TYPE_NAME: &[u8] = b".?AVCOMMENTARY_SYSTEM@simatch@@\0";
 
+/// Vtable index of `GAME_MATCH_BUILDER::vtable[1]` (`movzx eax, BYTE PTR [rcx + disp32]; ret`),
+/// which returns `1` for live/watched match builds (`0x180cb93b0 -> 0x180e33140(..., 1, 0)`) and
+/// `0` for background `FIXTURE_TO_PLAY_FULL` and non-match `mode 1..5` builds.
+pub const WATCHED_FLAG_VTABLE_INDEX: usize = 1;
+
 /// Vtable index to wrap for Plan A (`vtable[20]`, byte offset `+0xA0`).
 pub const TARGET_VTABLE_INDEX: usize = 20;
 /// Vtable index to wrap for Plan B-2 (`vtable[1]`, byte offset `+0x08`).
 pub const PRESSING_VTABLE_INDEX: usize = 1;
 /// Vtable index to wrap for Plan B-1 (`vtable[4]`, byte offset `+0x20`).
 pub const COMMENTARY_VTABLE_INDEX: usize = 4;
+
+/// Exact byte length of `GAME_MATCH_BUILDER::vtable[1]`'s expected getter sequence:
+/// `0f b6 81 <disp32> c3` (`movzx eax, BYTE PTR [rcx + disp32]; ret`).
+pub const VTABLE1_PROLOGUE_LEN: usize = 8;
+
+/// Validates the 8-byte x86-64 machine-code sequence of `GAME_MATCH_BUILDER::vtable[1]`:
+/// `0f b6 81 <disp32> c3` (`movzx eax, BYTE PTR [rcx + disp32]; ret`).
+///
+/// Returns `Some(disp32)` when the opcode, `ret`, and plausible struct displacement
+/// (`0 < disp32 < 0x10000`, e.g. `0x1DF` on FM 27.2.0) all match.
+pub fn validate_vtable1_prologue(bytes: &[u8; VTABLE1_PROLOGUE_LEN]) -> Option<u32> {
+    if bytes[0..3] != [0x0F, 0xB6, 0x81] || bytes[7] != 0xC3 {
+        return None;
+    }
+    let disp = u32::from_le_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]);
+    if disp == 0 || disp >= 0x10000 {
+        return None;
+    }
+    Some(disp)
+}
 
 /// Polling parameters: up to 6000 × 50ms = 5 minutes waiting for `game_plugin.dll`.
 const MODULE_POLL_ATTEMPTS: usize = 6000;
@@ -86,7 +111,8 @@ pub struct VtableSlotTarget {
     pub exec_sections_found: usize,
 }
 
-/// Verified vtable[20] target discovered via MSVC x64 RTTI.
+/// Verified vtable[20] (and optional prologue-verified vtable[1] watched-match getter) discovered
+/// via MSVC x64 RTTI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VtableTarget {
     pub module_base: usize,
@@ -96,12 +122,17 @@ pub struct VtableTarget {
     pub vtable20_slot_addr: usize,
     pub orig_fn_addr: usize,
     pub orig_fn_rva: usize,
+    pub vtable1_fn_addr: Option<usize>,
+    pub vtable1_fn_rva: Option<usize>,
+    pub vtable1_flag_offset: Option<u32>,
     pub data_sections_scanned: usize,
     pub exec_sections_found: usize,
 }
 
-impl From<VtableSlotTarget> for VtableTarget {
-    fn from(t: VtableSlotTarget) -> Self {
+impl VtableTarget {
+    /// Combines the resolved `vtable[20]` slot with the prologue-validated `vtable[1]` watched-flag
+    /// getter (`(fn_addr, flag_offset)`), or `None` when the getter failed validation.
+    fn from_slot_and_watched_getter(t: VtableSlotTarget, watched_getter: Option<(usize, u32)>) -> Self {
         Self {
             module_base: t.module_base,
             td_rva: t.td_rva,
@@ -110,6 +141,9 @@ impl From<VtableSlotTarget> for VtableTarget {
             vtable20_slot_addr: t.slot_addr,
             orig_fn_addr: t.orig_fn_addr,
             orig_fn_rva: t.orig_fn_rva,
+            vtable1_fn_addr: watched_getter.map(|(fn_addr, _)| fn_addr),
+            vtable1_fn_rva: watched_getter.map(|(fn_addr, _)| fn_addr - t.module_base),
+            vtable1_flag_offset: watched_getter.map(|(_, flag_offset)| flag_offset),
             data_sections_scanned: t.data_sections_scanned,
             exec_sections_found: t.exec_sections_found,
         }
@@ -148,6 +182,10 @@ pub fn wait_and_locate_vtable20() -> Result<VtableTarget, String> {
 /// section flags + `VirtualQuery` + MSVC x64 RTTI (`TypeDescriptor` -> `CompleteObjectLocator` ->
 /// `vtable[-1]` -> `vtable[20]`).
 ///
+/// Also probes `vtable[1]` of the SAME class for the watched-flag getter prologue. A missing or
+/// mismatched getter never fails `vtable[20]` discovery: the `vtable1_*` fields are left `None`
+/// so `scope watched_only` fails safe.
+///
 /// # Safety
 /// `base` must point to a mapped PE64 image in the current process address space.
 #[cfg(windows)]
@@ -155,8 +193,25 @@ pub unsafe fn locate_vtable20_in_image<F>(base: usize, exec_page_check: F) -> Re
 where
     F: Fn(usize) -> bool,
 {
-    unsafe { locate_vtable_slot_in_image(base, TARGET_TYPE_NAME, TARGET_VTABLE_INDEX, exec_page_check) }
-        .map(VtableTarget::from)
+    let (slot_target, fn1) = unsafe {
+        locate_vtable_slot_with_probe(
+            base,
+            TARGET_TYPE_NAME,
+            TARGET_VTABLE_INDEX,
+            Some(WATCHED_FLAG_VTABLE_INDEX),
+            exec_page_check,
+        )
+    }?;
+
+    let watched_getter = fn1.and_then(|fn1| {
+        if !win32::is_range_readable(fn1, VTABLE1_PROLOGUE_LEN) {
+            return None;
+        }
+        let prologue = unsafe { *(fn1 as *const [u8; VTABLE1_PROLOGUE_LEN]) };
+        validate_vtable1_prologue(&prologue).map(|flag_offset| (fn1, flag_offset))
+    });
+
+    Ok(VtableTarget::from_slot_and_watched_getter(slot_target, watched_getter))
 }
 
 /// Resolves Plan B-2 primary hook `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` inside `base`.
@@ -209,6 +264,30 @@ pub unsafe fn locate_vtable_slot_in_image<F>(
     vtable_index: usize,
     exec_page_check: F,
 ) -> Result<VtableSlotTarget, String>
+where
+    F: Fn(usize) -> bool,
+{
+    unsafe { locate_vtable_slot_with_probe(base, type_name, vtable_index, None, exec_page_check) }
+        .map(|(slot_target, _)| slot_target)
+}
+
+/// Same resolver as [`locate_vtable_slot_in_image`], additionally reporting the function address
+/// stored in sibling slot `probe_index` of the resolved vtable when that address lies inside an
+/// executable section and passes `exec_page_check` (`None` otherwise, or when no probe is requested).
+///
+/// Only `GAME_MATCH_BUILDER` requests a probe (`vtable[1]` watched-flag getter). The Plan B classes
+/// pass `None`: `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` is the hooked slot itself, not a getter.
+///
+/// # Safety
+/// `base` must point to a mapped PE64 image in the current process address space.
+#[cfg(windows)]
+unsafe fn locate_vtable_slot_with_probe<F>(
+    base: usize,
+    type_name: &[u8],
+    vtable_index: usize,
+    probe_index: Option<usize>,
+    exec_page_check: F,
+) -> Result<(VtableSlotTarget, Option<usize>), String>
 where
     F: Fn(usize) -> bool,
 {
@@ -438,8 +517,10 @@ where
             .any(|&(start, end)| addr >= start && addr < end)
     };
 
-    let needed_bytes = (vtable_index + 2) * std::mem::size_of::<usize>(); // vtable[-1] ..= vtable[vtable_index]
-    let mut matches: Vec<VtableSlotTarget> = Vec::new();
+    // vtable[-1] ..= vtable[max(vtable_index, probe_index)]
+    let last_index = vtable_index.max(probe_index.unwrap_or(0));
+    let needed_bytes = (last_index + 2) * std::mem::size_of::<usize>();
+    let mut matches: Vec<(VtableSlotTarget, Option<usize>)> = Vec::new();
     let mut col_ref_hits = 0usize;
 
     for &(seg_start, seg_len) in &data_ranges {
@@ -478,7 +559,15 @@ where
                     let fn_target = unsafe { *(slot_addr as *const usize) };
 
                     if in_exec_section(fn0) && in_exec_section(fn_target) && exec_page_check(fn_target) {
-                        matches.push(VtableSlotTarget {
+                        // Optional sibling-slot probe: reported only when it also points into an
+                        // executable section/page, and never decides whether this candidate matches.
+                        let probe_fn_addr = probe_index.and_then(|idx| {
+                            let probe_slot_addr = vtable_addr + idx * std::mem::size_of::<usize>();
+                            let probe_fn = unsafe { *(probe_slot_addr as *const usize) };
+                            (in_exec_section(probe_fn) && exec_page_check(probe_fn)).then_some(probe_fn)
+                        });
+
+                        let slot_target = VtableSlotTarget {
                             module_base: base,
                             td_rva,
                             col_rva,
@@ -489,7 +578,8 @@ where
                             orig_fn_rva: fn_target - base,
                             data_sections_scanned,
                             exec_sections_found,
-                        });
+                        };
+                        matches.push((slot_target, probe_fn_addr));
                     }
                 }
             }
@@ -627,8 +717,12 @@ mod tests {
         let vtable_rva = meta_rva + 8;
         write_usize(img, meta_rva, base + col_rva as usize);
         let fn0_rva = 0x1120usize; // inside .xtext
+        let fn1_rva = 0x1200usize; // inside .xtext (`movzx eax, byte ptr [rcx + 0x1df]; ret`)
         let fn20_rva = 0x1450usize; // inside .xtext
+        img[fn1_rva..fn1_rva + VTABLE1_PROLOGUE_LEN]
+            .copy_from_slice(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]);
         write_usize(img, vtable_rva, base + fn0_rva);
+        write_usize(img, vtable_rva + WATCHED_FLAG_VTABLE_INDEX * 8, base + fn1_rva);
         write_usize(img, vtable_rva + TARGET_VTABLE_INDEX * 8, base + fn20_rva);
 
         // Heap pages are RW (not PAGE_EXECUTE), so pass `|_| true` for page exec predicate while
@@ -641,8 +735,21 @@ mod tests {
         assert_eq!(target.vtable_addr, base + vtable_rva);
         assert_eq!(target.vtable20_slot_addr, base + vtable_rva + 20 * 8);
         assert_eq!(target.orig_fn_rva, fn20_rva);
+        assert_eq!(target.vtable1_fn_addr, Some(base + fn1_rva));
+        assert_eq!(target.vtable1_fn_rva, Some(fn1_rva));
+        assert_eq!(target.vtable1_flag_offset, Some(0x1DF));
         assert_eq!(target.data_sections_scanned, 2); // only .text and .xdata
         assert_eq!(target.exec_sections_found, 2); // .xtext and .tls$
+
+        // Graceful degradation: mismatched vtable[1] prologue keeps vtable[20] discovery succeeding
+        // with vtable1_* fields set to None so `scope watched_only` can fail safe cleanly.
+        img[fn1_rva] = 0x90;
+        let degraded = unsafe { locate_vtable20_in_image(base, |_| true) }
+            .expect("vtable[1] prologue mismatch must not fail vtable[20] discovery");
+        assert_eq!(degraded.orig_fn_rva, fn20_rva);
+        assert_eq!(degraded.vtable1_fn_addr, None);
+        assert_eq!(degraded.vtable1_fn_rva, None);
+        assert_eq!(degraded.vtable1_flag_offset, None);
     }
 
     #[test]
@@ -737,5 +844,41 @@ mod tests {
         assert_eq!(b1.vtable_index, 4);
         assert_eq!(b1.orig_fn_rva, 0x1280);
         assert_eq!(b1.slot_addr, base + 0x2408 + 4 * 8);
+    }
+}
+
+#[cfg(test)]
+mod prologue_tests {
+    use super::*;
+
+    #[test]
+    fn validates_vtable1_prologue_and_rejects_mismatched_bytes() {
+        // Exact FM 27.2.0 bytes at 0x18457d300 (`movzx eax, BYTE PTR [rcx+0x1df]; ret`)
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
+            Some(0x1DF)
+        );
+        // Future update shifted struct offset (+0x10 -> 0x1EF) still passes cleanly
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xEF, 0x01, 0x00, 0x00, 0xC3]),
+            Some(0x1EF)
+        );
+        // Rejects wrong opcode, missing `ret`, zero offset, or implausibly large offset (>= 0x10000)
+        assert_eq!(
+            validate_vtable1_prologue(&[0x48, 0x8B, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0x90]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0x00, 0x00, 0x00, 0x00, 0xC3]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0x00, 0x00, 0x01, 0x00, 0xC3]),
+            None
+        );
     }
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use fm27_tuner_core::{BuiltinPreset, HeroConfig, HeroMode, LeverConfig};
+use fm27_tuner_core::{BuiltinPreset, HeroConfig, HeroMode, LeverConfig, MatchScope};
 
 use crate::logger::{self, Logger};
 
@@ -18,6 +18,7 @@ pub const DEFAULT_RELOAD_INTERVAL: Duration = Duration::from_millis(1000);
 pub struct LoadSummary {
     pub active_channels: usize,
     pub active_rules: usize,
+    pub scope: MatchScope,
 }
 
 struct HotState {
@@ -38,7 +39,8 @@ impl HotConfig {
     /// Loads and strictly parses the initial `levers.cfg` from `cfg_path`.
     ///
     /// - Missing (`NotFound`) or syntactically valid 0-rule (`VanillaOff` / empty / comments-only)
-    ///   files start cleanly in **Mod Off (vanilla passthrough)** mode so `vtable[20]` still
+    ///   files start cleanly in **Mod Off (vanilla passthrough)** mode (for `levers.cfg`; Hero
+    ///   Mode follows the sibling `heroes.cfg`) so `vtable[20]` still
     ///   installs and hot-reloads seamlessly when rules are deployed later in the same session.
     /// - Fails (`Err`) on syntax/validation errors or non-`NotFound` I/O errors.
     pub fn load_initial(cfg_path: PathBuf) -> Result<(Self, LoadSummary), String> {
@@ -74,6 +76,7 @@ impl HotConfig {
         let summary = LoadSummary {
             active_channels: cfg.active_channel_count(),
             active_rules: cfg.active_rule_count(),
+            scope: cfg.scope,
         };
 
         let hot = Self {
@@ -122,7 +125,8 @@ impl HotConfig {
                 // Deleting levers.cfg explicitly turns the mod off (vanilla passthrough).
                 let had_file = guard.last_mtime.is_some()
                     || guard.last_len.is_some()
-                    || !guard.active.is_empty();
+                    || !guard.active.is_empty()
+                    || guard.active.scope != MatchScope::All;
                 if had_file {
                     guard.last_mtime = None;
                     guard.last_len = None;
@@ -130,7 +134,7 @@ impl HotConfig {
                     emit_info(
                         custom_logger,
                         &format!(
-                            "Hot-reload detected deleted {} — switched to Mod Off (vanilla passthrough)",
+                            "Hot-reload detected deleted {} — switched to Mod Off (vanilla passthrough) (levers.cfg only: Hero Mode follows heroes.cfg)",
                             guard.cfg_path.display()
                         ),
                     );
@@ -184,17 +188,22 @@ impl HotConfig {
                 } else {
                     String::new()
                 };
+                let scope = new_cfg.scope;
                 guard.active = Arc::new(new_cfg);
                 if rules == 0 {
                     emit_info(
                         custom_logger,
-                        "Hot-reloaded levers.cfg — Mod Off (0 active rules, vanilla passthrough)",
+                        &format!(
+                            "Hot-reloaded levers.cfg — Mod Off (0 active rules, vanilla passthrough) [scope={}] (levers.cfg only: Hero Mode follows heroes.cfg)",
+                            scope.as_str()
+                        ),
                     );
                 } else {
                     emit_info(
                         custom_logger,
                         &format!(
-                            "Hot-reloaded levers.cfg ({channels} channels, {rules} rules){sf_suffix}"
+                            "Hot-reloaded levers.cfg ({channels} channels, {rules} rules){sf_suffix} [scope={}]",
+                            scope.as_str()
                         ),
                     );
                 }
@@ -708,6 +717,53 @@ mod tests {
         assert!(log_txt.contains("Hot-reloaded heroes.cfg (mode=on, players=1)"));
         assert!(log_txt.contains("Hot-reload ignored invalid heroes.cfg"));
         assert!(log_txt.contains("Hero Mode switched to off"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_reload_switches_match_scope_and_rejects_invalid_scope() {
+        let dir = unique_temp_dir("scope_cycle");
+        let cfg_path = dir.join("levers.cfg");
+        let log_path = dir.join("FM27EngineTuner.log");
+
+        let test_log = Logger::new();
+        test_log.init(&log_path).expect("init test logger");
+
+        fs::write(&cfg_path, "scope watched_only\nremap 22 2.0 -60.0 -30 127\n")
+            .expect("write initial watched_only cfg");
+        let (hot, summary) =
+            HotConfig::load_initial_with_interval(cfg_path.clone(), Duration::from_millis(10))
+                .expect("initial load with watched_only should succeed");
+        assert_eq!(summary.scope, MatchScope::WatchedOnly);
+        assert_eq!(hot.get_active_with_logger(&test_log).scope, MatchScope::WatchedOnly);
+
+        write_file_and_bump_mtime(&cfg_path, "scope all\nremap 22 2.0 -60.0 -30 127\n");
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(hot.get_active_with_logger(&test_log).scope, MatchScope::All);
+
+        write_file_and_bump_mtime(&cfg_path, "scope bogus\nremap 22 2.0 -60.0 -30 127\n");
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            hot.get_active_with_logger(&test_log).scope,
+            MatchScope::All,
+            "invalid scope directive must preserve previous active config"
+        );
+
+        write_file_and_bump_mtime(&cfg_path, "scope watched_only\nremap 22 2.0 -60.0 -30 127\n");
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            hot.get_active_with_logger(&test_log).scope,
+            MatchScope::WatchedOnly
+        );
+
+        let log_txt = fs::read_to_string(&log_path).expect("read scope log");
+        assert!(log_txt.contains("[scope=all]"), "log:\n{log_txt}");
+        assert!(log_txt.contains("[scope=watched_only]"), "log:\n{log_txt}");
+        assert!(
+            log_txt.contains("[WARN] Hot-reload ignored invalid levers.cfg"),
+            "log:\n{log_txt}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -149,11 +149,44 @@ pub struct PlainDiff {
     pub kind: PlainDiffKind,
 }
 
+/// Controls which FM27 match builds receive the `levers.cfg` attribute curve (`mix` / `remap`).
+///
+/// It gates the mix/remap only. Star Flair (Plan A and Plan B) and Hero Mode are not affected by
+/// it: they act on every match under either value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MatchScope {
+    /// Mix/remap on every `GAME_MATCH_BUILDER::vtable[20]` call (default v2.1.0 behavior:
+    /// watched matches, background Full Detail AI vs AI, and non-match tactical builds).
+    #[default]
+    All,
+    /// Mix/remap ONLY on live/watched matches (`GAME_MATCH_BUILDER::vtable[1](this) == 1 && a10 == 0`):
+    /// excludes background Full Detail AI vs AI (`FIXTURE_TO_PLAY_FULL`) and non-match `mode 1..5` builds.
+    WatchedOnly,
+}
+
+impl MatchScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::WatchedOnly => "watched_only",
+        }
+    }
+
+    pub fn parse_token(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "watched_only" => Some(Self::WatchedOnly),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LeverConfig {
     /// Ordered channel IDs (preserves file appearance order; new channels append).
     pub order: Vec<i32>,
     pub channels: BTreeMap<i32, ChannelRule>,
+    pub scope: MatchScope,
     pub header_note: String,
     /// Optional Star-only Flair Gate (Plan A) & stateless `eff_flair` breakthrough (Plan B).
     pub star_flair: StarFlairConfig,
@@ -226,6 +259,7 @@ impl LeverConfig {
             BuiltinPreset::VanillaOff => Self {
                 order: Vec::new(),
                 channels: BTreeMap::new(),
+                scope: MatchScope::All,
                 header_note: "FM27 Engine Tuner — Vanilla Off (no active rules)".to_string(),
                 star_flair: StarFlairConfig::default(),
             },
@@ -238,6 +272,7 @@ impl LeverConfig {
         let mut order: Vec<i32> = Vec::new();
         let mut seen: BTreeSet<i32> = BTreeSet::new();
         let mut channels: BTreeMap<i32, ChannelRule> = BTreeMap::new();
+        let mut scope = MatchScope::All;
         let mut mix_count = 0usize;
         let mut header_note = "FM27 Engine Tuner — Custom".to_string();
         let mut star_flair = StarFlairConfig::default();
@@ -255,7 +290,11 @@ impl LeverConfig {
                 continue;
             }
             let parts: Vec<&str> = code.split_whitespace().collect();
-            if parts.len() >= 6 && parts[0] == "remap" {
+            if parts.len() == 2 && parts[0] == "scope" {
+                if let Some(parsed_scope) = MatchScope::parse_token(parts[1]) {
+                    scope = parsed_scope;
+                }
+            } else if parts.len() >= 6 && parts[0] == "remap" {
                 if let (Ok(attr), Ok(a), Ok(b), Ok(lo), Ok(hi)) = (
                     parts[1].parse::<i32>(),
                     parts[2].parse::<f64>(),
@@ -309,6 +348,7 @@ impl LeverConfig {
         Self {
             order,
             channels,
+            scope,
             header_note,
             star_flair,
         }
@@ -554,8 +594,9 @@ impl LeverConfig {
         rep
     }
 
-    /// Serializes only active `mix`/`remap` rule lines (sorted canonically by attribute ID),
-    /// excluding `#` header comments so semantic identity comparisons ignore `header_note`.
+    /// Serializes only active `mix`/`remap` rule lines (sorted canonically by attribute ID) plus
+    /// the `star_flair_*` lines (when the Star ladder is not default-off), excluding `scope` and
+    /// `#` header comments so semantic identity comparisons ignore `header_note`.
     pub fn serialize_rules_only(&self) -> String {
         let mut out = String::new();
         for (&id, ch) in &self.channels {
@@ -581,18 +622,29 @@ impl LeverConfig {
     }
 
     /// Returns `true` when two configs produce the exact same serialized rule directives
-    /// regardless of `# header_note` or channel insertion order.
+    /// (`mix` / `remap` and the `star_flair_*` lines) regardless of `# header_note`, `scope`, or
+    /// channel insertion order.
     pub fn has_same_rules(&self, other: &Self) -> bool {
         self.serialize_rules_only() == other.serialize_rules_only()
+    }
+
+    /// Returns `true` when two configs have the same effective runtime behavior (`scope` + rules),
+    /// ignoring `# header_note` and channel insertion order.
+    pub fn has_same_config(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.has_same_rules(other)
     }
 
     /// Serializes into standard `levers.cfg` plain text.
     pub fn serialize(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!("# {}\n", self.header_note));
+        out.push_str("# scope <all|watched_only>: 'watched_only' applies mix/remap only to matches you watch (skips background Full Detail AI vs AI); star_flair lines and Hero Mode are not affected by scope\n");
         out.push_str("# mix <channel> <source> <weight>: the channel's value becomes the weighted sum of the source attributes\n");
         out.push_str("# remap <attr> <a> <b> <lo> <hi>: value -> a*value + b, rounded, clamped to [lo, hi] (raw 1-100 scale)\n");
         out.push_str("# Delete or empty this file to turn the mod off.\n");
+        if self.scope == MatchScope::WatchedOnly {
+            out.push_str("scope watched_only\n");
+        }
 
         let mut emitted = BTreeSet::new();
         let all_ids: Vec<i32> = self
@@ -1097,6 +1149,7 @@ impl LeverConfig {
         let mut order: Vec<i32> = Vec::new();
         let mut seen: BTreeSet<i32> = BTreeSet::new();
         let mut channels: BTreeMap<i32, ChannelRule> = BTreeMap::new();
+        let mut scope = MatchScope::All;
         let mut mix_count = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut header_note = "FM27 Engine Tuner — Imported".to_string();
@@ -1314,6 +1367,29 @@ impl LeverConfig {
                     }
                     channels.entry(attr).or_default().remap = Some(RemapRule { a, b, lo, hi });
                 }
+                "scope" => {
+                    if parts.len() != 2 {
+                        errors.push(match lang {
+                            Lang::ZhTw => format!("第 {line_no} 行：scope 格式應為 `scope <all|watched_only>`。"),
+                            Lang::ZhCn => format!("第 {line_no} 行：scope 格式应为 `scope <all|watched_only>`。"),
+                            Lang::En => format!("Line {line_no}: expected `scope <all|watched_only>`."),
+                            Lang::Ko => format!("{line_no}번째 줄: `scope <all|watched_only>` 형식이어야 합니다."),
+                            Lang::Ja => format!("{line_no}行目：scope は `scope <all|watched_only>` 形式で指定してください。"),
+                        });
+                        continue;
+                    }
+                    let Some(parsed_scope) = MatchScope::parse_token(parts[1]) else {
+                        errors.push(match lang {
+                            Lang::ZhTw => format!("第 {line_no} 行：無效的 scope「{}」（只接受 `all` 或 `watched_only`）。", parts[1]),
+                            Lang::ZhCn => format!("第 {line_no} 行：无效的 scope「{}」（只接受 `all` 或 `watched_only`）。", parts[1]),
+                            Lang::En => format!("Line {line_no}: invalid scope \"{}\" (expected `all` or `watched_only`).", parts[1]),
+                            Lang::Ko => format!("{line_no}번째 줄: 잘못된 scope \"{}\" (`all` 또는 `watched_only`만 허용).", parts[1]),
+                            Lang::Ja => format!("{line_no}行目：不正な scope「{}」（`all` または `watched_only` のみ有効）。", parts[1]),
+                        });
+                        continue;
+                    };
+                    scope = parsed_scope;
+                }
                 "star_flair_mode" => {
                     if parts.len() != 2 {
                         errors.push(format!(
@@ -1341,11 +1417,11 @@ impl LeverConfig {
                 }
                 other => {
                     errors.push(match lang {
-                        Lang::ZhTw => format!("第 {line_no} 行：無法辨識的指令「{other}」，只接受 mix、remap、star_flair_mode 或 star_flair_tier。"),
-                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令「{other}」，只接受 mix、remap、star_flair_mode 或 star_flair_tier。"),
-                        Lang::En => format!("Line {line_no}: unrecognized directive \"{other}\" (only `mix`, `remap`, `star_flair_mode`, and `star_flair_tier` are allowed)."),
-                        Lang::Ko => format!("{line_no}번째 줄: 알 수 없는 명령어 \"{other}\" (mix, remap, star_flair_mode, star_flair_tier만 허용)."),
-                        Lang::Ja => format!("{line_no}行目：不明な命令「{other}」（mix / remap / star_flair_mode / star_flair_tier のみ有効）。"),
+                        Lang::ZhTw => format!("第 {line_no} 行：無法辨識的指令「{other}」，只接受 mix、remap、scope、star_flair_mode 或 star_flair_tier。"),
+                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令「{other}」，只接受 mix、remap、scope、star_flair_mode 或 star_flair_tier。"),
+                        Lang::En => format!("Line {line_no}: unrecognized directive \"{other}\" (only `mix`, `remap`, `scope`, `star_flair_mode`, and `star_flair_tier` are allowed)."),
+                        Lang::Ko => format!("{line_no}번째 줄: 알 수 없는 명령어 \"{other}\" (mix, remap, scope, star_flair_mode, star_flair_tier만 허용)."),
+                        Lang::Ja => format!("{line_no}行目：不明な命令「{other}」（mix / remap / scope / star_flair_mode / star_flair_tier のみ有効）。"),
                     });
                 }
             }
@@ -1355,6 +1431,7 @@ impl LeverConfig {
             Ok(Self {
                 order,
                 channels,
+                scope,
                 header_note,
                 star_flair,
             })
@@ -2020,5 +2097,116 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
         let rep = pmro_cfg.validate();
         assert!(!rep.has_errors());
         assert!(!rep.warnings.is_empty(), "PMro should emit an AI warning");
+    }
+
+    #[test]
+    fn match_scope_directive_roundtrips_and_validates_strictly() {
+        // Default config without `scope` line parses as MatchScope::All and omits `scope` on serialize.
+        let bal = LeverConfig::balanced();
+        assert_eq!(bal.scope, MatchScope::All);
+        assert!(
+            !bal.serialize().lines().any(|l| l.trim() == "scope watched_only" || l.trim() == "scope all"),
+            "default All scope should keep levers.cfg backward-compatible"
+        );
+
+        // Enabling WatchedOnly serializes `scope watched_only` and round-trips through strict & permissive parsers.
+        let mut watched = bal.clone();
+        watched.scope = MatchScope::WatchedOnly;
+        let text = watched.serialize();
+        assert!(text.lines().any(|l| l.trim() == "scope watched_only"));
+
+        let parsed_strict = LeverConfig::parse_strict(&text).expect("strict parse of watched_only");
+        let parsed_perm = LeverConfig::parse(&text);
+        assert_eq!(parsed_strict.scope, MatchScope::WatchedOnly);
+        assert_eq!(parsed_perm.scope, MatchScope::WatchedOnly);
+
+        // `has_same_rules` ignores scope (preserving curve preset identity), whereas `has_same_config` checks both.
+        assert!(watched.has_same_rules(&bal));
+        assert!(!watched.has_same_config(&bal));
+        assert!(watched.has_same_config(&parsed_strict));
+
+        // Explicit `scope all` (case-insensitive) overrides an earlier `scope watched_only`.
+        let override_cfg =
+            LeverConfig::parse_strict("scope watched_only\nscope ALL # back to all\nremap 22 1.65 -65 -60 100\n")
+                .expect("override scope");
+        assert_eq!(override_cfg.scope, MatchScope::All);
+
+        // Invalid syntax / unknown scope tokens rejected in all 5 languages.
+        for bad in ["scope", "scope all extra", "scope full_detail_only"] {
+            for lang in Lang::ALL {
+                assert!(
+                    LeverConfig::parse_strict_lang(bad, lang).is_err(),
+                    "expected error for {bad:?} in {lang:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scope_and_star_flair_directives_coexist_and_roundtrip_in_one_levers_cfg() {
+        // One levers.cfg carrying all five directives: scope, mix, remap, star_flair_mode, star_flair_tier.
+        let txt = "\
+scope watched_only
+mix 22 38 0.25
+remap 22 2.25 -75 -55 127
+remap 49 0.85 9 1 100
+star_flair_mode plan_b_auto
+star_flair_tier 1 145 6500 or 75 75 80 45 none
+star_flair_tier 2 158 7200 and 82 80 88 65 PMtt,PMoo
+star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
+";
+        for lang in Lang::ALL {
+            let cfg = LeverConfig::parse_strict_lang(txt, lang)
+                .unwrap_or_else(|e| panic!("five-directive config must parse in {lang:?}: {e:?}"));
+            assert_eq!(cfg.scope, MatchScope::WatchedOnly);
+            assert_eq!(cfg.star_flair.mode, StarFlairMode::PlanBAuto);
+            assert_eq!(cfg.star_flair.t3.plan_b_eff_flair, 90);
+            assert_eq!(cfg.channel(22).mixes.len(), 1);
+            assert_eq!(cfg.channel(49).remap, Some(RemapRule { a: 0.85, b: 9.0, lo: 1, hi: 100 }));
+        }
+
+        let cfg = LeverConfig::parse_strict(txt).expect("five-directive config must parse");
+        assert!(!cfg.is_empty());
+        assert!(!cfg.validate().has_errors());
+
+        // serialize -> parse_strict / parse (permissive) reproduce the same scope, rules and star tiers.
+        let serialized = cfg.serialize();
+        assert!(serialized.lines().any(|l| l.trim() == "scope watched_only"));
+        assert!(serialized.contains("star_flair_mode plan_b_auto"));
+        let strict = LeverConfig::parse_strict(&serialized).expect("serialized text must re-parse");
+        let permissive = LeverConfig::parse(&serialized);
+        for reparsed in [&strict, &permissive] {
+            assert_eq!(reparsed.scope, cfg.scope);
+            assert_eq!(reparsed.star_flair, cfg.star_flair);
+            assert_eq!(reparsed.channels, cfg.channels);
+            assert!(reparsed.has_same_config(&cfg));
+        }
+        assert_eq!(strict.serialize(), serialized, "serialize must be a fixed point");
+
+        // Scope stays independent of the star_flair lines: flipping only scope keeps the rules equal.
+        let mut all_scope = cfg.clone();
+        all_scope.scope = MatchScope::All;
+        assert!(all_scope.has_same_rules(&cfg));
+        assert!(!all_scope.has_same_config(&cfg));
+        let all_text = all_scope.serialize();
+        assert!(!all_text.lines().any(|l| l.trim().starts_with("scope ")));
+        let all_reparsed = LeverConfig::parse_strict(&all_text).expect("scope all text must parse");
+        assert_eq!(all_reparsed.scope, MatchScope::All);
+        assert_eq!(all_reparsed.star_flair, cfg.star_flair);
+
+        // A star_flair-only file under watched_only is NOT Mod Off (Plan A still has work to do).
+        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_a\n")
+            .expect("scope + star_flair_mode must parse");
+        assert_eq!(star_only.scope, MatchScope::WatchedOnly);
+        assert!(!star_only.is_empty());
+
+        // The unknown-directive diagnostic lists all five directives in every language.
+        for lang in Lang::ALL {
+            let errs = LeverConfig::parse_strict_lang("bogus 1 2 3\n", lang)
+                .expect_err("unknown directive must be rejected");
+            for name in ["mix", "remap", "scope", "star_flair_mode", "star_flair_tier"] {
+                assert!(errs[0].contains(name), "{lang:?} diagnostic must list {name}: {errs:?}");
+            }
+        }
     }
 }
