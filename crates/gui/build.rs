@@ -74,6 +74,21 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
     }
 
     let (plugin_expr, hook_expr) = if require_bundle && both_staged {
+        const SCOPE_EXPORT_MARKER: &[u8] = b"fm27_hook_players_skipped_scope";
+        let hook_bytes = fs::read(&hook_dll).unwrap_or_else(|e| {
+            panic!(
+                "Failed to read staged native hook DLL at {}: {e}",
+                hook_dll.display()
+            )
+        });
+        assert!(
+            hook_bytes
+                .windows(SCOPE_EXPORT_MARKER.len())
+                .any(|w| w == SCOPE_EXPORT_MARKER),
+            "Staged {} is an outdated pre-scope build (missing `fm27_hook_players_skipped_scope` export). \
+             Rebuild and restage `crates/native-hook` (or run `scripts/build-release.ps1`) before building with `--features bundle-plugin`.",
+            hook_dll.display()
+        );
         (
             format!("Some(include_bytes!({:?}))", plugin_dll.to_string_lossy()),
             format!("Some(include_bytes!({:?}))", hook_dll.to_string_lossy()),

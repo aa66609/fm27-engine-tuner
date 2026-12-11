@@ -5,17 +5,18 @@ use crate::engine::{
     is_speed_attr, trace_attr,
 };
 use crate::i18n::{
-    Lang, attr_name, category_name, pick, preset_desc, preset_label, zoom_auto_toast,
-    zoom_pill_tooltip, zoom_toast,
+    Lang, attr_name, category_name, match_scope_pill_label, match_scope_short_badge,
+    match_scope_toast, pick, preset_desc, preset_label, zoom_auto_toast, zoom_pill_tooltip,
+    zoom_toast,
 };
 use crate::model::{
-    BuiltinPreset, KNOWN_ATTRS, LeverConfig, MixEntry, RemapRule, attr_category,
+    BuiltinPreset, KNOWN_ATTRS, LeverConfig, MatchScope, MixEntry, RemapRule, attr_category,
     attr_matches_query, is_foot_attr, pivot_fm_for, pivot_raw_for, round3,
 };
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder,
     discover_fm27_install, export_levers_to_path, inspect_fm27_dir, is_valid_fm27_dir,
-    normalize_fm27_dir, package_mod_zip,
+    normalize_fm27_dir, package_mod_zip, target_dir_has_incompatible_hook,
 };
 use crate::profiles::{
     ImportError, MAX_PROFILE_NAME_CHARS, MAX_PROFILE_NOTE_CHARS, ParsedImport, SavedProfile,
@@ -227,19 +228,25 @@ fn resolve_config_identity(
     cfg: &LeverConfig,
     profiles: &[SavedProfile],
 ) -> (Option<BuiltinPreset>, Option<String>, Option<String>) {
-    for preset in [
+    let presets = [
         BuiltinPreset::Balanced,
         BuiltinPreset::Gentle50,
         BuiltinPreset::VanillaPace,
         BuiltinPreset::VanillaOff,
-    ] {
-        if cfg.has_same_rules(&LeverConfig::from_preset(preset)) {
+    ];
+    for preset in presets {
+        if cfg.has_same_config(&LeverConfig::from_preset(preset)) {
             return (Some(preset), None, None);
         }
     }
     for p in profiles {
-        if cfg.has_same_rules(&LeverConfig::parse(&p.cfg_text)) {
+        if cfg.has_same_config(&LeverConfig::parse(&p.cfg_text)) {
             return (None, Some(p.id.clone()), Some(p.name.clone()));
+        }
+    }
+    for preset in presets {
+        if cfg.has_same_rules(&LeverConfig::from_preset(preset)) {
+            return (Some(preset), None, None);
         }
     }
     (None, None, None)
@@ -273,7 +280,7 @@ pub enum OpenModal {
     Glossary,
     Summary,
     LanguagePicker,
-    DeployConfirm,
+    DeployConfirm(MatchScope),
     AddMixSource,
     ZoomPopover,
 }
@@ -442,7 +449,9 @@ impl TunerApp {
                             resolve_config_identity(&disk_cfg, &profiles);
                         config = disk_cfg.clone();
                         saved_config = disk_cfg.clone();
-                        baseline_config = disk_cfg;
+                        baseline_config = preset
+                            .map(LeverConfig::from_preset)
+                            .unwrap_or(disk_cfg);
                         active_preset = preset;
                         baseline_preset = preset;
                         active_profile_id = prof_id;
@@ -975,9 +984,12 @@ impl TunerApp {
     fn apply_preset(&mut self, preset: BuiltinPreset, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         self.push_undo();
-        let cfg = LeverConfig::from_preset(preset);
-        self.config = cfg.clone();
-        self.baseline_config = cfg;
+        let preserved_scope = self.config.scope;
+        let baseline = LeverConfig::from_preset(preset);
+        let mut cfg = baseline.clone();
+        cfg.scope = preserved_scope;
+        self.config = cfg;
+        self.baseline_config = baseline;
         self.active_preset = Some(preset);
         self.baseline_preset = Some(preset);
         self.active_profile_id = None;
@@ -991,6 +1003,18 @@ impl TunerApp {
             Lang::Ko => format!("\"{lbl}\" 적용됨: {note}"),
             Lang::Ja => format!("「{lbl}」を適用：{note}"),
         };
+        self.set_toast(ToastKind::Success, msg, None);
+        cx.notify();
+    }
+
+    pub(crate) fn action_toggle_match_scope(&mut self, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        self.push_undo();
+        self.config.scope = match self.config.scope {
+            MatchScope::All => MatchScope::WatchedOnly,
+            MatchScope::WatchedOnly => MatchScope::All,
+        };
+        let msg = match_scope_toast(self.config.scope, self.lang).to_string();
         self.set_toast(ToastKind::Success, msg, None);
         cx.notify();
     }
@@ -1079,12 +1103,13 @@ impl TunerApp {
         self.armed_delete_id = None;
         let ch = cfg.active_channel_count();
         let ru = cfg.active_rule_count();
+        let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
         let msg = match self.lang {
-            Lang::ZhTw => format!("已套用方案「{}」：{ch} 個通道、{ru} 條規則", p.name),
-            Lang::ZhCn => format!("已应用方案「{}」：{ch} 个通道、{ru} 条规则", p.name),
-            Lang::En => format!("Applied profile \"{}\": {ch} channels, {ru} rules", p.name),
-            Lang::Ko => format!("프리셋 \"{}\" 적용됨: {ch}개 채널, {ru}개 규칙", p.name),
-            Lang::Ja => format!("プリセット「{}」を適用：{ch}ch・{ru}ルール", p.name),
+            Lang::ZhTw => format!("已套用方案「{}」：{ch} 個通道、{ru} 條規則 · {scope_lbl}", p.name),
+            Lang::ZhCn => format!("已应用方案「{}」：{ch} 个通道、{ru} 条规则 · {scope_lbl}", p.name),
+            Lang::En => format!("Applied profile \"{}\": {ch} channels, {ru} rules · {scope_lbl}", p.name),
+            Lang::Ko => format!("프리셋 \"{}\" 적용됨: {ch}개 채널, {ru}개 규칙 · {scope_lbl}", p.name),
+            Lang::Ja => format!("プリセット「{}」を適用：{ch}ch・{ru}ルール · {scope_lbl}", p.name),
         };
         let rep = self.config.validate_lang(self.lang);
         if rep.warnings.is_empty() {
@@ -1194,6 +1219,18 @@ impl TunerApp {
         else {
             return;
         };
+        if target_dir_has_incompatible_hook(&path, &p.cfg_text) {
+            let msg = self.t(
+                "尚未寫入設定檔：目標資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，請先關閉 FM27 並使用「部署至 FM27」更新插件 DLL",
+                "尚未写入配置文件：目标文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，请先关闭 FM27 并使用「部署至 FM27」更新插件 DLL",
+                "Config file was not written: fm27_engine_hook.dll in the selected folder is an older version without Watched Only support. Close FM27 and run Deploy to FM27 first to update the plugin DLL.",
+                "설정 파일을 쓰지 않았습니다: 선택한 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 'FM27 배포'로 플러그인 DLL을 업데이트하세요.",
+                "設定ファイルは書き込まれませんでした：選択フォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版です。先に FM27 を終了し「FM27へ導入」で DLL を更新してください。",
+            );
+            self.set_toast(ToastKind::Error, msg, path.parent().map(PathBuf::from));
+            cx.notify();
+            return;
+        }
         match export_levers_to_path(&path, &p.cfg_text) {
             Ok(out) => {
                 let msg = match self.lang {
@@ -1361,12 +1398,13 @@ impl TunerApp {
                     self.active_profile_name = Some(saved.name.clone());
                     self.baseline_preset = None;
                     let total = self.profiles.len();
+                    let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
                     let msg = match self.lang {
-                        Lang::ZhTw => format!("已套用並存入我的方案「{}」· 目前共 {total} 個方案", saved.name),
-                        Lang::ZhCn => format!("已应用并存入我的方案「{}」· 当前共 {total} 个方案", saved.name),
-                        Lang::En => format!("Applied & saved \"{}\" ({total} saved total)", saved.name),
-                        Lang::Ko => format!("\"{}\" 적용 및 저장됨 (총 {total}개 프리셋)", saved.name),
-                        Lang::Ja => format!("「{}」を適用して保存しました（計{total}件）", saved.name),
+                        Lang::ZhTw => format!("已套用並存入我的方案「{}」· {scope_lbl} · 目前共 {total} 個方案", saved.name),
+                        Lang::ZhCn => format!("已应用并存入我的方案「{}」· {scope_lbl} · 当前共 {total} 个方案", saved.name),
+                        Lang::En => format!("Applied & saved \"{}\" · {scope_lbl} ({total} saved total)", saved.name),
+                        Lang::Ko => format!("\"{}\" 적용 및 저장됨 · {scope_lbl} (총 {total}개 프리셋)", saved.name),
+                        Lang::Ja => format!("「{}」を適用して保存しました · {scope_lbl}（計{total}件）", saved.name),
                     };
                     if val_warnings.is_empty() {
                         self.set_toast(ToastKind::Success, msg, None);
@@ -1392,12 +1430,13 @@ impl TunerApp {
         } else {
             self.active_profile_id = None;
             self.active_profile_name = Some(prev.suggested_name.clone());
+            let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
             let msg = match self.lang {
-                Lang::ZhTw => format!("已套用匯入設定「{}」：{} 個通道、{} 條規則", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::ZhCn => format!("已应用导入设置「{}」：{} 个通道、{} 条规则", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::En => format!("Applied import \"{}\": {} channels, {} rules", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::Ko => format!("가져온 설정 \"{}\" 적용됨: {}개 채널, {}개 규칙", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::ZhTw => format!("已套用匯入設定「{}」：{} 個通道、{} 條規則 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::ZhCn => format!("已应用导入设置「{}」：{} 个通道、{} 条规则 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::En => format!("Applied import \"{}\": {} channels, {} rules · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::Ko => format!("가져온 설정 \"{}\" 적용됨: {}개 채널, {}개 규칙 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
             };
             if val_warnings.is_empty() {
                 self.set_toast(ToastKind::Success, msg, None);
@@ -1511,6 +1550,18 @@ impl TunerApp {
             return;
         };
         let text = self.config.serialize();
+        if target_dir_has_incompatible_hook(&out_path, &text) {
+            let msg = self.t(
+                "尚未寫入 levers.cfg：目標資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，請先關閉 FM27 並使用「部署至 FM27」更新插件 DLL",
+                "尚未写入 levers.cfg：目标文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，请先关闭 FM27 并使用「部署至 FM27」更新插件 DLL",
+                "levers.cfg was not written: fm27_engine_hook.dll in the selected folder is an older version without Watched Only support. Close FM27 and run Deploy to FM27 first to update the plugin DLL.",
+                "levers.cfg를 쓰지 않았습니다: 선택한 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 'FM27 배포'로 플러그인 DLL을 업데이트하세요.",
+                "levers.cfg は書き込まれませんでした：選択フォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版です。先に FM27 を終了し「FM27へ導入」で DLL を更新してください。",
+            );
+            self.set_toast(ToastKind::Error, msg, out_path.parent().map(PathBuf::from));
+            cx.notify();
+            return;
+        }
         match export_levers_to_path(&out_path, &text) {
             Ok(p) => {
                 let wrote_fm27_cfg = self
@@ -1600,8 +1651,10 @@ impl TunerApp {
         cx.notify();
     }
 
-    pub(crate) fn action_execute_deploy(&mut self, cx: &mut Context<Self>) {
-        let rep = self.config.validate_lang(self.lang);
+    pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
+        let mut deploy_cfg = self.config.clone();
+        deploy_cfg.scope = pending_scope;
+        let rep = deploy_cfg.validate_lang(self.lang);
         if rep.has_errors() {
             self.set_toast(ToastKind::Error, rep.errors[0].clone(), None);
             cx.notify();
@@ -1652,13 +1705,39 @@ impl TunerApp {
             cx.notify();
             return;
         }
-        let text = self.config.serialize();
+        let text = deploy_cfg.serialize();
         match deploy_to_fm27_folder(&self.mod_status.origin, &text, &game_dir) {
             Ok(outcome) => {
+                self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
+                if outcome.hook_lacks_scope_support {
+                    let msg = if outcome.skipped_locked_dlls {
+                        self.t(
+                            "尚未寫入 levers.cfg：舊版 fm27_engine_hook.dll（不支援「僅觀看比賽」）正被執行中的 FM27 鎖定或為唯讀而未覆寫，請先關閉 FM27（或解除唯讀）後再次點擊「確認部署」以更新 DLL",
+                            "尚未写入 levers.cfg：旧版 fm27_engine_hook.dll（不支持「仅观看比赛」）正被运行中的 FM27 锁定或为只读而未覆写，请先关闭 FM27（或解除只读）后再次点击「确认部署」以更新 DLL",
+                            "levers.cfg was not written: the existing older fm27_engine_hook.dll (without Watched Only support) is locked by a running FM27 process or read-only. Close FM27 (or clear read-only) and click Deploy Now again to update the DLL.",
+                            "levers.cfg를 쓰지 않았습니다: '관전 경기만'을 지원하지 않는 구버전 fm27_engine_hook.dll이 실행 중인 FM27에 잠겨 있거나 읽기 전용입니다. FM27을 종료(또는 읽기 전용 해제)한 뒤 '배포 실행'을 다시 클릭하세요.",
+                            "levers.cfg は書き込まれませんでした：「観戦試合のみ」未対応の旧版 fm27_engine_hook.dll が起動中の FM27 によりロック中または読み取り専用です。FM27 を終了（または読み取り専用解除）後、再度「導入を実行」を押してください。",
+                        )
+                    } else {
+                        self.t(
+                            "尚未寫入 levers.cfg：遊戲資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，且目前開發建置未內嵌新版 DLL（請以 scripts/build-release.ps1 建置完整版後再部署）",
+                            "尚未写入 levers.cfg：游戏文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，且当前开发构建未内嵌新版 DLL（请以 scripts/build-release.ps1 构建完整版后再部署）",
+                            "levers.cfg was not written: the existing fm27_engine_hook.dll in the game folder is an older build without Watched Only support, and this dev build does not bundle DLLs (build with scripts/build-release.ps1).",
+                            "levers.cfg를 쓰지 않았습니다: 게임 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전이며 이 개발 빌드에는 DLL이 포함되어 있지 않습니다 (scripts/build-release.ps1로 빌드하세요).",
+                            "levers.cfg は書き込まれませんでした：ゲームフォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版であり、この開発ビルドには DLL が同梱されていません（scripts/build-release.ps1 でビルドしてください）。",
+                        )
+                    };
+                    self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir));
+                    cx.notify();
+                    return;
+                }
+                self.modal = None;
+                if pending_scope != self.config.scope {
+                    self.push_undo();
+                    self.config.scope = pending_scope;
+                }
                 self.saved_config = self.config.clone();
                 self.has_deployed_or_exported = true;
-                self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
-                self.modal = None;
                 if outcome.skipped_locked_dlls {
                     let msg = self.t(
                         "已更新 levers.cfg（比賽間熱重載生效），但舊版插件 DLL 正被執行中的 FM27 鎖定或為唯讀而未覆寫；請關閉 FM27 後再次部署以更新 DLL",
@@ -2493,9 +2572,11 @@ impl TunerApp {
             self.t("與原版相同", "与原版相同", "Vanilla FM27", "순정 원판", "バニラ同等")
         };
 
-        let diff_n = self.config.modified_channel_count(&self.baseline_config);
+        let scope_diff = usize::from(self.config.scope != self.baseline_config.scope);
+        let diff_n = self.config.modified_channel_count(&self.baseline_config) + scope_diff;
         let prof_n = self.profiles.len();
         let has_active_prof = self.active_profile_id.is_some();
+        let watched_only = self.config.scope == MatchScope::WatchedOnly;
 
         div()
             .flex_1()
@@ -2570,6 +2651,58 @@ impl TunerApp {
                             .flex_wrap()
                             .items_center()
                             .gap(u(5.))
+                            .child(
+                                div()
+                                    .id("tb-match-scope")
+                                    .min_h(u(28.))
+                                    .py(u(3.))
+                                    .px(u(8.))
+                                    .rounded(u(7.))
+                                    .bg(c(if watched_only {
+                                        tok::PRIMARY_SOFT
+                                    } else {
+                                        tok::SURFACE
+                                    }))
+                                    .border_1()
+                                    .border_color(c(if watched_only {
+                                        tok::PRIMARY
+                                    } else {
+                                        tok::LINE_STRONG
+                                    }))
+                                    .hover(|s| s.border_color(c(tok::PRIMARY)))
+                                    .text_size(u(11.5))
+                                    .font_weight(if watched_only {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(c(if watched_only {
+                                        tok::PRIMARY
+                                    } else {
+                                        tok::MUTED
+                                    }))
+                                    .whitespace_nowrap()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(5.))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.action_toggle_match_scope(cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(u(6.))
+                                            .h(u(6.))
+                                            .rounded(u(999.))
+                                            .bg(c(if watched_only {
+                                                tok::PRIMARY
+                                            } else {
+                                                tok::LINE_STRONG
+                                            })),
+                                    )
+                                    .child(match_scope_pill_label(self.config.scope, self.lang)),
+                            )
                             .child(
                                 div()
                                     .id("tb-profiles")
@@ -4227,11 +4360,12 @@ impl TunerApp {
     /* ---------- Bottom Action Bar (52px) ---------- */
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dirty = !self.config.has_same_rules(&self.saved_config);
+        let dirty = !self.config.has_same_config(&self.saved_config);
         let ch_n = self.config.active_channel_count();
         let r_n = self.config.active_rule_count();
+        let scope_changed = self.config.scope != self.baseline_config.scope;
         let prof_edited = self.active_profile_id.is_some()
-            && self.config.modified_channel_count(&self.baseline_config) > 0;
+            && (self.config.modified_channel_count(&self.baseline_config) > 0 || scope_changed);
 
         let badge_txt = match &self.fm27_info {
             Some(info) => {
@@ -4302,12 +4436,17 @@ impl TunerApp {
             Lang::Ko => format!("{ch_n}개 채널 · {r_n}개 규칙"),
             Lang::Ja => format!("{ch_n}ch・{r_n}ルール"),
         };
-        let status_line = if self.active_profile_name.is_some() && dirty {
+        let mut status_line = format!("{status_prefix} · {counts}");
+        if ch_n > 0 && self.config.scope == MatchScope::WatchedOnly {
+            status_line.push_str(&format!(
+                " · {}",
+                match_scope_short_badge(MatchScope::WatchedOnly, self.lang)
+            ));
+        }
+        if self.active_profile_name.is_some() && dirty {
             let unexp = self.t("尚未匯出", "尚未导出", "not exported", "미내보냄", "未出力");
-            format!("{status_prefix} · {counts} · {unexp}")
-        } else {
-            format!("{status_prefix} · {counts}")
-        };
+            status_line.push_str(&format!(" · {unexp}"));
+        }
 
         div()
             .flex_none()
@@ -4356,7 +4495,7 @@ impl TunerApp {
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.commit_active_edit_buffer();
-                                this.modal = Some(OpenModal::DeployConfirm);
+                                this.modal = Some(OpenModal::DeployConfirm(this.config.scope));
                                 cx.notify();
                             }))
                             .child(
@@ -4413,7 +4552,7 @@ impl TunerApp {
                         self.t("部署至 FM27", "部署至 FM27", "Deploy to FM27", "FM27 배포", "FM27へ導入"),
                         cx.listener(|this, _, _, cx| {
                             this.commit_active_edit_buffer();
-                            this.modal = Some(OpenModal::DeployConfirm);
+                            this.modal = Some(OpenModal::DeployConfirm(this.config.scope));
                             cx.notify();
                         }),
                     ))
@@ -4876,6 +5015,56 @@ mod tests {
             _ => import_save_name.as_str(),
         };
         assert_eq!(displayed, "New");
+    }
+
+    #[test]
+    fn resolve_config_identity_handles_match_scope_presets_profiles_and_dirty_state() {
+        // 1. Balanced + WatchedOnly without a matching profile still highlights Balanced preset
+        let mut bal_watched = LeverConfig::balanced();
+        bal_watched.scope = MatchScope::WatchedOnly;
+        let (p1, pid1, _) = resolve_config_identity(&bal_watched, &[]);
+        assert_eq!(p1, Some(BuiltinPreset::Balanced));
+        assert!(pid1.is_none());
+
+        // 2. Dirty detection distinguishes scope changes even when rules are identical
+        let bal_all = LeverConfig::balanced();
+        assert!(bal_watched.has_same_rules(&bal_all));
+        assert!(!bal_watched.has_same_config(&bal_all));
+
+        // 3. Saved profile with Balanced + WatchedOnly matches exactly when present
+        let saved_bal_watched = SavedProfile {
+            id: "p-bw".to_string(),
+            name: "WatchedBal".to_string(),
+            note: String::new(),
+            updated_unix: 1,
+            cfg_text: bal_watched.serialize(),
+        };
+        let (p2, pid2, pname2) = resolve_config_identity(&bal_watched, &[saved_bal_watched.clone()]);
+        assert!(p2.is_none());
+        assert_eq!(pid2.as_deref(), Some("p-bw"));
+        assert_eq!(pname2.as_deref(), Some("WatchedBal"));
+
+        // 4. Balanced + All still resolves to BuiltinPreset::Balanced even with WatchedBal saved
+        let (p3, pid3, _) = resolve_config_identity(&bal_all, &[saved_bal_watched]);
+        assert_eq!(p3, Some(BuiltinPreset::Balanced));
+        assert!(pid3.is_none());
+
+        // 5. Custom config with All does NOT falsely match a WatchedOnly profile with same rules
+        let mut custom_all = LeverConfig::balanced();
+        custom_all.set_gap_a(22, 2.75, -30, &LeverConfig::balanced());
+        let mut custom_watched = custom_all.clone();
+        custom_watched.scope = MatchScope::WatchedOnly;
+        let saved_cw = SavedProfile {
+            id: "p-cw".to_string(),
+            name: "CustomWatched".to_string(),
+            note: String::new(),
+            updated_unix: 2,
+            cfg_text: custom_watched.serialize(),
+        };
+        let (p4, pid4, _) = resolve_config_identity(&custom_all, &[saved_cw.clone()]);
+        assert!(p4.is_none() && pid4.is_none());
+        let (p5, pid5, _) = resolve_config_identity(&custom_watched, &[saved_cw]);
+        assert!(p5.is_none() && pid5.as_deref() == Some("p-cw"));
     }
 
     #[test]

@@ -1,10 +1,11 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
-    Lang, attr_name, format_plain_diff, preset_label, zoom_auto_label, zoom_breakdown,
-    zoom_popover_title, zoom_reset_label,
+    Lang, attr_name, format_plain_diff, match_scope_desc, match_scope_pill_label,
+    match_scope_short_badge, preset_label, zoom_auto_label, zoom_breakdown, zoom_popover_title,
+    zoom_reset_label,
 };
-use crate::model::{LeverConfig, attr_matches_query};
+use crate::model::{LeverConfig, MatchScope, attr_matches_query};
 use crate::packager::{Fm27DetectSource, has_bundled_plugin, open_in_explorer};
 use crate::profiles::format_short_time;
 use crate::settings::LangPref;
@@ -21,7 +22,10 @@ impl TunerApp {
 
         if let Some(modal) = self.modal {
             // Subtle click-away backdrop
-            let dim_bg = matches!(modal, OpenModal::DeployConfirm | OpenModal::AddMixSource);
+            let dim_bg = matches!(
+                modal,
+                OpenModal::DeployConfirm(_) | OpenModal::AddMixSource
+            );
             out.push(
                 div()
                     .id("modal-backdrop")
@@ -44,7 +48,9 @@ impl TunerApp {
                 OpenModal::Summary => out.push(self.render_summary_popover(cx)),
                 OpenModal::LanguagePicker => out.push(self.render_lang_popover(cx)),
                 OpenModal::ZoomPopover => out.push(self.render_zoom_popover(cx)),
-                OpenModal::DeployConfirm => out.push(self.render_deploy_modal(cx)),
+                OpenModal::DeployConfirm(pending_scope) => {
+                    out.push(self.render_deploy_modal(pending_scope, cx))
+                }
                 OpenModal::AddMixSource => out.push(self.render_add_mix_modal(cx)),
             }
         }
@@ -547,45 +553,50 @@ impl TunerApp {
                 // Import Preview Card
                 .when_some(self.import_preview.clone(), |d, prev| {
                     let diffs = prev.config.plain_diffs_from(&self.config);
+                    let scope_changed = prev.config.scope != self.config.scope;
+                    let total_diffs = diffs.len() + usize::from(scope_changed);
                     let prev_warnings = prev.config.validate_lang(self.lang).warnings;
-                    let diff_summary = if diffs.is_empty() {
+                    let diff_summary = if total_diffs == 0 {
                         self.t("與目前工作台設定完全相同。", "与当前工作台设置完全相同。", "Identical to your current workbench.", "현재 설정과 완전히 동일합니다.", "現在の設定と完全に同一です。").to_string()
                     } else {
-                        let sample: Vec<String> = diffs
-                            .iter()
-                            .take(4)
-                            .map(|df| {
-                                let nm = attr_name(df.id, self.lang);
-                                match df.kind {
-                                    crate::model::PlainDiffKind::Gap { to, .. } => {
-                                        format!("{nm} ×{to:.2}")
-                                    }
-                                    crate::model::PlainDiffKind::HelpShare { to_pct } => match self.lang {
-                                        Lang::ZhTw => format!("{nm} 關聯 {to_pct:.0}%"),
-                                        Lang::ZhCn => format!("{nm} 关联 {to_pct:.0}%"),
-                                        Lang::En => format!("{nm} mix {to_pct:.0}%"),
-                                        Lang::Ko => format!("{nm} 연계 {to_pct:.0}%"),
-                                        Lang::Ja => format!("{nm} 連動 {to_pct:.0}%"),
-                                    },
-                                    _ => match self.lang {
-                                        Lang::ZhTw => format!("{nm} 調整"),
-                                        Lang::ZhCn => format!("{nm} 调整"),
-                                        Lang::En => format!("{nm} tweaked"),
-                                        Lang::Ko => format!("{nm} 조정"),
-                                        Lang::Ja => format!("{nm} 調整"),
-                                    },
+                        let mut sample: Vec<String> = Vec::with_capacity(4);
+                        if scope_changed {
+                            let scope_hdr = self.t("套用範圍", "应用范围", "Scope", "적용 범위", "適用範囲");
+                            let scope_val = match_scope_pill_label(prev.config.scope, self.lang);
+                            sample.push(format!("{scope_hdr} {scope_val}"));
+                        }
+                        let remaining = 4usize.saturating_sub(sample.len());
+                        sample.extend(diffs.iter().take(remaining).map(|df| {
+                            let nm = attr_name(df.id, self.lang);
+                            match df.kind {
+                                crate::model::PlainDiffKind::Gap { to, .. } => {
+                                    format!("{nm} ×{to:.2}")
                                 }
-                            })
-                            .collect();
-                        let tail = if diffs.len() > 4 { "…" } else { "" };
+                                crate::model::PlainDiffKind::HelpShare { to_pct } => match self.lang {
+                                    Lang::ZhTw => format!("{nm} 關聯 {to_pct:.0}%"),
+                                    Lang::ZhCn => format!("{nm} 关联 {to_pct:.0}%"),
+                                    Lang::En => format!("{nm} mix {to_pct:.0}%"),
+                                    Lang::Ko => format!("{nm} 연계 {to_pct:.0}%"),
+                                    Lang::Ja => format!("{nm} 連動 {to_pct:.0}%"),
+                                },
+                                _ => match self.lang {
+                                    Lang::ZhTw => format!("{nm} 調整"),
+                                    Lang::ZhCn => format!("{nm} 调整"),
+                                    Lang::En => format!("{nm} tweaked"),
+                                    Lang::Ko => format!("{nm} 조정"),
+                                    Lang::Ja => format!("{nm} 調整"),
+                                },
+                            }
+                        }));
+                        let tail = if total_diffs > 4 { "…" } else { "" };
                         let sep = self.t("、", "、", ", ", ", ", "・");
                         let joined = sample.join(sep);
                         match self.lang {
-                            Lang::ZhTw => format!("與目前設定有 {} 項差異：{joined}{tail}", diffs.len()),
-                            Lang::ZhCn => format!("与当前设置共有 {} 项差异：{joined}{tail}", diffs.len()),
-                            Lang::En => format!("{} differences from current: {joined}{tail}", diffs.len()),
-                            Lang::Ko => format!("현재 설정과 {}개 차이: {joined}{tail}", diffs.len()),
-                            Lang::Ja => format!("現在の設定と{}件の差分：{joined}{tail}", diffs.len()),
+                            Lang::ZhTw => format!("與目前設定有 {total_diffs} 項差異：{joined}{tail}"),
+                            Lang::ZhCn => format!("与当前设置共有 {total_diffs} 项差异：{joined}{tail}"),
+                            Lang::En => format!("{total_diffs} differences from current: {joined}{tail}"),
+                            Lang::Ko => format!("현재 설정과 {total_diffs}개 차이: {joined}{tail}"),
+                            Lang::Ja => format!("現在の設定と{total_diffs}件の差分：{joined}{tail}"),
                         }
                     };
                     d.child(
@@ -642,7 +653,9 @@ impl TunerApp {
                                     .child(
                                         div()
                                             .flex()
-                                            .gap(u(10.))
+                                            .flex_wrap()
+                                            .gap_x(u(10.))
+                                            .gap_y(u(3.))
                                             .text_size(u(11.5))
                                             .text_color(c(tok::MUTED))
                                             .child(match self.lang {
@@ -658,6 +671,17 @@ impl TunerApp {
                                                 Lang::Ko => format!("{} 규칙", prev.rule_count),
                                                 Lang::Ja => format!("{} ルール", prev.rule_count),
                                             })
+                                            .child(
+                                                div()
+                                                    .when(prev.config.scope == MatchScope::WatchedOnly, |s| {
+                                                        s.font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(c(tok::PRIMARY))
+                                                    })
+                                                    .child(match_scope_pill_label(
+                                                        prev.config.scope,
+                                                        self.lang,
+                                                    )),
+                                            )
                                             .child(self.t(
                                                 "已驗證屬性編號 #15–#68",
                                                 "已验证属性编号 #15–#68",
@@ -850,9 +874,12 @@ impl TunerApp {
         let parsed = LeverConfig::parse(&p.cfg_text);
         let ch_n = parsed.active_channel_count();
         let r_n = parsed.active_rule_count();
-        let base_diffs = parsed.plain_diffs_from(&self.balanced_baseline).len();
+        let base_diffs = parsed.plain_diffs_from(&self.balanced_baseline).len()
+            + usize::from(parsed.scope != self.balanced_baseline.scope);
         let is_active = self.active_profile_id.as_deref() == Some(p.id.as_str());
-        let is_edited = is_active && self.config.modified_channel_count(&self.baseline_config) > 0;
+        let is_edited = is_active
+            && (self.config.modified_channel_count(&self.baseline_config) > 0
+                || self.config.scope != self.baseline_config.scope);
         let is_armed = self.armed_delete_id.as_deref() == Some(p.id.as_str());
         let ts = format_short_time(p.updated_unix);
         let base_meta = match self.lang {
@@ -862,11 +889,16 @@ impl TunerApp {
             Lang::Ko => format!("{ch_n} 채널 · {r_n} 규칙 · 밸런스 대비 {base_diffs}개 차이"),
             Lang::Ja => format!("{ch_n}ch · {r_n}ルール · バランスと{base_diffs}件差"),
         };
-        let meta = if ts.is_empty() {
-            base_meta
-        } else {
-            format!("{base_meta} · {ts}")
-        };
+        let mut meta = base_meta;
+        if parsed.scope == MatchScope::WatchedOnly {
+            meta.push_str(&format!(
+                " · {}",
+                match_scope_short_badge(MatchScope::WatchedOnly, self.lang)
+            ));
+        }
+        if !ts.is_empty() {
+            meta.push_str(&format!(" · {ts}"));
+        }
         let pid_apply = p.id.clone();
         let pid_upd = p.id.clone();
         let pid_cfg = p.id.clone();
@@ -1234,6 +1266,7 @@ impl TunerApp {
     /// `修改摘要` Popover
     fn render_summary_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let diffs = self.config.plain_diffs_from(&self.baseline_config);
+        let scope_changed = self.config.scope != self.baseline_config.scope;
         let val_warnings = self.config.validate_lang(self.lang).warnings;
         let base_lbl = if let Some(ref nm) = self.active_profile_name {
             match self.lang {
@@ -1326,7 +1359,41 @@ impl TunerApp {
                                 .child(self.render_validation_warnings_box(&val_warnings, 5)),
                         )
                     })
-                    .children(if diffs.is_empty() {
+                    .when(scope_changed, |box_d| {
+                        box_d.child(
+                            div()
+                                .flex_none()
+                                .px(u(8.))
+                                .py(u(6.))
+                                .rounded(u(6.))
+                                .bg(c(tok::PRIMARY_SOFT))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(
+                                    div()
+                                        .text_size(u(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(tok::INK))
+                                        .child(self.t(
+                                            "套用範圍",
+                                            "应用范围",
+                                            "Match Scope",
+                                            "적용 범위",
+                                            "適用範囲",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(u(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(tok::PRIMARY))
+                                        .child(match_scope_pill_label(self.config.scope, self.lang)),
+                                ),
+                        )
+                    })
+                    .children(if diffs.is_empty() && !scope_changed {
                         vec![
                             div()
                                 .p(u(8.))
@@ -1750,7 +1817,11 @@ impl TunerApp {
             .into_any_element()
     }
 
-    fn render_deploy_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_deploy_modal(
+        &self,
+        pending_scope: MatchScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let path_str = self
             .fm27_info
             .as_ref()
@@ -1798,6 +1869,11 @@ impl TunerApp {
             format!("{bep}{existing}")
         });
         let deploy_warnings = self.config.validate_lang(self.lang).warnings;
+        let watched_only = pending_scope == MatchScope::WatchedOnly;
+        let next_scope = match pending_scope {
+            MatchScope::All => MatchScope::WatchedOnly,
+            MatchScope::WatchedOnly => MatchScope::All,
+        };
         let unbundled_missing_dll = !has_bundled_plugin()
             && !self
                 .fm27_info
@@ -1890,6 +1966,109 @@ impl TunerApp {
                                         .child(note),
                                 )
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("dep-scope-toggle")
+                            .p(u(10.))
+                            .rounded(u(8.))
+                            .bg(c(if watched_only {
+                                tok::PRIMARY_SOFT
+                            } else {
+                                tok::SURFACE_SUBTLE
+                            }))
+                            .border_1()
+                            .border_color(c(if watched_only {
+                                tok::PRIMARY
+                            } else {
+                                tok::LINE
+                            }))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.modal = Some(OpenModal::DeployConfirm(next_scope));
+                                cx.notify();
+                            }))
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .child(
+                                                div()
+                                                    .text_size(u(12.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(tok::INK))
+                                                    .child(self.t(
+                                                        "套用範圍",
+                                                        "应用范围",
+                                                        "Match Scope",
+                                                        "적용 범위",
+                                                        "適用範囲",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(u(6.))
+                                                    .py(u(1.))
+                                                    .rounded(u(999.))
+                                                    .bg(c(if watched_only {
+                                                        tok::SURFACE
+                                                    } else {
+                                                        tok::FILL
+                                                    }))
+                                                    .text_size(u(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(if watched_only {
+                                                        tok::PRIMARY
+                                                    } else {
+                                                        tok::MUTED
+                                                    }))
+                                                    .child(match_scope_pill_label(
+                                                        pending_scope,
+                                                        self.lang,
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(u(34.))
+                                            .h(u(18.))
+                                            .rounded(u(999.))
+                                            .p(u(2.))
+                                            .flex()
+                                            .items_center()
+                                            .when(watched_only, |d| {
+                                                d.bg(c(tok::PRIMARY)).justify_end()
+                                            })
+                                            .when(!watched_only, |d| {
+                                                d.bg(c(tok::TRACK)).justify_start()
+                                            })
+                                            .child(
+                                                div()
+                                                    .w(u(14.))
+                                                    .h(u(14.))
+                                                    .rounded(u(999.))
+                                                    .bg(c(tok::SURFACE)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(11.))
+                                    .line_height(u(15.5))
+                                    .text_color(c(tok::MUTED))
+                                    .child(match_scope_desc(pending_scope, self.lang)),
+                            ),
                     )
                     .when(unbundled_missing_dll, |d| {
                         d.child(
@@ -2008,8 +2187,8 @@ impl TunerApp {
                                             .flex()
                                             .items_center()
                                             .cursor(CursorStyle::PointingHand)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.action_execute_deploy(cx);
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action_execute_deploy(pending_scope, cx);
                                             }))
                                             .child(self.t("確認部署", "确认部署", "Deploy Now", "배포 실행", "導入を実行")),
                                     ),

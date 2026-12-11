@@ -34,8 +34,33 @@ const GAME_PLUGIN_W: &[u16] = &[
 /// Decorated MSVC RTTI type name inside `TypeDescriptor::name` (offset `+0x10`).
 const TARGET_TYPE_NAME: &[u8] = b".?AVGAME_MATCH_BUILDER@@\0";
 
+/// Vtable index of `GAME_MATCH_BUILDER::vtable[1]` (`movzx eax, BYTE PTR [rcx + disp32]; ret`),
+/// which returns `1` for live/watched match builds (`0x180cb93b0 -> 0x180e33140(..., 1, 0)`) and
+/// `0` for background `FIXTURE_TO_PLAY_FULL` and non-match `mode 1..5` builds.
+pub const WATCHED_FLAG_VTABLE_INDEX: usize = 1;
+
 /// Vtable index to wrap (`vtable[20]`, byte offset `+0xA0`).
 pub const TARGET_VTABLE_INDEX: usize = 20;
+
+/// Exact byte length of `GAME_MATCH_BUILDER::vtable[1]`'s expected getter sequence:
+/// `0f b6 81 <disp32> c3` (`movzx eax, BYTE PTR [rcx + disp32]; ret`).
+pub const VTABLE1_PROLOGUE_LEN: usize = 8;
+
+/// Validates the 8-byte x86-64 machine-code sequence of `GAME_MATCH_BUILDER::vtable[1]`:
+/// `0f b6 81 <disp32> c3` (`movzx eax, BYTE PTR [rcx + disp32]; ret`).
+///
+/// Returns `Some(disp32)` when the opcode, `ret`, and plausible struct displacement
+/// (`0 < disp32 < 0x10000`, e.g. `0x1DF` on FM 27.2.0) all match.
+pub fn validate_vtable1_prologue(bytes: &[u8; VTABLE1_PROLOGUE_LEN]) -> Option<u32> {
+    if bytes[0..3] != [0x0F, 0xB6, 0x81] || bytes[7] != 0xC3 {
+        return None;
+    }
+    let disp = u32::from_le_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]);
+    if disp == 0 || disp >= 0x10000 {
+        return None;
+    }
+    Some(disp)
+}
 
 /// Polling parameters: up to 6000 × 50ms = 5 minutes waiting for `game_plugin.dll`.
 const MODULE_POLL_ATTEMPTS: usize = 6000;
@@ -63,7 +88,8 @@ const COL_SIG_X64: u32 = 1;
 const TYPE_DESCRIPTOR_NAME_OFFSET: usize = 0x10;
 const COL_SIZE: usize = 24;
 
-/// Verified vtable[20] target discovered via MSVC x64 RTTI.
+/// Verified vtable[20] (and optional prologue-verified vtable[1] watched-match getter) discovered
+/// via MSVC x64 RTTI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VtableTarget {
     pub module_base: usize,
@@ -73,6 +99,9 @@ pub struct VtableTarget {
     pub vtable20_slot_addr: usize,
     pub orig_fn_addr: usize,
     pub orig_fn_rva: usize,
+    pub vtable1_fn_addr: Option<usize>,
+    pub vtable1_fn_rva: Option<usize>,
+    pub vtable1_flag_offset: Option<u32>,
     pub data_sections_scanned: usize,
     pub exec_sections_found: usize,
 }
@@ -374,10 +403,27 @@ where
                         continue;
                     }
                     let fn0 = unsafe { *(vtable_addr as *const usize) };
+                    let slot1_addr = vtable_addr + WATCHED_FLAG_VTABLE_INDEX * std::mem::size_of::<usize>();
+                    let fn1 = unsafe { *(slot1_addr as *const usize) };
                     let slot20_addr = vtable_addr + TARGET_VTABLE_INDEX * std::mem::size_of::<usize>();
                     let fn20 = unsafe { *(slot20_addr as *const usize) };
 
                     if in_exec_section(fn0) && in_exec_section(fn20) && exec_page_check(fn20) {
+                        let (vtable1_fn_addr, vtable1_fn_rva, vtable1_flag_offset) =
+                            if in_exec_section(fn1)
+                                && exec_page_check(fn1)
+                                && win32::is_range_readable(fn1, VTABLE1_PROLOGUE_LEN)
+                            {
+                                let prologue = unsafe { *(fn1 as *const [u8; VTABLE1_PROLOGUE_LEN]) };
+                                if let Some(disp) = validate_vtable1_prologue(&prologue) {
+                                    (Some(fn1), Some(fn1 - base), Some(disp))
+                                } else {
+                                    (None, None, None)
+                                }
+                            } else {
+                                (None, None, None)
+                            };
+
                         matches.push(VtableTarget {
                             module_base: base,
                             td_rva,
@@ -386,6 +432,9 @@ where
                             vtable20_slot_addr: slot20_addr,
                             orig_fn_addr: fn20,
                             orig_fn_rva: fn20 - base,
+                            vtable1_fn_addr,
+                            vtable1_fn_rva,
+                            vtable1_flag_offset,
                             data_sections_scanned,
                             exec_sections_found,
                         });
@@ -526,8 +575,12 @@ mod tests {
         let vtable_rva = meta_rva + 8;
         write_usize(img, meta_rva, base + col_rva as usize);
         let fn0_rva = 0x1120usize; // inside .xtext
+        let fn1_rva = 0x1200usize; // inside .xtext (`movzx eax, byte ptr [rcx + 0x1df]; ret`)
         let fn20_rva = 0x1450usize; // inside .xtext
+        img[fn1_rva..fn1_rva + VTABLE1_PROLOGUE_LEN]
+            .copy_from_slice(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]);
         write_usize(img, vtable_rva, base + fn0_rva);
+        write_usize(img, vtable_rva + WATCHED_FLAG_VTABLE_INDEX * 8, base + fn1_rva);
         write_usize(img, vtable_rva + TARGET_VTABLE_INDEX * 8, base + fn20_rva);
 
         // Heap pages are RW (not PAGE_EXECUTE), so pass `|_| true` for page exec predicate while
@@ -540,8 +593,21 @@ mod tests {
         assert_eq!(target.vtable_addr, base + vtable_rva);
         assert_eq!(target.vtable20_slot_addr, base + vtable_rva + 20 * 8);
         assert_eq!(target.orig_fn_rva, fn20_rva);
+        assert_eq!(target.vtable1_fn_addr, Some(base + fn1_rva));
+        assert_eq!(target.vtable1_fn_rva, Some(fn1_rva));
+        assert_eq!(target.vtable1_flag_offset, Some(0x1DF));
         assert_eq!(target.data_sections_scanned, 2); // only .text and .xdata
         assert_eq!(target.exec_sections_found, 2); // .xtext and .tls$
+
+        // Graceful degradation: mismatched vtable[1] prologue keeps vtable[20] discovery succeeding
+        // with vtable1_* fields set to None so `scope watched_only` can fail safe cleanly.
+        img[fn1_rva] = 0x90;
+        let degraded = unsafe { locate_vtable20_in_image(base, |_| true) }
+            .expect("vtable[1] prologue mismatch must not fail vtable[20] discovery");
+        assert_eq!(degraded.orig_fn_rva, fn20_rva);
+        assert_eq!(degraded.vtable1_fn_addr, None);
+        assert_eq!(degraded.vtable1_fn_rva, None);
+        assert_eq!(degraded.vtable1_flag_offset, None);
     }
 
     #[test]
@@ -580,5 +646,41 @@ mod tests {
 
         let res = unsafe { locate_vtable20_in_image(base, |_| true) };
         assert!(res.is_err(), "vtable[20] pointing into non-executable section must fail");
+    }
+}
+
+#[cfg(test)]
+mod prologue_tests {
+    use super::*;
+
+    #[test]
+    fn validates_vtable1_prologue_and_rejects_mismatched_bytes() {
+        // Exact FM 27.2.0 bytes at 0x18457d300 (`movzx eax, BYTE PTR [rcx+0x1df]; ret`)
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
+            Some(0x1DF)
+        );
+        // Future update shifted struct offset (+0x10 -> 0x1EF) still passes cleanly
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xEF, 0x01, 0x00, 0x00, 0xC3]),
+            Some(0x1EF)
+        );
+        // Rejects wrong opcode, missing `ret`, zero offset, or implausibly large offset (>= 0x10000)
+        assert_eq!(
+            validate_vtable1_prologue(&[0x48, 0x8B, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0x90]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0x00, 0x00, 0x00, 0x00, 0xC3]),
+            None
+        );
+        assert_eq!(
+            validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0x00, 0x00, 0x01, 0x00, 0xC3]),
+            None
+        );
     }
 }

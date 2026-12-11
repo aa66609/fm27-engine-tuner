@@ -3,6 +3,7 @@
 //! Exports a UTF-8 C ABI consumed by the thin BepInEx 6 IL2CPP loader (`FM27EngineTuner.dll`):
 //! - [`fm27_hook_start`]
 //! - [`fm27_hook_players_remapped`]
+//! - [`fm27_hook_players_skipped_scope`]
 
 pub mod hook;
 pub mod hot_reload;
@@ -93,15 +94,17 @@ pub unsafe extern "C" fn fm27_hook_start(
         ));
         if summary.active_rules == 0 {
             logger::info(&format!(
-                "Starting in Mod Off (vanilla passthrough) mode for {} — hot-reload will activate automatically when rules are deployed",
-                cfg_path.display()
+                "Starting in Mod Off (vanilla passthrough) mode for {} [scope={}] — hot-reload will activate automatically when rules are deployed",
+                cfg_path.display(),
+                summary.scope.as_str()
             ));
         } else {
             logger::info(&format!(
-                "Loaded {} ({} channels, {} rules)",
+                "Loaded {} ({} channels, {} rules, scope={})",
                 cfg_path.display(),
                 summary.active_channels,
-                summary.active_rules
+                summary.active_rules,
+                summary.scope.as_str()
             ));
         }
 
@@ -132,6 +135,12 @@ pub unsafe extern "C" fn fm27_hook_players_remapped() -> u64 {
     hook::players_remapped()
 }
 
+/// Returns the total number of match-builder player calls skipped by `scope watched_only`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fm27_hook_players_skipped_scope() -> u64 {
+    hook::players_skipped_scope()
+}
+
 fn worker_main() {
     #[cfg(windows)]
     {
@@ -155,6 +164,25 @@ fn worker_main() {
             target.data_sections_scanned,
             target.exec_sections_found
         ));
+
+        match (
+            target.vtable1_fn_addr,
+            target.vtable1_fn_rva,
+            target.vtable1_flag_offset,
+        ) {
+            (Some(fn_addr), Some(fn_rva), Some(flag_offset)) => {
+                logger::info(&format!(
+                    "Validated GAME_MATCH_BUILDER vtable[1] watched-flag getter (fn={fn_addr:#x}, rva={fn_rva:#x}, flag_offset=+{flag_offset:#x})"
+                ));
+                hook::set_vtable1_getter(Some(fn_addr), Some(flag_offset));
+            }
+            _ => {
+                logger::warn(
+                    "GAME_MATCH_BUILDER vtable[1] prologue did not match expected watched-flag getter — 'scope watched_only' will fail safe by keeping matches vanilla ('scope all' remains unaffected)",
+                );
+                hook::set_vtable1_getter(None, None);
+            }
+        }
 
         match unsafe { hook::install_vtable20_hook(target.vtable20_slot_addr, target.orig_fn_addr) }
         {
@@ -229,6 +257,7 @@ mod tests {
         };
         assert_eq!(rc, HOOK_START_INVALID_OR_EMPTY_CONFIG);
         let _ = unsafe { fm27_hook_players_remapped() };
+        let _ = unsafe { fm27_hook_players_skipped_scope() };
 
         let log_txt = std::fs::read_to_string(&log_path).expect("log should exist on CJK path");
         assert!(
