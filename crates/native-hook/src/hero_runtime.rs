@@ -63,7 +63,8 @@ pub const MP_OPPS_RADIUS_OFFSET: usize = 0x23D5; // u8 (valid only when on-ball)
 const ATTACKING_POS_INDICES: [usize; 6] = [6, 8, 9, 10, 11, 12];
 
 type MatchKey = (usize, u32);
-type SnapshotKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
+type PlayerSnapshotKey = (usize, u32, usize); // (match_ptr, match_seed, player_ptr)
+type UidLogKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
 
 /// Original vanilla fields captured before Hero Mode mutates a player, used for
 /// exact restoration on hot-removal, `hero_mode off`, bench/sub-off, match end, or `DISABLED`.
@@ -71,6 +72,9 @@ type SnapshotKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
 pub struct HeroSnapshot {
     pub orig_raw_flair: i8,
     pub orig_ppm: u64,
+    pub orig_flair_rolled: i32,
+    pub orig_drib_rolled: i32,
+    pub orig_ft_rolled: i32,
     pub orig_salt: i32,
     pub last_refresh_tick: i32,
     pub salt_modified: bool,
@@ -108,10 +112,10 @@ static HAS_ACTIVE_SNAPSHOTS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct HeroRuntimeStore {
-    snapshots: BTreeMap<SnapshotKey, HeroSnapshot>,
+    snapshots: BTreeMap<PlayerSnapshotKey, HeroSnapshot>,
     last_counted_tick: BTreeMap<MatchKey, i32>,
-    warned_duplicates: BTreeSet<SnapshotKey>,
-    logged_observe: BTreeSet<SnapshotKey>,
+    warned_duplicates: BTreeSet<UidLogKey>,
+    logged_observe: BTreeSet<UidLogKey>,
 }
 
 impl HeroRuntimeStore {
@@ -196,8 +200,11 @@ pub fn compute_hero_update(
         return None;
     }
 
-    // Detect vanilla ~480-tick refresh (0x18003dd80) and re-capture fresh vanilla salt!
+    // Detect vanilla ~480-tick refresh (0x18003dd80) and re-capture fresh vanilla Tier-3 rolls & salt!
     if snapshot.last_refresh_tick != last_refresh_tick {
+        snapshot.orig_flair_rolled = cur_flair_rolled;
+        snapshot.orig_drib_rolled = cur_drib_rolled;
+        snapshot.orig_ft_rolled = cur_ft_rolled;
         snapshot.orig_salt = cur_salt;
         snapshot.last_refresh_tick = last_refresh_tick;
         snapshot.salt_modified = false;
@@ -232,12 +239,16 @@ pub fn compute_hero_update(
     }
     let new_ppm = snapshot.orig_ppm | desired_ppm;
 
-    // 3. Flair_rolled (+0x1E68): idempotent inside [lo..=hi], uniform splitmix64 remap outside
-    //    (handles both vanilla lift AND hot-downgrade cleanly without modulo skew!)
+    // 3. Flair_rolled (+0x1E68): restore orig_flair_rolled if already inside [lo..=hi] (clean hot-downgrade),
+    //    keep cur_flair_rolled if already inside [lo..=hi] (idempotent), else deterministic splitmix64 remap.
     let (raw_lo, raw_hi) = resolved.spec.effective_flair_band(zone_active);
     let hi = raw_hi.clamp(0, MAX_SAFE_HERO_FLAIR_ROLLED);
     let lo = raw_lo.clamp(0, hi);
-    let new_flair_rolled = if cur_flair_rolled < lo || cur_flair_rolled > hi {
+    let new_flair_rolled = if (lo..=hi).contains(&snapshot.orig_flair_rolled) {
+        snapshot.orig_flair_rolled
+    } else if (lo..=hi).contains(&cur_flair_rolled) {
+        cur_flair_rolled
+    } else {
         let span = (hi - lo + 1) as u64;
         let h = splitmix64(
             ((match_seed as u64) << 32)
@@ -246,11 +257,10 @@ pub fn compute_hero_update(
                 ^ 0xF1A1_0001,
         );
         lo + (h % span) as i32
-    } else {
-        cur_flair_rolled
     };
 
-    // 4. Dribbling_rolled (+0x1E74) & FirstTouch_rolled (+0x1E78): floor only (never weakens strong players)
+    // 4. Dribbling_rolled (+0x1E74) & FirstTouch_rolled (+0x1E78): floor from snapshot orig so hot-downgrade
+    //    drops cleanly (e.g. Overload 30 -> Steady 6) while never weakening naturally strong players.
     let drib_floor = resolved
         .spec
         .drib_rolled_floor
@@ -259,8 +269,8 @@ pub fn compute_hero_update(
         .spec
         .ft_rolled_floor
         .clamp(0, MAX_SAFE_HERO_FT_FLOOR);
-    let new_drib_rolled = cur_drib_rolled.max(drib_floor);
-    let new_ft_rolled = cur_ft_rolled.max(ft_floor);
+    let new_drib_rolled = snapshot.orig_drib_rolled.max(drib_floor);
+    let new_ft_rolled = snapshot.orig_ft_rolled.max(ft_floor);
 
     // 5. Minimal-perturbation on-ball +0..+2 Mod-3 salt lock (immediate restore when off-ball!)
     let p_lock = resolved.spec.salt_lock_probability(zone_active);
@@ -340,15 +350,40 @@ unsafe fn restore_player_from_snapshot(player_ptr: *mut u8, snap: HeroSnapshot) 
     let p_addr = player_ptr as usize;
     if !range_writable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
         || !range_writable(p_addr + MP_PPM_OFFSET, 8)
+        || !range_readable(p_addr + MP_LAST_REFRESH_TICK_OFFSET, 4)
+        || !range_writable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
+        || !range_writable(p_addr + MP_DRIB_ROLLED_OFFSET, 8)
         || !range_writable(p_addr + MP_SALT_OFFSET, 4)
     {
         return false;
     }
+    let cur_last_refresh_tick = unsafe {
+        std::ptr::read_unaligned(player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
+    };
     unsafe {
         *(player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *mut i8) = snap.orig_raw_flair;
         std::ptr::write_unaligned(player_ptr.add(MP_PPM_OFFSET) as *mut u64, snap.orig_ppm);
-        if snap.salt_modified {
-            std::ptr::write_unaligned(player_ptr.add(MP_SALT_OFFSET) as *mut i32, snap.orig_salt);
+        // Only restore Tier-3 rolled caches and salt if vanilla 0x18003dd80 has not rotated
+        // to a newer 480-tick refresh cycle; otherwise preserve the fresh vanilla values.
+        if cur_last_refresh_tick == snap.last_refresh_tick {
+            std::ptr::write_unaligned(
+                player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32,
+                snap.orig_flair_rolled,
+            );
+            std::ptr::write_unaligned(
+                player_ptr.add(MP_DRIB_ROLLED_OFFSET) as *mut i32,
+                snap.orig_drib_rolled,
+            );
+            std::ptr::write_unaligned(
+                player_ptr.add(MP_FT_ROLLED_OFFSET) as *mut i32,
+                snap.orig_ft_rolled,
+            );
+            if snap.salt_modified {
+                std::ptr::write_unaligned(
+                    player_ptr.add(MP_SALT_OFFSET) as *mut i32,
+                    snap.orig_salt,
+                );
+            }
         }
     }
     HERO_RESTORES.fetch_add(1, Ordering::Relaxed);
@@ -534,7 +569,8 @@ unsafe fn apply_hero_mode_to_match_inner(
     let mut handled_heroes = Vec::<usize>::new();
 
     for sp in &scanned {
-        let snap_key: SnapshotKey = (base, match_seed, sp.uid);
+        let snap_key: PlayerSnapshotKey = (base, match_seed, sp.player_ptr as usize);
+        let uid_key: UidLogKey = (base, match_seed, sp.uid);
         let is_active = matches!(sp.status, 1 | 4 | 7);
         let resolved_opt = if restore_only {
             None
@@ -547,7 +583,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             && is_active
             && active_hero_uid_counts.get(&sp.uid).copied().unwrap_or(0) > 1;
         if is_dup_conflict {
-            if guard.warned_duplicates.insert(snap_key) {
+            if guard.warned_duplicates.insert(uid_key) {
                 let msg = format!(
                     "Hero Mode skipped duplicate active UID {} in match (other hero UIDs unaffected)",
                     sp.uid
@@ -581,7 +617,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if is_new_tick {
                 HERO_OBSERVE_HITS.fetch_add(1, Ordering::Relaxed);
             }
-            if guard.logged_observe.insert(snap_key) {
+            if guard.logged_observe.insert(uid_key) {
                 let p_addr = sp.player_ptr as usize;
                 let ca = if range_readable(p_addr + MP_CA_OFFSET, 2) {
                     unsafe {
@@ -697,6 +733,9 @@ unsafe fn apply_hero_mode_to_match_inner(
         let snapshot = guard.snapshots.entry(snap_key).or_insert(HeroSnapshot {
             orig_raw_flair: cur_raw_flair,
             orig_ppm: cur_ppm,
+            orig_flair_rolled: cur_flair_rolled,
+            orig_drib_rolled: cur_drib_rolled,
+            orig_ft_rolled: cur_ft_rolled,
             orig_salt: cur_salt,
             last_refresh_tick,
             salt_modified: false,
@@ -969,7 +1008,7 @@ mod tests {
         };
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10001);
 
-        // 3. Hot-downgrade to Steady ([64..=80], ppm=0) -> Flair_rolled clamps down & PPMs shrink to vanilla!
+        // 3. Hot-downgrade to Steady ([64..=80], drib=6, ft=6, ppm=0) -> drib drops 30->6 & PPMs shrink to vanilla!
         cfg.players[0] = HeroPlayerEntry::new(2000777001, HeroPresetKind::Steady);
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&2i32.to_le_bytes());
         let _ = unsafe {
@@ -980,9 +1019,11 @@ mod tests {
             (64..=80).contains(&downgraded_rolled),
             "hot-downgrade must remap into [64..=80], got {downgraded_rolled}"
         );
+        assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 6);
+        assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 6);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
 
-        // 4. Switch HeroMode::Off -> full restore of orig_raw_flair (20), orig_ppm (PMoo), orig_salt (10001)!
+        // 4. Switch HeroMode::Off -> full restore of raw_flair (20), ppm (PMoo), Tier-3 rolled (8,3,2), salt (10001)!
         cfg.mode = HeroMode::Off;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&3i32.to_le_bytes());
         let handled_off = unsafe {
@@ -991,6 +1032,9 @@ mod tests {
         assert!(handled_off.is_empty());
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
+        assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 8);
+        assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 3);
+        assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 2);
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10001);
     }
 
@@ -1047,6 +1091,9 @@ mod tests {
         let mut snap = HeroSnapshot {
             orig_raw_flair: 30,
             orig_ppm: 0,
+            orig_flair_rolled: 10,
+            orig_drib_rolled: 4,
+            orig_ft_rolled: 4,
             orig_salt: 1234,
             last_refresh_tick: 480,
             salt_modified: false,
@@ -1082,5 +1129,126 @@ mod tests {
         )
         .unwrap();
         assert!(plan_on.zone_active);
+    }
+
+    #[test]
+    fn duplicate_uid_active_and_bench_snapshots_stay_isolated_per_player_ptr() {
+        // Player A (active) and Player B (bench, status=0) share the same UID 2000999001!
+        let mut players = vec![
+            make_hero_player(2000999001, 1, 1, 20, 25, HERO_PPM_PMOO, 75, 12, 4, 3, 2001),
+            make_hero_player(2000999001, 0, 1, 20, 55, HERO_PPM_PMBM, 120, 44, 19, 15, 3001),
+        ];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0xDEAD_BEEF, 1, 100);
+
+        let mut cfg = HeroConfig {
+            mode: HeroMode::On,
+            ..HeroConfig::default()
+        };
+        cfg.players
+            .push(HeroPlayerEntry::new(2000999001, HeroPresetKind::Showman));
+
+        // Tick 1: A is active -> boosted; B is bench -> untouched and MUST NOT pop A's snapshot!
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(handled, vec![players[0].as_ptr() as usize]);
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 55);
+        assert_eq!(read_u64(&players[1], MP_PPM_OFFSET), HERO_PPM_PMBM);
+
+        // Tick 2: B comes on (status=1) -> duplicate active conflict! A must restore its OWN vanilla 25/PMoo,
+        // and B must stay at its OWN vanilla 55/PMBM.
+        players[1][MP_STATUS_OFFSET] = 1;
+        m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&2i32.to_le_bytes());
+        let handled_dup = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert!(handled_dup.is_empty());
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 25);
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
+        assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 12);
+        assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 4);
+        assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 55);
+        assert_eq!(read_u64(&players[1], MP_PPM_OFFSET), HERO_PPM_PMBM);
+        assert_eq!(read_i32(&players[1], MP_FLAIR_ROLLED_OFFSET), 44);
+    }
+
+    #[test]
+    fn cross_refresh_restore_preserves_fresh_vanilla_salt_and_rolls_and_rare100_never_downgrades() {
+        let mut players = vec![make_hero_player(
+            2000999002,
+            1,
+            1,
+            20,
+            20,
+            HERO_PPM_PMOO,
+            70,
+            70,
+            5,
+            3,
+            10001,
+        )];
+        set_on_ball(&mut players[0], true);
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 2, 0xA1B2_C3D4, 2, 200);
+
+        let mut cfg = HeroConfig {
+            mode: HeroMode::On,
+            ..HeroConfig::default()
+        };
+        let mut entry = HeroPlayerEntry::new(2000999002, HeroPresetKind::Overload);
+        entry.rare_prob_override = Some(100); // p_lock MUST stay 1.0 even under Zone!
+        cfg.players.push(entry);
+
+        // Tick 2 with trailing Zone active: must deterministically lock salt (p_lock = 1.0, never downgraded to 0.925!)
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        let locked_salt = read_i32(&players[0], MP_SALT_OFFSET);
+        assert_eq!((2 + locked_salt).rem_euclid(3), 0);
+
+        // Hot-downgrade to Steady ([64..=80], drib=6, ft_override=4): orig_flair_rolled=70 restores exact 70,
+        // and both drib (30->6) and ft (6->4) drop cleanly!
+        let mut steady = HeroPlayerEntry::new(2000999002, HeroPresetKind::Steady);
+        steady.ft_floor_override = Some(4);
+        cfg.players[0] = steady;
+        m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&3i32.to_le_bytes());
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 70);
+        assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 6);
+        assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 4);
+
+        // Re-boost with Overload and lock salt again
+        cfg.players[0] = HeroPlayerEntry::new(2000999002, HeroPresetKind::Overload);
+        cfg.players[0].rare_prob_override = Some(100);
+        m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&4i32.to_le_bytes());
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+
+        // Simulate vanilla 480-tick refresh (last_refresh_tick 480 -> 960) with brand-new salt & Tier-3 rolls,
+        // immediately followed by HeroMode::Off restore: MUST restore raw_flair & ppm, MUST NOT clobber fresh 960 rolls/salt!
+        players[0][MP_LAST_REFRESH_TICK_OFFSET..MP_LAST_REFRESH_TICK_OFFSET + 4]
+            .copy_from_slice(&960i32.to_le_bytes());
+        players[0][MP_FLAIR_ROLLED_OFFSET..MP_FLAIR_ROLLED_OFFSET + 4]
+            .copy_from_slice(&33i32.to_le_bytes());
+        players[0][MP_DRIB_ROLLED_OFFSET..MP_DRIB_ROLLED_OFFSET + 4]
+            .copy_from_slice(&14i32.to_le_bytes());
+        players[0][MP_FT_ROLLED_OFFSET..MP_FT_ROLLED_OFFSET + 4]
+            .copy_from_slice(&11i32.to_le_bytes());
+        players[0][MP_SALT_OFFSET..MP_SALT_OFFSET + 4].copy_from_slice(&55555i32.to_le_bytes());
+
+        cfg.mode = HeroMode::Off;
+        m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&5i32.to_le_bytes());
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
+        assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 33);
+        assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 14);
+        assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 11);
+        assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 55555);
     }
 }

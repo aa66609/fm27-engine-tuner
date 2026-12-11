@@ -257,7 +257,10 @@ impl HeroPresetSpec {
             return 0.0;
         }
         let target_pct = if zone_active {
-            self.rare_prob_pct.saturating_add(15).min(95)
+            self.rare_prob_pct
+                .saturating_add(15)
+                .min(95)
+                .max(self.rare_prob_pct)
         } else {
             self.rare_prob_pct
         };
@@ -784,6 +787,22 @@ fn validate_spec(
             spec.rare_prob_pct
         ));
     }
+    if spec.salt_lock == HeroSaltLockMode::OnBallMod3 && spec.raw_flair_floor < 98 {
+        rep.warnings.push(match lang {
+            Lang::ZhTw => format!(
+                "hero {label}: 啟用 salt_lock=on_ball_mod3 但 raw_flair_floor={} (< 98)；FM27 僅於 raw_Flair >= 98 時使用 denom=3，較低 raw_Flair 將無法達到目標 RARE 機率",
+                spec.raw_flair_floor
+            ),
+            Lang::ZhCn => format!(
+                "hero {label}: 启用 salt_lock=on_ball_mod3 但 raw_flair_floor={} (< 98)；FM27 仅在 raw_Flair >= 98 时使用 denom=3，较低 raw_Flair 将无法达到目标 RARE 概率",
+                spec.raw_flair_floor
+            ),
+            _ => format!(
+                "hero {label}: salt_lock=on_ball_mod3 with raw_flair_floor={} (< 98); FM27 only uses denom=3 at raw_Flair >= 98, so lower raw_Flair will not reach the target RARE probability",
+                spec.raw_flair_floor
+            ),
+        });
+    }
     if (spec.zone_mask & !ALLOWED_HERO_ZONE_MASK) != 0 {
         rep.errors.push(format!(
             "hero {label}: zone_mask {:#x} contains unsupported bits",
@@ -1174,8 +1193,48 @@ mod tests {
         assert!((spec.salt_lock_probability(false) - 0.625).abs() < 1e-6);
         // Zone adds +15 -> 90% -> p = (2.7 - 1)/2 = 0.85
         assert!((spec.salt_lock_probability(true) - 0.85).abs() < 1e-6);
+        // High user rare_prob_pct (96..=100) must NEVER downgrade to 95% under Zone!
+        spec.rare_prob_pct = 98;
+        assert!((spec.salt_lock_probability(true) - 0.97).abs() < 1e-6);
+        spec.rare_prob_pct = 100;
+        assert!((spec.salt_lock_probability(true) - 1.0).abs() < 1e-6);
         spec.salt_lock = HeroSaltLockMode::Off;
         assert_eq!(spec.salt_lock_probability(true), 0.0);
+    }
+
+    #[test]
+    fn warns_when_mod3_salt_lock_paired_with_raw_flair_below_98() {
+        let text = "hero_mode on\nhero_player 12345 overload raw_flair=80\n";
+        let cfg = HeroConfig::parse_strict(text).expect("valid syntax");
+        let rep = cfg.validate_lang(Lang::En);
+        assert!(!rep.has_errors());
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains("on_ball_mod3") && w.contains("raw_flair_floor=80")),
+            "expected warning for on_ball_mod3 with raw_flair_floor < 98, got {:?}",
+            rep.warnings
+        );
+    }
+
+    #[test]
+    fn parses_js_studio_golden_vectors_with_zero_errors() {
+        let vectors = [
+            "hero_mode on\nhero_preset showman 98 70 70 25 6 off 33 none PMtt\nhero_player 2000123456 showman   # ClampedMin\n",
+            "hero_mode on\nhero_player 3000000001 overload archetype=samba gk=1 carry=1\n",
+            "hero_mode on\nhero_player 2000123456 steady\n",
+            "hero_mode on\nhero_preset overload 98 95 105 30 6 on_ball_mod3 100 trailing,clutch75,crowd_1vn PMtt,PMoo,PMok,PMBM,PMpo\nhero_player 2000111222 overload archetype=street carry=1   # Hero\n",
+        ];
+        for (idx, v) in vectors.iter().enumerate() {
+            let parsed = HeroConfig::parse_strict(v)
+                .unwrap_or_else(|e| panic!("golden vector #{idx} failed parse_strict: {e:?}"));
+            let rep = parsed.validate_lang(Lang::En);
+            assert!(
+                !rep.has_errors(),
+                "golden vector #{idx} had validation errors: {:?}",
+                rep.errors
+            );
+        }
     }
 
     #[test]
