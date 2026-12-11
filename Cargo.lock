@@ -1683,14 +1683,14 @@ dependencies = [
 
 [[package]]
 name = "fm27-engine-hook"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fm27-tuner-core",
 ]
 
 [[package]]
 name = "fm27-engine-tuner"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "fm27-tuner-core",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "fm27-tuner-core"
-version = "2.1.0"
+version = "2.2.0"
 
 [[package]]
 name = "fnv"

@@ -94,6 +94,7 @@ Values below show exact FM 27.2.0 two-stage main-curve outputs (excluding tempor
 Both the desktop app (`fm27-engine-tuner.exe`) and the in-game native hook (`fm27_engine_hook.dll`) share the same pure-Rust core (`fm27-tuner-core`), so the curve you preview in the GUI matches what runs in matches. Everything in this repo is written from scratch in Rust and minimal C# with no bundled third-party binaries.
 
 - **Four built-in FM 27.2.0 presets**: `Balanced` aligns Technical, Vision/Composure, and Mental onto the same clean scale (`FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50`) with 13 normalized (`1.000`) cross-attribute mixes. `Gentle 50%` cuts the adjustment in half, `Vanilla Pace` leaves speed alone, and `Mod Off` clears `levers.cfg`.
+- **Opt-in `Watched Only` Match Scope (`scope watched_only`)**: toggle the topbar **Watched Only** pill (or the switch in the Deploy dialog) to keep background unwatched Full Detail AI vs AI matches, pre-kickoff Instant Result, and Holiday sims 100% vanilla while remapping only live matches you enter to watch (including scheduled spectated AI vs AI). Default remains `All Full Matches` for full backward compatibility.
 - **Match-to-match hot-reload & safety check**: the native hook checks `levers.cfg` timestamps between matches, so re-deploying while FM27 is running (including toggling `Mod Off`) takes effect on the very next match. Half-written or invalid files are ignored without breaking the active rules. Before remapping, the hook also verifies the player attribute block layout and safely turns itself off if a future game patch shifts things around. *(Custom rules on `#55 Leadership` only apply to live in-match checks; the pre-match cached tier stays vanilla.)*
 - **54 attributes, 17 formulas, 16 glossary entries**: position slots stay locked out of editing, while all 54 player attributes can be inspected with live curves, steady vs. dice-roll breakdowns, 17 plain-language match formulas, and hoverable glossary tooltips. You can also import `levers.cfg`, `.zip` archives, `.rfpreset.json` files, or pasted config text.
 - **Five languages with Windows auto-detect**: ships with **English**, **繁體中文**, **简体中文**, **한국어**, and **日本語**. First launch picks up your Windows display language automatically, with **System Default (Auto)** at the top of the switcher.
@@ -118,14 +119,15 @@ You'll need **BepInEx 6 (IL2CPP x64)** installed in your `<FM27_GAME_DIR>` folde
 
 ### Using the standalone ZIP
 
-Extract **`FM27EngineTuner-v2.1.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` in any text editor (or empty/delete it to turn remapping off).
+Extract **`FM27EngineTuner-v2.2.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` in any text editor (or empty/delete it to turn remapping off).
 
 ### Checking `FM27EngineTuner.log`
 
 After playing a match, open `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`. Healthy runs show:
 
 - `Hook installed`: the native hook loaded on startup and hot-reload is active.
-- `Players remapped`: players were processed on match entry, along with the active channel and rule counts.
+- `Players remapped`: players were processed on match entry, along with the active channel, rule counts, and match scope.
+- `Players skipped by scope=watched_only`: when **Watched Only** is enabled, background Full Detail AI vs AI matches were skipped and kept 100% vanilla.
 - `Hot-reloaded levers.cfg`: a config you deployed while the game was open got picked up on the next match.
 
 | What you see | What it means and what to do |
@@ -201,7 +203,7 @@ cargo test --workspace
 
 Without `--features bundle-plugin`, the GUI compiles in `ConfigOnly` mode so cloning and testing works out of the box.
 
-To build the full bundled release (`v2.1.0`):
+To build the full bundled release (`v2.2.0`):
 
 ```powershell
 .\scripts\build-release.ps1
@@ -209,7 +211,7 @@ To build the full bundled release (`v2.1.0`):
 
 This PowerShell 5.1-compatible script compiles `FM27EngineTuner.dll` and `fm27_engine_hook.dll`, stages them in `target/plugin-stage/`, builds `fm27-engine-tuner.exe` with `--features bundle-plugin`, and writes the final outputs to `dist/`:
 - `dist/fm27-engine-tuner.exe`
-- `dist/FM27EngineTuner-v2.1.0-win64.zip`
+- `dist/FM27EngineTuner-v2.2.0-win64.zip`
 - `dist/SHA256SUMS.txt`
 
 ## License & disclaimer

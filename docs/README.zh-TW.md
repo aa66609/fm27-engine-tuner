@@ -94,6 +94,7 @@ flowchart LR
 桌面程式（`fm27-engine-tuner.exe`）和遊戲裡的原生掛鉤（`fm27_engine_hook.dll`）共用同一份純 Rust 核心（`fm27-tuner-core`），工作台畫出來的曲線跟比賽裡跑的數值完全同一套算法。整個專案都是從頭寫的 Rust 與極簡 C#，沒有塞任何第三方閉源檔案。
 
 - **四組 FM 27.2.0 內建方案**：`均衡實戰（Balanced）`把技術、視野／鎮定跟精神對齊到同一條線性尺度（`10 → 25`、`12 → 30`、`16 → 40`、`18 → 45`、`20 → 50`），加上 13 條總和為 `1.000` 的跨屬性融合；`溫和 50%（Gentle 50%）`把調整幅度砍半；`還原雙速（Vanilla Pace）`不動雙速；`原版關閉（Mod Off）`清空設定檔。
+- **可選「僅觀看比賽」套用範圍（`scope watched_only`）**：在頂欄點擊 **「僅觀看比賽」**（或於部署確認視窗切換開關），即可讓背景模擬的 Full Detail AI vs AI、賽前即時結果與度假比賽維持 100% 原版，只對你親自進場觀看的比賽（含預定觀戰 AI vs AI）套用調整；預設維持「全部完整比賽」以完整相容既有設定。
 - **比賽間熱重載與安全檢查**：原生掛鉤會在每場比賽開始前檢查 `levers.cfg` 的修改時間，所以開著遊戲重新部署（包含開關原版關閉），下一場比賽就會直接套用。設定檔如果沒寫完或有語法錯，會直接略過、保留上一份正常的規則。改寫前也會先驗證屬性區塊佈局，萬一將來遊戲改版造成結構跑掉，會自動停用而不是把遊戲搞當。*（自訂 `#55 領導力` 只會影響場上即時讀取，賽前預先算好的領導力等級維持原版。）*
 - **54 項屬性、17 條白話公式與 16 條字典**：位置熟練度槽位鎖死不能改，其餘 54 項屬性都能看曲線、看穩定／擲骰佔比、對照 17 條白話比賽公式跟滑鼠懸停名詞解說。也支援匯入 `levers.cfg`、`.zip`、`.rfpreset.json` 或直接貼上設定文字。
 - **五種語言＋自動偵測系統語系**：支援 **繁體中文**、**简体中文**、**English**、**한국어**、**日本語**。第一次開啟會抓 Windows 顯示語言，選單最上面也有「跟隨系統 (Auto)」。
@@ -118,14 +119,15 @@ flowchart LR
 
 ### 用獨立壓縮包
 
-把 **`FM27EngineTuner-v2.1.0-win64.zip`** 解壓到 `<FM27_GAME_DIR>`，確認檔案在 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 底下。`levers.cfg` 可以直接用純文字編輯器改，清空或刪掉就是關閉。
+把 **`FM27EngineTuner-v2.2.0-win64.zip`** 解壓到 `<FM27_GAME_DIR>`，確認檔案在 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 底下。`levers.cfg` 可以直接用純文字編輯器改，清空或刪掉就是關閉。
 
 ### 看 `FM27EngineTuner.log` 確認有沒有跑起來
 
 踢完一場或進比賽後，打開 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`，正常會看到這幾種紀錄：
 
 - `Hook installed`：開遊戲時原生掛鉤載入成功，熱重載監聽已打開。
-- `Players remapped`：進比賽時確實有幫球員做屬性換算，後面會寫目前啟用的通道跟規則數。
+- `Players remapped`：進比賽時確實有幫球員做屬性換算，後面會寫目前啟用的通道、規則數與套用範圍。
+- `Players skipped by scope=watched_only`：開啟「僅觀看比賽」時，背景 Full Detail AI vs AI 比賽已被跳過並維持 100% 原版。
 - `Hot-reloaded levers.cfg`：遊戲沒關的情況下重新部署，下一場比賽已經自動吃到新設定。
 
 | 日誌內容 | 意思跟處理方式 |
@@ -201,7 +203,7 @@ cargo test --workspace
 
 沒開 `--features bundle-plugin` 時 GUI 會用 `ConfigOnly` 模式編譯，clone 下來就能直接跑測試。
 
-要打包完整發佈版（`v2.1.0`）：
+要打包完整發佈版（`v2.2.0`）：
 
 ```powershell
 .\scripts\build-release.ps1
@@ -209,7 +211,7 @@ cargo test --workspace
 
 這個 PowerShell 5.1 相容腳本會依序編譯 `FM27EngineTuner.dll` 與 `fm27_engine_hook.dll`，暫存進 `target/plugin-stage/`，再以 `--features bundle-plugin` 編譯 `fm27-engine-tuner.exe`，最後在 `dist/` 產出：
 - `dist/fm27-engine-tuner.exe`
-- `dist/FM27EngineTuner-v2.1.0-win64.zip`
+- `dist/FM27EngineTuner-v2.2.0-win64.zip`
 - `dist/SHA256SUMS.txt`
 
 ## 授權與免責聲明

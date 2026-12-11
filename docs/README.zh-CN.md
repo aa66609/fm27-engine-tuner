@@ -94,6 +94,7 @@ flowchart LR
 桌面程序（`fm27-engine-tuner.exe`）和游戏内的原生挂钩（`fm27_engine_hook.dll`）共用同一份纯 Rust 核心（`fm27-tuner-core`），工作台里看到的曲线和比赛里跑出来的数值是同一套计算。整个仓库全部从零手写（Rust + 极简 C#），没有打包任何第三方闭源组件。
 
 - **四套 FM 27.2.0 内置预设**：`均衡实战（Balanced）`把技术、视野／镇定和精神对齐到同一条线性尺度（`10 → 25`、`12 → 30`、`16 → 40`、`18 → 45`、`20 → 50`），配了 13 条权重和为 `1.000` 的跨属性融合；`温和 50%（Gentle 50%）`把调整幅度减半；`还原双速（Vanilla Pace）`不动双速；`原版关闭（Mod Off）`清空配置文件。
+- **可选“仅观看比赛”应用范围（`scope watched_only`）**：在顶栏点击 **“仅观看比赛”**（或在部署确认窗口切换开关），即可让后台模拟的 Full Detail AI vs AI、赛前即时结果与度假比赛保持 100% 原版，只对你进入观看的比赛（含预定观战 AI vs AI）应用调整；默认保持“全部完整比赛”以完全兼容旧配置。
 - **比赛间热重载与安全检查**：原生挂钩每场比赛开始前都会检查 `levers.cfg` 的修改时间，开着游戏重新部署（包括切进或切出原版关闭），下一场比赛就直接生效。配置文件如果没写完或者写错了语法，会自动忽略、继续沿用上一份正常配置。改写前还会先校验属性块布局，将来游戏大更新导致结构变化时会自动停用，不硬写内存、不闪退。*（自定义 `#55 领导力` 只作用于场内实时读取，开赛前缓存的领导力档位维持原版。）*
 - **54 项属性、17 条白话公式和 16 条词典**：位置熟练度槽位锁定不可改，其余 54 项属性都能看曲线、看稳定／掷骰占比，右侧带 17 条白话比赛公式和鼠标悬停名词解释。支持导入 `levers.cfg`、`.zip`、`.rfpreset.json` 或直接粘贴配置文本。
 - **五种语言＋自动识别系统语系**：内置 **简体中文**、**繁體中文**、**English**、**한국어**、**日本語**。首次启动自动读取 Windows 显示语言，菜单顶部也有“跟随系统 (Auto)”。
@@ -118,14 +119,15 @@ flowchart LR
 
 ### 用独立压缩包
 
-把 **`FM27EngineTuner-v2.1.0-win64.zip`** 解压到 `<FM27_GAME_DIR>`，确认文件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`。`levers.cfg` 可以直接用记事本改，清空或删掉就是关闭。
+把 **`FM27EngineTuner-v2.2.0-win64.zip`** 解压到 `<FM27_GAME_DIR>`，确认文件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`。`levers.cfg` 可以直接用记事本改，清空或删掉就是关闭。
 
 ### 看 `FM27EngineTuner.log` 确认状态
 
 进一场比赛后，打开 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`，正常会有这几条日志：
 
 - `Hook installed`：游戏启动时原生挂钩加载成功，热重载监听已开启。
-- `Players remapped`：进比赛时确实完成了球员属性换算，后面会列出启用的通道和规则数。
+- `Players remapped`：进比赛时确实完成了球员属性换算，后面会列出启用的通道、规则数与应用范围。
+- `Players skipped by scope=watched_only`：开启“仅观看比赛”时，后台 Full Detail AI vs AI 比赛已被跳过并保持 100% 原版。
 - `Hot-reloaded levers.cfg`：开着游戏重新部署后，下一场比赛已经自动读入新配置。
 
 | 日志内容 | 含义和排查办法 |
@@ -201,7 +203,7 @@ cargo test --workspace
 
 不加 `--features bundle-plugin` 时 GUI 会以 `ConfigOnly` 模式编译，克隆仓库后就能直接跑测试。
 
-打包完整发布版（`v2.1.0`）：
+打包完整发布版（`v2.2.0`）：
 
 ```powershell
 .\scripts\build-release.ps1
@@ -209,7 +211,7 @@ cargo test --workspace
 
 这个兼容 PowerShell 5.1 的脚本会依次编译 `FM27EngineTuner.dll` 和 `fm27_engine_hook.dll`，暂存到 `target/plugin-stage/`，再用 `--features bundle-plugin` 编译 `fm27-engine-tuner.exe`，最后在 `dist/` 生成：
 - `dist/fm27-engine-tuner.exe`
-- `dist/FM27EngineTuner-v2.1.0-win64.zip`
+- `dist/FM27EngineTuner-v2.2.0-win64.zip`
 - `dist/SHA256SUMS.txt`
 
 ## 许可协议与免责声明

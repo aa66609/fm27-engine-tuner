@@ -88,6 +88,7 @@ flowchart LR
 
 기본 프리셋은 네 가지입니다. **`밸런스`**는 FM 27.2.0의 `<= 100` 상한에 맞춰 기술·시야/침착성·정신을 `FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50` 선형 척도에 맞추고 13개 연계 혼합(가중치 합 `1.000`)을 얹은 기본안입니다. 변화를 절반으로 줄이고 싶다면 **`완화 50%`**, 주력과 순간 속도를 손대지 않으려면 **`스피드 원복`**, 플러그인을 지우지 않고 잠깐 꺼두려면 **`모드 끄기`**를 고르면 됩니다.
 
+- **선택형「관전 경기만」적용 범위 (`scope watched_only`)**: 상단 툴바의 **관전 경기만** 버튼(또는 배포 확인 창의 스위치)을 켜면 백그라운드 Full Detail AI vs AI, 경기 전 즉시 결과, 휴가 시뮬레이션은 100% 순정 바닐라로 유지하고 직접 관전하는 경기(예약 관전 AI vs AI 포함)에만 설정을 적용합니다. 기본값은 기존 설정과 완전히 호환되는 `전체 경기`입니다.
 - **경기 간 핫 리로드와 안전 가드**: 경기 사이에 `levers.cfg` 변경 여부를 확인합니다. FM27을 켜둔 채 수치를 바꾸거나 `모드 끄기`로 전환해 다시 배포하면 다음 경기부터 바로 적용됩니다. 파일이 저장 중이거나 문법이 틀린 경우에는 직전 정상 설정을 그대로 유지하고, 패치로 내부 구조가 바뀌면 재매핑을 스스로 꺼서 튕김을 막습니다. *(참고: `#55 리더십` 커스텀 규칙은 경기 중 실시간 판정에만 적용되며, 경기 시작 전 미리 계산되는 리더십 등급은 바닐라 값 그대로입니다.)*
 - **54개 능력치 편집과 실전 공식 해설**: 포지션 숙련도 슬롯은 실수로 건드리지 못하도록 잠겨 있고, 나머지 54개 능력치마다 곡선 차트, 안정 발휘·주사위 비율, 실전 공식 17개, 용어 사전 16개를 같이 볼 수 있습니다. `levers.cfg`, `.zip`, `.rfpreset.json`, 텍스트 붙여넣기 가져오기도 지원합니다.
 - **5개 언어 지원**: **한국어**, **English**, **繁體中文**, **简体中文**, **日本語**를 지원합니다. 처음 실행할 때 Windows 표시 언어를 자동으로 읽어오며, 메뉴 맨 위의 **시스템 언어 (Auto)**나 수동 선택값은 `%APPDATA%\FM27EngineTuner\settings.json`에 저장됩니다.
@@ -110,14 +111,15 @@ flowchart LR
 3. 처음 설치했을 때만 FM27을 실행(또는 재시작)하면 됩니다. 이후부터는 수치를 바꾸고 다시 **FM27 배포**를 누른 뒤 다음 경기에 들어가면 자동으로 반영됩니다.
 
 ### 방법 B. 단품 ZIP으로 수동 설치
-1. **`FM27EngineTuner-v2.1.0-win64.zip`**을 `<FM27_GAME_DIR>`에 풀어 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 안에 파일이 들어가게 합니다.
+1. **`FM27EngineTuner-v2.2.0-win64.zip`**을 `<FM27_GAME_DIR>`에 풀어 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 안에 파일이 들어가게 합니다.
 2. `levers.cfg`를 직접 수정할 수 있고(비우거나 지우면 바닐라로 복귀), 동작 여부는 같은 폴더의 `FM27EngineTuner.log`에서 확인합니다.
 
 ### 제대로 켜졌는지 로그로 확인하기
 FM27에서 경기에 한 번 들어간 뒤 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`를 열어 아래 문구가 찍혀 있으면 정상입니다.
 
 - `Hook installed`: 게임 시작 시 네이티브 훅이 로드되고 핫 리로드 감시가 켜졌습니다.
-- `Players remapped`: 경기 진입 시 선수 능력치가 실제로 변환되었으며, 적용된 채널 수와 규칙 수가 함께 기록됩니다.
+- `Players remapped`: 경기 진입 시 선수 능력치가 실제로 변환되었으며, 적용된 채널 수·규칙 수·적용 범위가 함께 기록됩니다.
+- `Players skipped by scope=watched_only`: `관전 경기만`이 켜져 있을 때 백그라운드 Full Detail AI vs AI 경기를 건너뛰어 100% 바닐라로 유지했습니다.
 - `Hot-reloaded levers.cfg`: 게임을 켜둔 채 다시 배포한 설정이 다음 경기에 반영되었습니다.
 
 | 로그 상태 | 원인 및 해결 |
@@ -194,13 +196,13 @@ cargo test --workspace
 
 `--features bundle-plugin`을 빼면 GUI가 `ConfigOnly` 모드로 빌드되므로 저장소만 클론해도 테스트가 바로 돌아갑니다.
 
-배포용 단일 실행 파일과 단품 ZIP(`v2.1.0`)을 한 번에 만들려면 PowerShell 5.1 이상에서 아래 스크립트를 실행합니다.
+배포용 단일 실행 파일과 단품 ZIP(`v2.2.0`)을 한 번에 만들려면 PowerShell 5.1 이상에서 아래 스크립트를 실행합니다.
 
 ```powershell
 .\scripts\build-release.ps1
 ```
 
-스크립트는 순서대로 C# 로더(`FM27EngineTuner.dll`)와 네이티브 훅(`fm27_engine_hook.dll`)을 빌드해 `target/plugin-stage/`에 모은 뒤 `--features bundle-plugin`으로 GUI를 컴파일하고, `dist/` 아래에 `fm27-engine-tuner.exe`, `FM27EngineTuner-v2.1.0-win64.zip`(기본 `Balanced` `levers.cfg`, `README.md`, `LICENSE` 포함), `SHA256SUMS.txt`를 생성합니다.
+스크립트는 순서대로 C# 로더(`FM27EngineTuner.dll`)와 네이티브 훅(`fm27_engine_hook.dll`)을 빌드해 `target/plugin-stage/`에 모은 뒤 `--features bundle-plugin`으로 GUI를 컴파일하고, `dist/` 아래에 `fm27-engine-tuner.exe`, `FM27EngineTuner-v2.2.0-win64.zip`(기본 `Balanced` `levers.cfg`, `README.md`, `LICENSE` 포함), `SHA256SUMS.txt`를 생성합니다.
 
 ---
 
