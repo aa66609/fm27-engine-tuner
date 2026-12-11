@@ -830,7 +830,7 @@ impl HeroConfig {
     /// Serializes into canonical `heroes.cfg` text guaranteed to round-trip through [`Self::parse_strict`].
     pub fn serialize(&self) -> String {
         let mut out = String::new();
-        out.push_str("# FM27 Engine Tuner — Hero Mode (requires fm27_engine_hook.dll >= 2.2.0)\n");
+        out.push_str("# FM27 Engine Tuner — Hero Mode (requires fm27_engine_hook.dll >= 2.3.0)\n");
         out.push_str("# Place this file next to levers.cfg (missing file = Hero Mode off).\n");
         out.push_str("# Mode: off | observe (log-only telemetry) | on (active, overrides Star Tiers for matched UIDs)\n");
         out.push_str("# Presets: steady (drib=6 zero-inflation) | showman (default, beats T3) | overload (+0..+2 on-ball Mod-3 + Zone)\n\n");

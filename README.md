@@ -123,7 +123,7 @@ You'll need **BepInEx 6 (IL2CPP x64)** installed in your `<FM27_GAME_DIR>` folde
 
 ### Using the standalone ZIP
 
-Extract **`FM27EngineTuner-v2.2.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` in any text editor (or empty/delete it to turn remapping off).
+Extract **`FM27EngineTuner-v2.3.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` in any text editor (or empty/delete it to turn remapping off).
 
 ### Checking `FM27EngineTuner.log`
 
@@ -207,7 +207,7 @@ cargo test --workspace
 
 Without `--features bundle-plugin`, the GUI compiles in `ConfigOnly` mode so cloning and testing works out of the box.
 
-To build the full bundled release (`v2.2.0`):
+To build the full bundled release (`v2.3.0`):
 
 ```powershell
 .\scripts\build-release.ps1
@@ -215,7 +215,7 @@ To build the full bundled release (`v2.2.0`):
 
 This PowerShell 5.1-compatible script compiles `FM27EngineTuner.dll` and `fm27_engine_hook.dll`, stages them in `target/plugin-stage/`, builds `fm27-engine-tuner.exe` with `--features bundle-plugin`, and writes the final outputs to `dist/`:
 - `dist/fm27-engine-tuner.exe`
-- `dist/FM27EngineTuner-v2.2.0-win64.zip`
+- `dist/FM27EngineTuner-v2.3.0-win64.zip`
 - `dist/SHA256SUMS.txt`
 
 ## License & disclaimer

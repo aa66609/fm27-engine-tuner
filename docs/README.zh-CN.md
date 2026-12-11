@@ -123,7 +123,7 @@ flowchart LR
 
 ### 用独立压缩包
 
-把 **`FM27EngineTuner-v2.2.0-win64.zip`** 解压到 `<FM27_GAME_DIR>`，确认文件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`。`levers.cfg` 可以直接用记事本改，清空或删掉就是关闭。
+把 **`FM27EngineTuner-v2.3.0-win64.zip`** 解压到 `<FM27_GAME_DIR>`，确认文件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`。`levers.cfg` 可以直接用记事本改，清空或删掉就是关闭。
 
 ### 看 `FM27EngineTuner.log` 确认状态
 
@@ -207,7 +207,7 @@ cargo test --workspace
 
 不加 `--features bundle-plugin` 时 GUI 会以 `ConfigOnly` 模式编译，克隆仓库后就能直接跑测试。
 
-打包完整发布版（`v2.2.0`）：
+打包完整发布版（`v2.3.0`）：
 
 ```powershell
 .\scripts\build-release.ps1
@@ -215,7 +215,7 @@ cargo test --workspace
 
 这个兼容 PowerShell 5.1 的脚本会依次编译 `FM27EngineTuner.dll` 和 `fm27_engine_hook.dll`，暂存到 `target/plugin-stage/`，再用 `--features bundle-plugin` 编译 `fm27-engine-tuner.exe`，最后在 `dist/` 生成：
 - `dist/fm27-engine-tuner.exe`
-- `dist/FM27EngineTuner-v2.2.0-win64.zip`
+- `dist/FM27EngineTuner-v2.3.0-win64.zip`
 - `dist/SHA256SUMS.txt`
 
 ## 许可协议与免责声明

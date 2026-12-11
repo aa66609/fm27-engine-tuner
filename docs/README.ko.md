@@ -115,7 +115,7 @@ flowchart LR
 3. 처음 설치했을 때만 FM27을 실행(또는 재시작)하면 됩니다. 이후부터는 수치를 바꾸고 다시 **FM27 배포**를 누른 뒤 다음 경기에 들어가면 자동으로 반영됩니다.
 
 ### 방법 B. 단품 ZIP으로 수동 설치
-1. **`FM27EngineTuner-v2.2.0-win64.zip`**을 `<FM27_GAME_DIR>`에 풀어 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 안에 파일이 들어가게 합니다.
+1. **`FM27EngineTuner-v2.3.0-win64.zip`**을 `<FM27_GAME_DIR>`에 풀어 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 안에 파일이 들어가게 합니다.
 2. `levers.cfg`를 직접 수정할 수 있고(비우거나 지우면 바닐라로 복귀), 동작 여부는 같은 폴더의 `FM27EngineTuner.log`에서 확인합니다.
 
 ### 제대로 켜졌는지 로그로 확인하기
@@ -200,13 +200,13 @@ cargo test --workspace
 
 `--features bundle-plugin`을 빼면 GUI가 `ConfigOnly` 모드로 빌드되므로 저장소만 클론해도 테스트가 바로 돌아갑니다.
 
-배포용 단일 실행 파일과 단품 ZIP(`v2.2.0`)을 한 번에 만들려면 PowerShell 5.1 이상에서 아래 스크립트를 실행합니다.
+배포용 단일 실행 파일과 단품 ZIP(`v2.3.0`)을 한 번에 만들려면 PowerShell 5.1 이상에서 아래 스크립트를 실행합니다.
 
 ```powershell
 .\scripts\build-release.ps1
 ```
 
-스크립트는 순서대로 C# 로더(`FM27EngineTuner.dll`)와 네이티브 훅(`fm27_engine_hook.dll`)을 빌드해 `target/plugin-stage/`에 모은 뒤 `--features bundle-plugin`으로 GUI를 컴파일하고, `dist/` 아래에 `fm27-engine-tuner.exe`, `FM27EngineTuner-v2.2.0-win64.zip`(기본 `Balanced` `levers.cfg`, `README.md`, `LICENSE` 포함), `SHA256SUMS.txt`를 생성합니다.
+스크립트는 순서대로 C# 로더(`FM27EngineTuner.dll`)와 네이티브 훅(`fm27_engine_hook.dll`)을 빌드해 `target/plugin-stage/`에 모은 뒤 `--features bundle-plugin`으로 GUI를 컴파일하고, `dist/` 아래에 `fm27-engine-tuner.exe`, `FM27EngineTuner-v2.3.0-win64.zip`(기본 `Balanced` `levers.cfg`, `README.md`, `LICENSE` 포함), `SHA256SUMS.txt`를 생성합니다.
 
 ---
 
