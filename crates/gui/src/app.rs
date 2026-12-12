@@ -1740,7 +1740,7 @@ impl TunerApp {
             return;
         }
         if !self.ws.hero.change_folder(&norm, confirmed) {
-            if self.ws.hero.busy().is_some() {
+            if self.ws.hero.input_locked() {
                 self.set_toast(ToastKind::Warning, hero_text::text(HeroText::FolderBusy, self.lang), None);
             }
             cx.notify();

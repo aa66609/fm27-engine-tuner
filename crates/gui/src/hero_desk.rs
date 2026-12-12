@@ -77,7 +77,7 @@ impl<F: Clone> HeroDesk<F> {
     }
 
     pub fn input_locked(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.feedback.dialog.is_some()
     }
 
     pub fn blocked(&self) -> bool {
@@ -93,10 +93,7 @@ impl<F: Clone> HeroDesk<F> {
         if self.input_locked() {
             return false;
         }
-        if self.path.is_some()
-            && !discard_confirmed
-            && (self.roster.has_pending_input() || self.feedback.dialog.is_some())
-        {
+        if self.path.is_some() && !discard_confirmed && self.roster.has_pending_input() {
             self.pending_folder = Some(new_dir.to_owned());
             return false;
         }
@@ -154,6 +151,11 @@ impl<F: Clone> HeroDesk<F> {
         self.begin(Edit::SetMode(mode))
     }
 
+    pub fn plan_save_tune(&mut self) -> Option<WriteJob<F>> {
+        let draft = self.tune().filter(|draft| draft.can_save())?;
+        self.begin(Edit::Tune(draft.clone()))
+    }
+
     pub fn plan_set_preset(&mut self, uid: u32, preset: HeroPresetKind) -> Option<WriteJob<F>> {
         self.config()?.find_player(uid)?;
         self.begin(Edit::SetPreset(uid, preset))
@@ -164,7 +166,7 @@ impl<F: Clone> HeroDesk<F> {
             let wait = HeroToast::PresetBusy {
                 folder_pending: self.pending_folder.is_some(),
             };
-            if !self.feedback.toasts.contains(&wait) {
+            if self.feedback.dialog.is_none() && !self.feedback.toasts.contains(&wait) {
                 self.feedback.toasts.push(wait);
             }
             return None;
@@ -211,6 +213,20 @@ impl<F: Clone> HeroDesk<F> {
         }
     }
 
+    fn reconcile_tune(&mut self, reason: &ReadReason) {
+        let Some(tune) = &mut self.roster.tune else { return };
+        let uid = tune.uid();
+        let player = match &self.view.state {
+            DeskFile::Valid(cfg) => cfg.find_player(uid),
+            DeskFile::Missing => None,
+            _ => return,
+        };
+        match player {
+            Some(player) => tune.rebase(player, matches!(reason, ReadReason::Saved { changed: true, .. })),
+            None => self.removed_tune(uid),
+        }
+    }
+
     pub fn press_remove(&mut self, uid: u32, now: Instant) -> Option<WriteJob<F>> {
         if self.blocked() {
             return None;
@@ -223,7 +239,7 @@ impl<F: Clone> HeroDesk<F> {
         {
             return self.begin(Edit::Remove(player));
         }
-        self.roster.armed = Some(ArmedRemoval { player, at: now });
+        self.roster.armed = Some(ArmedRemoval { player: player.with_tune(self.tune()), at: now });
         None
     }
 
@@ -271,14 +287,14 @@ impl<F: Clone> HeroDesk<F> {
     }
 
     pub fn retry_busy(&mut self) -> Option<WriteJob<F>> {
-        let dialog = self.feedback.dialog.as_ref()?;
-        if dialog.error != HeroFileError::Busy {
-            return None;
-        }
-        match &dialog.edit {
-            Edit::Readd(_) => self.readd_op(),
-            edit => self.begin(edit.clone()),
-        }
+        let dialog = self.feedback.dialog.take_if(|d| d.error == HeroFileError::Busy)?;
+        self.begin(dialog.edit)
+    }
+
+    #[must_use]
+    pub fn close_dialog(&mut self) -> Option<ReadJob> {
+        self.feedback.dialog = None;
+        self.pending_language_read()
     }
 
     pub fn language_changed(&mut self, previous: Lang, current: Lang) -> Option<ReadJob> {
@@ -300,7 +316,7 @@ impl<F: Clone> HeroDesk<F> {
     }
 
     pub fn begin_reload(&mut self) -> Option<ReadJob> {
-        if self.blocked() {
+        if self.active.is_some() || self.pending_folder.is_some() {
             return None;
         }
         let path = self.path.clone()?;
@@ -328,14 +344,16 @@ impl<F: Clone> HeroDesk<F> {
         true
     }
 
-    pub fn clear_readd(&mut self) {
+    pub fn clear_readd(&mut self) -> Option<ReadJob> {
         self.roster.last_removed = None;
-        self.feedback
-            .dialog
-            .take_if(|dialog| matches!(dialog.edit, Edit::Readd(_)));
         self.feedback
             .toasts
             .retain(|t| !matches!(t, HeroToast::Removed(_)));
+        self.feedback
+            .dialog
+            .as_ref()
+            .filter(|dialog| matches!(dialog.edit, Edit::Readd(_)))?;
+        self.close_dialog()
     }
 
     pub fn finish_read(&mut self, job: &ReadJob, load: Load<F>, at: SystemTime) -> Completion
@@ -351,6 +369,7 @@ impl<F: Clone> HeroDesk<F> {
         }
         self.view = HeroFileView::from_read(load, at, &job.reason);
         self.reconcile_note();
+        self.reconcile_tune(&job.reason);
         if let Some(player) = &self.roster.last_removed
             && matches!(self.check_candidate(player.uid), UidCheck::Duplicate(_))
         {
@@ -387,6 +406,9 @@ impl<F: Clone> HeroDesk<F> {
                 }
                 self.roster.saved(edit);
                 self.feedback.saved(edit, &outcome);
+                if let Edit::Remove(player) = edit {
+                    self.removed_tune(player.uid);
+                }
                 ReadReason::Saved {
                     write: job.request.clone(),
                     changed: outcome.changed,

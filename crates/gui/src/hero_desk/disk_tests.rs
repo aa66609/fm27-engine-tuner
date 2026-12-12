@@ -1,4 +1,7 @@
 use super::*;
+use crate::app::EditTarget;
+use crate::hero_roster::PresetMenu;
+use crate::hero_tune::{TuneField, TuneValue};
 use fm27_tuner_core::{HeroFileIoStep, HeroPresetKind::*};
 use fm27_tuner_core::{HeroFileState, HeroPlayerEntry, read_snapshot};
 use std::fs;
@@ -105,6 +108,8 @@ fn external_add_remove_and_delete_never_merge_or_recreate() {
     assert_conflict(&desk);
     assert_eq!(fs::read(game.path()).unwrap(), external);
     game.check_disk(&desk);
+    assert!(desk.plan_set_note(9, "").is_none());
+    assert!(desk.close_dialog().is_none());
     fs::write(game.path(), b"hero_mode observe").unwrap();
     let edit = desk.plan_set_note(9, "").unwrap();
     submit(&mut desk, edit);
@@ -112,6 +117,8 @@ fn external_add_remove_and_delete_never_merge_or_recreate() {
     assert_eq!(fs::read(game.path()).unwrap(), b"hero_mode observe");
     assert_eq!(desk.count().0, 0);
     game.check_disk(&desk);
+    assert!(desk.plan_set_mode(HeroMode::On).is_none());
+    assert!(desk.close_dialog().is_none());
     fs::remove_file(game.path()).unwrap();
     let mode = desk.plan_set_mode(HeroMode::On).unwrap();
     submit(&mut desk, mode);
@@ -378,4 +385,213 @@ fn edits_preserve_custom_fields_and_readd_only_restores_preset_and_note() {
         [HeroPlayerEntry::new(9, Showman), restored]
     );
     assert!(desk.readd_op().is_none());
+}
+
+#[test]
+fn tune_round_trip_reuses_the_roster_refresh_and_refuses_external_changes() {
+    use crate::hero_tune::{TuneField as F, TuneValue as V};
+    use fm27_tuner_core::HeroArchetype::Samba;
+
+    let original = b"hero_mode on\nhero_player 7 steady ft=3 drib=10 # original\nhero_player 8 showman";
+    let (game, mut desk) = Game::installed(Some(original));
+    let read = desk.open_tune(7).unwrap();
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.set_tune(V::Archetype(Samba));
+    desk.reset_tune(F::Ft);
+    desk.set_tune(V::Ppm(0));
+    desk.set_tune(V::Flair(95, 105));
+    let preset = desk.plan_set_preset(7, Overload).unwrap();
+    submit(&mut desk, preset);
+    assert!(
+        desk.tune()
+            .unwrap()
+            .refreshed_note(Lang::En)
+            .unwrap()
+            .contains('4')
+    );
+    let save = desk.plan_save_tune().unwrap();
+    submit(&mut desk, save);
+    game.check_disk(&desk);
+    let expected = HeroConfig::parse_strict(
+        "hero_mode on\n\
+         hero_player 7 overload archetype=samba drib=10 ppm=none flair=95..105 # original\n\
+         hero_player 8 showman",
+    )
+    .unwrap();
+    assert_eq!(game.open().config(), Some(&expected));
+    assert!(!desk.tune().unwrap().is_dirty());
+    assert_eq!(desk.tune_view().unwrap().row(F::Ft).value, V::Ft(6));
+    let external = b"hero_player 7 steady ft=6 # external\r\nhero_player 9 overload\r\n";
+    desk.set_tune(V::Ft(7));
+    let save = desk.plan_save_tune().unwrap();
+    fs::write(game.path(), external).unwrap();
+    submit(&mut desk, save);
+    assert_conflict(&desk);
+    assert_eq!(fs::read(game.path()).unwrap(), external);
+    game.check_disk(&desk);
+    assert_eq!(desk.note_seed(7), "external");
+    assert_eq!(desk.tune_view().unwrap().row(F::Ft).value, V::Ft(7));
+    assert!(desk.tune().unwrap().is_dirty());
+}
+
+const BEFORE_BUSY: &[u8] = b"hero_player 7 steady ft=3 # original\nhero_player 8 showman\n";
+
+fn opened_tune() -> (Game, HeroDesk) {
+    let (game, mut desk) = Game::installed(Some(BEFORE_BUSY));
+    let read = desk.open_tune(7).unwrap();
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.roster.menu = Some(PresetMenu::open(None, Overload));
+    (game, desk)
+}
+
+fn busy_tune() -> (Game, HeroDesk) {
+    let (game, mut desk) = opened_tune();
+    desk.set_tune(TuneValue::Ft(10));
+    desk.set_tune(TuneValue::Drib(12));
+    let save = desk.plan_save_tune().unwrap();
+    desk.finish_write(&save, Err(HeroFileError::Busy));
+    assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, HeroFileError::Busy);
+    (game, desk)
+}
+
+fn assert_busy_inputs_locked(desk: &mut HeroDesk) {
+    let draft = desk.tune().unwrap().clone();
+    desk.set_tune(TuneValue::Drib(18));
+    assert_eq!(desk.tune(), Some(&draft));
+    desk.reset_tune(TuneField::Ft);
+    assert_eq!(desk.tune(), Some(&draft));
+    desk.discard_tune();
+    assert_eq!(desk.tune(), Some(&draft));
+    assert!(!desk.close_tune(true));
+    assert!(desk.open_tune(8).is_none());
+    assert!(desk.plan_save_tune().is_none());
+    assert!(desk.press_remove(8, Instant::now()).is_none());
+    assert!(desk.roster.armed.is_none());
+    assert!(desk.plan_add("9", "new", Steady).is_none());
+    assert!(desk.plan_set_note(8, "edited").is_none());
+    assert!(desk.plan_set_preset(8, Overload).is_none());
+    assert!(desk.plan_set_mode(HeroMode::On).is_none());
+    assert!(desk.choose_preset().is_none());
+    assert_eq!(desk.roster.menu, Some(PresetMenu::open(None, Overload)));
+    assert_eq!(desk.roster.add_preset, Showman);
+    for target in [
+        EditTarget::HeroUid,
+        EditTarget::HeroAddNote,
+        EditTarget::HeroNote(7),
+    ] {
+        assert!(!target.can_begin(desk));
+        target.sync_hero(desk, "9");
+    }
+    assert!(desk.roster.uid_input.is_empty());
+    assert!(desk.roster.note_input.is_empty());
+    assert_eq!(desk.note_seed(7), "original");
+    assert_eq!(desk.tune(), Some(&draft));
+    assert!(desk.busy().is_none());
+    assert!(desk.input_locked());
+    assert!(desk.feedback.toasts.is_empty());
+    assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, HeroFileError::Busy);
+}
+
+#[test]
+fn busy_remove_locks_inputs_and_retries_only_the_confirmed_removal() {
+    let (game, mut desk) = opened_tune();
+    let now = Instant::now();
+    assert!(desk.press_remove(7, now).is_none());
+    let remove = desk.press_remove(7, now).unwrap();
+    desk.finish_write(&remove, Err(HeroFileError::Busy));
+    assert_busy_inputs_locked(&mut desk);
+    assert_eq!(fs::read(game.path()).unwrap(), BEFORE_BUSY);
+    let retry = desk.retry_busy().unwrap();
+    submit(&mut desk, retry);
+    game.check_disk(&desk);
+    let expected = HeroConfig::parse_strict("hero_player 8 showman").unwrap();
+    assert_eq!(game.open().config(), Some(&expected));
+    assert!(desk.tune().is_none());
+    assert!(matches!(desk.feedback.toasts.as_slice(), [HeroToast::Removed(p)] if p.uid == 7));
+    assert!(!desk.input_locked());
+}
+
+#[test]
+fn closing_busy_dialog_keeps_the_drawer_and_unlocks_edits_without_writing() {
+    let (game, mut desk) = busy_tune();
+    let draft = desk.tune().unwrap().clone();
+    assert!(!desk.close_tune(true));
+    assert!(desk.close_dialog().is_none());
+    assert_eq!(desk.tune(), Some(&draft));
+    assert!(!desk.input_locked());
+    assert!(desk.retry_busy().is_none());
+    assert!(desk.feedback.dialog.is_none());
+    assert!(desk.busy().is_none());
+    desk.set_tune(TuneValue::Ft(11));
+    assert_eq!(
+        desk.tune_view().unwrap().row(TuneField::Ft).value,
+        TuneValue::Ft(11)
+    );
+    assert!(desk.close_tune(true));
+    assert_eq!(fs::read(game.path()).unwrap(), BEFORE_BUSY);
+}
+
+#[test]
+fn busy_tune_retry_locks_inputs_and_saves_both_original_fields() {
+    let (game, mut desk) = busy_tune();
+    assert_busy_inputs_locked(&mut desk);
+    assert_eq!(fs::read(game.path()).unwrap(), BEFORE_BUSY);
+    let retry = desk.retry_busy().unwrap();
+    submit(&mut desk, retry);
+    game.check_disk(&desk);
+    let expected =
+        HeroConfig::parse_strict("hero_player 7 steady ft=10 drib=12 # original\nhero_player 8 showman")
+            .unwrap();
+    assert_eq!(game.open().config(), Some(&expected));
+    assert!(!desk.tune().unwrap().is_dirty());
+    assert!(!desk.input_locked());
+}
+
+#[test]
+fn busy_tune_blocks_discard_and_reload_keeps_the_draft_without_retrying() {
+    let (game, mut desk) = busy_tune();
+    let draft = desk.tune().unwrap().clone();
+    desk.discard_tune();
+    assert_eq!(desk.tune(), Some(&draft));
+    let read = desk.begin_reload().unwrap();
+    assert!(desk.input_locked());
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.tune(), Some(&draft));
+    assert!(!desk.input_locked());
+    assert!(desk.retry_busy().is_none());
+    assert!(desk.feedback.dialog.is_none());
+    assert!(desk.busy().is_none());
+    assert_eq!(fs::read(game.path()).unwrap(), BEFORE_BUSY);
+}
+
+#[test]
+fn busy_tune_ignores_invalid_input_until_dismissed() {
+    let (game, mut desk) = busy_tune();
+    desk.set_tune(TuneValue::Ft(13));
+    assert_eq!(
+        desk.tune_view().unwrap().row(TuneField::Ft).value,
+        TuneValue::Ft(10)
+    );
+    assert!(desk.tune().unwrap().errors(Lang::En).is_empty());
+    assert!(desk.close_dialog().is_none());
+    desk.set_tune(TuneValue::Ft(13));
+    assert!(desk.plan_save_tune().is_none());
+    assert!(desk.retry_busy().is_none());
+    assert!(desk.feedback.dialog.is_none());
+    assert!(!desk.tune().unwrap().errors(Lang::En).is_empty());
+    assert_eq!(fs::read(game.path()).unwrap(), BEFORE_BUSY);
+}
+
+#[test]
+fn tuning_second_player_preserves_every_field_of_the_first() {
+    let original = b"hero_player 7 steady ft=3 drib=12 carry=1 # first\nhero_player 8 overload ft=5";
+    let (game, mut desk) = Game::installed(Some(original));
+    let mut expected = desk.config().unwrap().players.clone();
+    expected[1].ft_floor_override = Some(10);
+    let read = desk.open_tune(8).unwrap();
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.set_tune(TuneValue::Ft(10));
+    let save = desk.plan_save_tune().unwrap();
+    submit(&mut desk, save);
+    assert_eq!(game.open().config().unwrap().players, expected);
 }

@@ -155,6 +155,7 @@ fn all_write_errors_preserve_or_invalidate_as_directed() {
         ));
         assert_eq!(desk.config().unwrap().mode, HeroMode::Observe);
         assert_eq!(desk.feedback.toasts, [HeroToast::Error(error.clone())]);
+        assert!(!desk.input_locked());
         for lang in Lang::ALL {
             let shown = desk.feedback.toasts[0].message(lang);
             if let HeroFileError::Rejected(messages) = &error {
@@ -176,6 +177,8 @@ fn all_write_errors_preserve_or_invalidate_as_directed() {
         let dialog = desk.feedback.dialog.as_ref().unwrap();
         assert_eq!(dialog.message(Lang::En, desk.file()), error.message(Lang::En));
         assert_eq!(dialog.edit, Edit::SetNote(2, Steady, "one".into()));
+        assert!(desk.input_locked());
+        assert!(desk.plan_set_note(2, "two").is_none());
         if error == HeroFileError::Busy {
             let manual = desk.retry_busy().unwrap();
             assert_eq!(
@@ -203,8 +206,46 @@ fn all_write_errors_preserve_or_invalidate_as_directed() {
         error.message(Lang::Ja)
     );
     assert_eq!(desk.file(), &DeskFile::Invalid(invalid));
+    assert!(desk.input_locked());
     assert!(desk.fingerprint().is_none());
+    assert!(desk.close_dialog().is_none());
+    assert!(!desk.input_locked());
     assert!(desk.plan_set_mode(HeroMode::On).is_none());
+}
+
+#[test]
+fn all_error_dialogs_lock_input_until_manual_reload_finishes() {
+    for error in [
+        HeroFileError::Busy,
+        HeroFileError::ExistingInvalid(HeroFileInvalid::NotUtf8),
+        HeroFileError::Conflict,
+        HeroFileError::ChangedDuringWrite,
+    ] {
+        let mut desk = loaded("hero_mode off");
+        let write = desk.plan_set_mode(HeroMode::On).unwrap();
+        if let Completion::Read(read) = desk.finish_write(&write, Err(error.clone())) {
+            desk.finish_read(&read, snapshot("hero_mode observe", "B"), UNIX_EPOCH);
+        }
+        assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, error);
+        assert!(desk.busy().is_none());
+        assert!(desk.input_locked());
+        EditTarget::HeroUid.sync_hero(&mut desk, "17");
+        assert!(desk.roster.uid_input.is_empty());
+        assert!(desk.plan_add("17", "", Steady).is_none());
+        if error != HeroFileError::Busy {
+            assert!(desk.retry_busy().is_none());
+            assert!(desk.input_locked());
+        }
+        let read = desk.begin_reload().unwrap();
+        assert!(desk.feedback.dialog.is_none());
+        assert!(desk.input_locked());
+        assert!(desk.retry_busy().is_none());
+        desk.finish_read(&read, snapshot("hero_mode off", "C"), UNIX_EPOCH);
+        assert!(!desk.input_locked());
+        EditTarget::HeroUid.sync_hero(&mut desk, "17");
+        assert_eq!(desk.roster.uid_input, "17");
+        assert_eq!(desk.plan_add("17", "", Steady).unwrap().expected, "C");
+    }
 }
 
 #[test]
@@ -221,6 +262,9 @@ fn conflict_read_failure_never_claims_reload() {
         DeskFile::ReadError(io_error()).message(Lang::En).unwrap()
     );
     assert!(desk.feedback.toasts.contains(&HeroToast::Error(io_error())));
+    assert!(desk.input_locked());
+    assert!(desk.close_dialog().is_none());
+    assert!(!desk.input_locked());
     assert!(desk.plan_set_mode(HeroMode::On).is_none());
 }
 
@@ -278,15 +322,20 @@ fn folder_confirmation_is_atomic_and_old_results_never_follow_a_b_a() {
 }
 
 #[test]
-fn pending_input_and_dialog_stay_bound_until_folder_consent() {
+fn pending_input_needs_folder_consent_after_the_dialog_is_closed() {
     for input in 0..3 {
         let mut desk = loaded("hero_player 7 steady # first");
         match input {
             0 => desk.roster.note_input = "second".into(),
             1 => desk.roster.row_note = Some((7, "new".into())),
             _ => {
+                EditTarget::HeroUid.sync_hero(&mut desk, "17");
                 let edit = desk.plan_set_mode(HeroMode::Observe).unwrap();
                 desk.finish_write(&edit, Err(HeroFileError::Busy));
+                assert!(!desk.change_folder(Path::new("B"), false));
+                assert!(desk.pending_folder.is_none());
+                assert!(desk.close_dialog().is_none());
+                assert_eq!(desk.roster.uid_input, "17");
             }
         }
         assert!(!desk.change_folder(Path::new("B"), false));
@@ -590,7 +639,8 @@ fn conflicts_keep_only_different_notes_for_players_still_listed() {
             desk.finish_read(&read, snapshot(source, "B"), UNIX_EPOCH);
             assert_eq!(desk.roster.row_note, expected.map(|note| (7, note.to_owned())));
             assert_eq!(desk.note_seed(7), seed);
-            desk.feedback.dialog = None;
+            assert!(desk.input_locked());
+            assert!(desk.close_dialog().is_none());
             assert_eq!(desk.change_folder(Path::new("B"), false), expected.is_none());
         }
     }
@@ -785,6 +835,8 @@ fn readd_survives_conflict_and_failure_without_resubmitting() {
         assert!(desk.busy().is_none());
         assert_eq!(desk.roster.last_removed, Some(removed.clone()));
         assert!(desk.feedback.toasts.contains(&HeroToast::Removed(removed)));
+        assert!(desk.readd_op().is_none());
+        assert!(desk.close_dialog().is_none());
         let again = desk.readd_op().unwrap();
         let config = again.prepare(Lang::En).unwrap();
         let player = config.players.last().unwrap();
@@ -812,6 +864,7 @@ fn readd_does_not_revive_expired_or_ineligible_actions() {
         }
         let read = desk.finish_write(&job, Err(HeroFileError::Conflict)).refresh();
         desk.finish_read(&read, snapshot(target, "C"), UNIX_EPOCH);
+        assert!(desk.close_dialog().is_none());
         assert!(desk.readd_op().is_none());
         if target == full {
             assert_eq!(desk.roster.last_removed.as_ref().unwrap().uid, 7);
@@ -1002,10 +1055,16 @@ fn busy_readd_can_be_retried_before_expiry() {
     let job = desk.readd_op().unwrap();
     desk.finish_write(&job, Err(HeroFileError::Busy));
     let retry = desk.retry_busy().unwrap();
+    assert!(desk.language_changed(Lang::En, Lang::Ja).is_none());
     let outcome = success(&retry, HeroBackup::Created);
     let load = Load::Snapshot(HeroFileState::Valid(outcome.config.clone()), "C");
     let read = desk.finish_write(&retry, Ok(outcome)).refresh();
-    desk.finish_read(&read, load, UNIX_EPOCH);
+    let language = desk.finish_read(&read, load, UNIX_EPOCH).refresh();
+    assert!(matches!(language.reason, ReadReason::Language));
+    assert!(matches!(
+        desk.finish_read(&language, snapshot("", "B"), UNIX_EPOCH),
+        Completion::Done
+    ));
     assert_eq!(desk.note_seed(7), "back");
     assert_eq!(desk.feedback.toasts, [HeroToast::Added(7, Overload)]);
     assert!(desk.feedback.dialog.is_none());
@@ -1027,10 +1086,29 @@ fn readd_busy_dialog_expires_with_the_original_removal() {
     let mut desk = removed_player();
     let job = desk.readd_op().unwrap();
     desk.finish_write(&job, Err(HeroFileError::Busy));
-    desk.clear_readd();
+    assert!(desk.input_locked());
+    assert!(desk.clear_readd().is_none());
+    assert!(!desk.input_locked());
     assert!(desk.feedback.dialog.is_none());
     assert!(desk.retry_busy().is_none());
     assert!(desk.feedback.toasts.is_empty());
+}
+
+#[test]
+fn expiring_the_readd_dialog_releases_deferred_diagnostics() {
+    let mut desk = removed_player();
+    let job = desk.readd_op().unwrap();
+    desk.finish_write(&job, Err(HeroFileError::Busy));
+    assert!(desk.language_changed(Lang::En, Lang::Ja).is_none());
+    let read = desk.clear_readd().unwrap();
+    assert!(matches!(read.reason, ReadReason::Language));
+    assert!(desk.retry_busy().is_none());
+    assert!(matches!(
+        desk.finish_read(&read, snapshot("", "B"), UNIX_EPOCH),
+        Completion::Done
+    ));
+    assert!(!desk.input_locked());
+    assert!(desk.readd_op().is_none());
 }
 
 #[test]
@@ -1253,6 +1331,8 @@ fn failed_refresh_after_remove_or_readd_conflict_keeps_the_original_action() {
                 read = desk.finish_write(&job, Err(HeroFileError::Conflict)).refresh();
             }
             desk.finish_read(&read, load, UNIX_EPOCH);
+            assert_eq!(desk.input_locked(), conflict);
+            assert!(desk.close_dialog().is_none());
             assert!(desk.readd_op().is_none());
             let read = desk.begin_reload().unwrap();
             desk.finish_read(&read, snapshot("", "C"), UNIX_EPOCH);
@@ -1311,13 +1391,17 @@ fn language_refresh_only_updates_diagnostics() {
 }
 
 #[test]
-fn language_refresh_preserves_the_existing_invalid_dialog_and_write_block() {
+fn language_refresh_waits_for_invalid_dialog_closure_and_preserves_the_write_block() {
     let mut desk = loaded("");
     let job = desk.plan_set_mode(HeroMode::On).unwrap();
     let old = HeroFileInvalid::Parse(HeroConfig::parse_strict_lang("bad 77", Lang::En).unwrap_err());
     let error = HeroFileError::ExistingInvalid(old);
     desk.finish_write(&job, Err(error.clone()));
-    let read = desk.language_changed(Lang::En, Lang::Ja).unwrap();
+    assert!(desk.language_changed(Lang::En, Lang::Ja).is_none());
+    assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, error);
+    assert!(desk.input_locked());
+    let read = desk.close_dialog().unwrap();
+    assert!(matches!(read.reason, ReadReason::Language));
     let current = HeroFileInvalid::Parse(HeroConfig::parse_strict_lang("bad 77", Lang::Ja).unwrap_err());
     desk.finish_read(
         &read,
@@ -1325,7 +1409,8 @@ fn language_refresh_preserves_the_existing_invalid_dialog_and_write_block() {
         UNIX_EPOCH,
     );
     assert_eq!(desk.file(), &DeskFile::Invalid(current));
-    assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, error);
+    assert!(desk.feedback.dialog.is_none());
+    assert!(!desk.input_locked());
     assert!(desk.fingerprint().is_none());
     assert!(desk.plan_set_mode(HeroMode::On).is_none());
 }
@@ -1489,13 +1574,18 @@ fn stale_or_duplicate_completions_never_release_deferred_work_or_notify() {
         desk.finish_read(&old, Load::NoPluginDir, UNIX_EPOCH),
         Completion::Ignored
     ));
-    let Completion::Read(language) = desk.finish_write(&job, Err(HeroFileError::Busy)) else {
-        panic!()
-    };
+    assert!(matches!(
+        desk.finish_write(&job, Err(HeroFileError::Busy)),
+        Completion::Done
+    ));
     assert!(matches!(
         desk.finish_write(&job, Err(HeroFileError::Full)),
         Completion::Ignored
     ));
+    assert_eq!(desk.feedback.dialog.as_ref().unwrap().error, HeroFileError::Busy);
+    assert!(desk.pending_language_read().is_none());
+    let language = desk.close_dialog().unwrap();
+    assert!(matches!(language.reason, ReadReason::Language));
     assert!(matches!(
         desk.finish_read(&language, snapshot("", "B"), UNIX_EPOCH),
         Completion::Done
@@ -1508,7 +1598,9 @@ fn stale_or_duplicate_completions_never_release_deferred_work_or_notify() {
         desk.finish_write(&job, Err(HeroFileError::Conflict)),
         Completion::Ignored
     ));
-    assert_eq!(desk.feedback.dialog.unwrap().error, HeroFileError::Busy);
+    assert!(desk.feedback.dialog.is_none());
     assert!(desk.feedback.toasts.is_empty());
     assert!(desk.active.is_none());
 }
+
+mod tune_tests;

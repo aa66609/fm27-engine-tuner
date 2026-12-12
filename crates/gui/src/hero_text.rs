@@ -1,5 +1,5 @@
 use fm27_tuner_core::{
-    HeroPresetKind, Lang,
+    HeroArchetype, HeroMode, HeroPresetKind, HeroSaltLockMode, Lang,
     vocab::{self, ClutchTrigger, GameTerm, Mechanic, PlayerTrait},
 };
 
@@ -58,6 +58,7 @@ hero_text_keys! {
     Removed,
     Readd,
     LosesOverrides,
+    LosesUnsavedTuning,
     ReservedRemoval,
     NoteTruncated,
     NotInUndo,
@@ -74,6 +75,25 @@ hero_text_keys! {
     PresetFolder,
     ReaddAtEnd,
     ReservedNoOverrides,
+    TraitPack,
+    ApplyKeeper,
+    FlairBand,
+    DribFloor,
+    TouchFloor,
+    Inherit,
+    Custom,
+    Samba,
+    Street,
+    Acrobat,
+    FromPack,
+    PackReplaced,
+    OnBall,
+    TuneInvalid,
+    TuneRange,
+    TuneInvalidBand,
+    FieldSeparator,
+    TuneSkipped,
+    TuneRefreshed,
     FolderBusy,
 }
 
@@ -263,6 +283,13 @@ const TABLE: [[&str; 5]; ALL.len()] = [
         "再追加すると同じプリセットとメモで名簿の末尾に入ります。カスタム設定{n}件は復元されません。",
     ],
     [
+        "移除後還會捨棄 {n} 項未儲存的微調。",
+        "移除后还会丢弃 {n} 项未保存的微调。",
+        "Removing this player will also discard unsaved tuning changes ({n}).",
+        "삭제하면 저장하지 않은 조정 사항 {n}개도 사라집니다.",
+        "削除すると、未保存の調整{n}件も破棄されます。",
+    ],
+    [
         "這是保留 ID，移除後無法重新加入。{n} 項自訂設定會遺失。",
         "这是保留 ID，移除后无法重新添加。{n} 项自定义设置会丢失。",
         "This reserved ID cannot be re-added. Removing it loses {n} custom settings.",
@@ -350,6 +377,55 @@ const TABLE: [[&str; 5]; ALL.len()] = [
         "예약된 ID는 삭제 후 다시 추가할 수 없습니다.",
         "予約済みのIDは削除後に再追加できません。",
     ],
+    ["習慣組合", "习惯组合", "Trait Pack", "특성 묶음", "特性パック"],
+    ["套用於門將", "应用于门将", "Apply to GK", "골키퍼 적용", "GKにも適用"],
+    ["才華臨場區間", "才华临场区间", "Live Flair Band", "경기 중 천재성 구간", "試合中直観力幅"],
+    ["盤帶臨場下限", "盘带临场下限", "Live Drib Floor", "경기 중 드리블 하한", "試合中ドリブル下限"],
+    ["停球臨場下限", "停球临场下限", "Live Touch Floor", "경기 중 퍼스트 터치 하한", "試合中ファーストタッチ下限"],
+    ["跟隨預設", "跟随默认", "Preset", "프리셋", "プリセット"],
+    ["已自訂", "已自定义", "Custom", "사용자 지정", "カスタム"],
+    ["森巴", "桑巴", "Samba", "삼바", "サンバ"],
+    ["街頭", "街头", "Street", "스트리트", "ストリート"],
+    ["特技", "特技", "Acrobat", "아크로뱃", "アクロバット"],
+    ["跟隨組合（{style}）", "跟随组合（{style}）", "From pack ({style})", "특성 묶음 사용 ({style})", "特性パック（{style}）"],
+    ["已被自訂球員習慣取代", "已被自定义球员习惯取代", "Replaced by custom player traits", "사용자 지정 선수 특성으로 대체됨", "カスタムの選手の特徴で置き換え済み"],
+    ["持球啟用", "持球启用", "On Ball", "볼 소유 시", "保持時オン"],
+    [
+        "「{field}」的設定無效，請修改後再儲存。",
+        "“{field}”的设置无效，请修改后再保存。",
+        "The setting for {field} is invalid. Correct it before saving.",
+        "{field} 설정이 올바르지 않습니다. 수정한 후 저장하세요.",
+        "「{field}」の設定が無効です。修正してから保存してください。",
+    ],
+    [
+        "「{field}」須介於 0 與 {max} 之間。",
+        "“{field}”须在 0 到 {max} 之间。",
+        "Set {field} to a value from 0 to {max}.",
+        "{field} 값을 0에서 {max} 사이로 설정하세요.",
+        "「{field}」は0～{max}の範囲で設定してください。",
+    ],
+    [
+        "「{field}」的兩端都須在 0–{max} 之間，且下限不可高於上限。",
+        "“{field}”的两端都须在 0–{max} 之间，且下限不能高于上限。",
+        "Both ends of {field} must be within 0–{max}. The lower limit cannot exceed the upper limit.",
+        "{field}의 두 값 모두 0~{max} 사이여야 하며 하한은 상한을 넘을 수 없습니다.",
+        "「{field}」は上下限ともに0～{max}の範囲内で、下限が上限を超えないようにしてください。",
+    ],
+    ["、", "、", ", ", ", ", "、"],
+    [
+        "{player} {uid} 已不在名單中，已略過「{fields}」的變更。",
+        "{player} {uid} 已不在名单中，已跳过“{fields}”的更改。",
+        "{player} {uid} is no longer on the list. Changes skipped for {fields}.",
+        "{player} {uid} 선수가 명단에 없어 다음 변경 사항을 건너뛰었습니다. {fields}",
+        "{player} {uid} は名簿にないため、次の変更を適用しませんでした。{fields}",
+    ],
+    [
+        "名單操作已寫入。抽屜已重新讀取檔案，並將 {n} 項未儲存的變更套到新內容。",
+        "名单操作已写入。抽屉已重新读取文件，并将 {n} 项未保存的更改应用到新内容。",
+        "List saved. The drawer reloaded the file. Unsaved changes reapplied ({n}).",
+        "명단을 저장했습니다. 파일을 다시 불러와 저장하지 않은 변경 사항 {n}개를 다시 적용했습니다.",
+        "名簿を保存しました。ファイルを再読み込みし、未保存の変更{n}件を再適用しました。",
+    ],
     [
         "名單正在讀寫中，請稍後再切換遊戲資料夾。",
         "名单正在读写中，请稍后再切换游戏文件夹。",
@@ -361,6 +437,23 @@ const TABLE: [[&str; 5]; ALL.len()] = [
 
 pub fn text(key: HeroText, lang: Lang) -> &'static str {
     TABLE[key as usize][lang as usize]
+}
+
+pub fn pack_name(style: HeroArchetype, lang: Lang) -> &'static str {
+    let key = match style {
+        HeroArchetype::Default => HeroText::Inherit,
+        HeroArchetype::Samba => HeroText::Samba,
+        HeroArchetype::Street => HeroText::Street,
+        HeroArchetype::Acrobat => HeroText::Acrobat,
+    };
+    text(key, lang)
+}
+
+pub fn rare_boost_name(mode: HeroSaltLockMode, lang: Lang) -> &'static str {
+    match mode {
+        HeroSaltLockMode::Off => vocab::hero_mode_name(HeroMode::Off, lang),
+        HeroSaltLockMode::OnBallMod3 => text(HeroText::OnBall, lang),
+    }
 }
 
 pub fn fill(key: HeroText, lang: Lang, args: &[(&str, &str)]) -> String {

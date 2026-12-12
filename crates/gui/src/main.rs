@@ -13,6 +13,8 @@ mod hero_file_view;
 mod hero_io;
 mod hero_roster;
 mod hero_text;
+mod hero_tune;
+mod hero_tune_desk;
 mod i18n;
 mod model;
 mod packager;

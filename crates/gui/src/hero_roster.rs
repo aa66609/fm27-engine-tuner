@@ -1,7 +1,8 @@
 use crate::hero_text::{HeroText, fill, text};
+use crate::hero_tune::{TuneDraft, TuneField};
 use fm27_tuner_core::{
-    HeroArchetype, HeroFileError, HeroFileOp, HeroMode, HeroPlayerEntry, HeroPresetKind, Lang,
-    MAX_HERO_NOTE_CHARS, is_reserved_hero_uid,
+    HeroConfig, HeroFileError, HeroFileOp, HeroMode, HeroPlayerEntry, HeroPresetKind, Lang,
+    MAX_HERO_NOTE_CHARS, apply_to_config, is_reserved_hero_uid,
 };
 use std::time::Instant;
 
@@ -37,33 +38,32 @@ pub struct RemovedInfo {
     pub preset: HeroPresetKind,
     pub note: String,
     pub lost_overrides: usize,
+    unsaved_tuning: usize,
 }
 
 impl From<&HeroPlayerEntry> for RemovedInfo {
     fn from(p: &HeroPlayerEntry) -> Self {
-        let overrides = [
-            p.archetype != HeroArchetype::Default,
-            p.carry,
-            p.allow_gk,
-            p.raw_flair_override.is_some(),
-            p.flair_band_override.is_some(),
-            p.drib_floor_override.is_some(),
-            p.ft_floor_override.is_some(),
-            p.salt_lock_override.is_some(),
-            p.rare_prob_override.is_some(),
-            p.zone_mask_override.is_some(),
-            p.ppm_override.is_some(),
-        ];
         Self {
             uid: p.uid,
             preset: p.preset,
             note: p.note.as_deref().unwrap_or("").to_owned(),
-            lost_overrides: overrides.into_iter().filter(|&set| set).count(),
+            lost_overrides: TuneField::ALL
+                .iter()
+                .filter(|field| field.stored(p).is_some())
+                .count(),
+            unsaved_tuning: 0,
         }
     }
 }
 
 impl RemovedInfo {
+    pub fn with_tune(mut self, draft: Option<&TuneDraft>) -> Self {
+        self.unsaved_tuning = draft
+            .filter(|draft| draft.uid() == self.uid)
+            .map_or(0, |draft| draft.changed_fields().len());
+        self
+    }
+
     pub fn warnings(&self, lang: Lang) -> Vec<String> {
         let reserved = is_reserved_hero_uid(self.uid);
         let key = match (reserved, self.lost_overrides) {
@@ -73,6 +73,13 @@ impl RemovedInfo {
             (false, _) => HeroText::LosesOverrides,
         };
         let mut lines = vec![fill(key, lang, &[("n", &self.lost_overrides.to_string())])];
+        if self.unsaved_tuning > 0 {
+            lines.push(fill(
+                HeroText::LosesUnsavedTuning,
+                lang,
+                &[("n", &self.unsaved_tuning.to_string())],
+            ));
+        }
         if !reserved && !note_fits(&self.note) {
             lines.push(fill(
                 HeroText::NoteTruncated,
@@ -96,11 +103,16 @@ pub enum Edit {
     SetMode(HeroMode),
     Remove(RemovedInfo),
     Readd(RemovedInfo),
+    Tune(TuneDraft),
 }
 
 impl Edit {
-    pub fn op(&self) -> HeroFileOp {
-        match self {
+    pub fn apply(&self, config: &mut HeroConfig, lang: Lang) -> Result<(), HeroFileError> {
+        let op = match self {
+            Self::Tune(draft) => {
+                draft.apply(config);
+                return Ok(());
+            }
             Self::SetMode(mode) => HeroFileOp::SetMode(*mode),
             Self::Remove(p) => HeroFileOp::Remove { uid: p.uid },
             Self::SetPreset(uid, preset) => HeroFileOp::SetPreset {
@@ -117,7 +129,9 @@ impl Edit {
                 preset: *preset,
                 note: Some(note.clone()),
             },
-        }
+        };
+        apply_to_config(config, &op, lang)?;
+        Ok(())
     }
 }
 
@@ -168,6 +182,7 @@ pub struct RosterUi {
     pub armed: Option<ArmedRemoval>,
     pub last_removed: Option<RemovedInfo>,
     pub menu: Option<PresetMenu>,
+    pub(crate) tune: Option<TuneDraft>,
 }
 
 impl RosterUi {
@@ -180,6 +195,7 @@ impl RosterUi {
             || !self.uid_input.is_empty()
             || !self.note_input.is_empty()
             || self.row_note.is_some()
+            || self.tune.as_ref().is_some_and(TuneDraft::is_dirty)
     }
 
     pub fn saved(&mut self, edit: &Edit) {
@@ -191,6 +207,7 @@ impl RosterUi {
             Edit::SetNote(uid, ..) => {
                 self.row_note.take_if(|(id, _)| id == uid);
             }
+            Edit::Tune(_) => self.tune.iter_mut().for_each(TuneDraft::discard),
             Edit::Remove(player) => {
                 self.row_note.take_if(|(id, _)| *id == player.uid);
                 self.last_removed = (!is_reserved_hero_uid(player.uid)).then(|| player.clone());

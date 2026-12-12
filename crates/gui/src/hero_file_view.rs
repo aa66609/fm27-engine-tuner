@@ -3,8 +3,7 @@ use crate::hero_text::{HeroText, fill, text};
 use crate::packager::PLUGIN_DIR_NAME;
 use fm27_tuner_core::{
     HEROES_CFG_FILE_NAME, HeroConfig, HeroFileError, HeroFileFingerprint, HeroFileInvalid, HeroFileIoError,
-    HeroFileOutcome, HeroFileState, HeroMode, Lang, apply_to_config, read_snapshot, replace_if_unchanged,
-    vocab,
+    HeroFileOutcome, HeroFileState, HeroMode, Lang, read_snapshot, replace_if_unchanged, vocab,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,7 +189,7 @@ pub struct WriteJob<F = HeroFileFingerprint> {
 impl<F> WriteJob<F> {
     pub fn prepare(&self, lang: Lang) -> Result<HeroConfig, HeroFileError> {
         let mut config = self.base.clone();
-        apply_to_config(&mut config, &self.request.edit.op(), lang)?;
+        self.request.edit.apply(&mut config, lang)?;
         Ok(config)
     }
 }

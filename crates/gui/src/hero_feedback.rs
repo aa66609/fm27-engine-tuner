@@ -1,6 +1,7 @@
 use crate::hero_file_view::DeskFile;
 use crate::hero_roster::{Edit, RemovedInfo};
 use crate::hero_text::{HeroText, fill, text};
+use crate::hero_tune::TuneField;
 use fm27_tuner_core::{
     HeroBackup, HeroFileError, HeroFileIoError, HeroFileOutcome, HeroMode, HeroPresetKind, Lang, vocab,
 };
@@ -27,6 +28,7 @@ pub enum HeroToast {
     Created(HeroMode),
     Added(u32, HeroPresetKind),
     Removed(RemovedInfo),
+    TuneSkipped(u32, Vec<TuneField>),
     KeptExisting,
     SavedReadError(HeroFileIoError),
     PresetBusy { folder_pending: bool },
@@ -59,6 +61,18 @@ impl HeroToast {
                 lang,
                 &[("name", &player.note), ("uid", &player.uid.to_string())],
             ),
+            Self::TuneSkipped(uid, fields) => {
+                let names = fields
+                    .iter()
+                    .map(|f| f.label(lang))
+                    .collect::<Vec<_>>()
+                    .join(text(HeroText::FieldSeparator, lang));
+                fill(
+                    HeroText::TuneSkipped,
+                    lang,
+                    &[("uid", &uid.to_string()), ("fields", &names)],
+                )
+            }
             Self::KeptExisting => text(HeroText::KeptExisting, lang).into(),
             Self::SavedReadError(io) => DeskFile::saved_read_error(io, lang),
             Self::PresetBusy { folder_pending: true } => text(HeroText::PresetFolder, lang).into(),
