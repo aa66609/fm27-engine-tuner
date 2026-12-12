@@ -1,4 +1,5 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
+use crate::copy_app;
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
     Lang, attr_name, format_plain_diff, match_scope_desc, match_scope_pill_label,
@@ -885,14 +886,7 @@ impl TunerApp {
                 || self.config.setting_diff_count(&self.baseline_config) > 0);
         let is_armed = self.armed_delete_id.as_deref() == Some(p.id.as_str());
         let ts = format_short_time(p.updated_unix);
-        let base_meta = match self.lang {
-            Lang::ZhTw => format!("{ch_n} 通道 · {r_n} 規則 · 與均衡預設差 {base_diffs} 項"),
-            Lang::ZhCn => format!("{ch_n} 通道 · {r_n} 规则 · 与均衡默认差 {base_diffs} 项"),
-            Lang::En => format!("{ch_n} ch · {r_n} rules · {base_diffs} diffs vs Balanced"),
-            Lang::Ko => format!("{ch_n} 채널 · {r_n} 규칙 · 밸런스 대비 {base_diffs}개 차이"),
-            Lang::Ja => format!("{ch_n}ch · {r_n}ルール · バランスと{base_diffs}件差"),
-        };
-        let mut meta = base_meta;
+        let mut meta = copy_app::profile_metadata(self.lang, ch_n, r_n, base_diffs);
         if parsed.scope == MatchScope::WatchedOnly {
             meta.push_str(&format!(
                 " · {}",
@@ -1864,39 +1858,7 @@ impl TunerApp {
             Fm27DetectSource::Manual => self.t("手動指定", "手动指定", "Manual", "수동 지정", "手動指定"),
         });
 
-        let env_note = self.fm27_info.as_ref().map(|i| {
-            let bep = if i.has_bepinex {
-                self.t("已偵測 BepInEx", "已检测 BepInEx", "BepInEx detected", "BepInEx 감지됨", "BepInEx 検出済")
-            } else {
-                self.t(
-                    "尚未偵測 BepInEx（套用至 FM27 時會自動建立 plugins 資料夾）",
-                    "尚未检测 BepInEx（应用至 FM27 时会自动创建 plugins 文件夹）",
-                    "BepInEx not detected (plugins folder will be created when you Apply to FM27)",
-                    "BepInEx 미감지 (FM27에 적용 시 plugins 폴더 자동 생성)",
-                    "BepInEx 未検出（FM27へ反映時に plugins フォルダを自動作成）",
-                )
-            };
-            let existing = if i.existing_levers.is_some() {
-                self.t(
-                    " · 已有 levers.cfg",
-                    " · 已有 levers.cfg",
-                    " · existing levers.cfg",
-                    " · 기존 levers.cfg 있음",
-                    " · 既存 levers.cfg あり",
-                )
-            } else if i.has_mod_installed {
-                self.t(
-                    " · 已安裝 FM27EngineTuner",
-                    " · 已安装 FM27EngineTuner",
-                    " · FM27EngineTuner installed",
-                    " · FM27EngineTuner 설치됨",
-                    " · FM27EngineTuner 導入済",
-                )
-            } else {
-                ""
-            };
-            format!("{bep}{existing}")
-        });
+        let env_note = self.fm27_info.as_ref().map(|i| copy_app::deployment_environment(self.lang, i));
         let deploy_warnings = self.config.validate_lang(self.lang).warnings;
         let watched_only = pending_scope == MatchScope::WatchedOnly;
         let next_scope = match pending_scope {

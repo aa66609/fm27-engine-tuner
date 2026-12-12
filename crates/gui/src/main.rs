@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod copy_app;
 mod curve_canvas;
 mod engine;
 mod engine_i18n;
@@ -10,6 +11,7 @@ mod packager;
 mod pe_exports;
 mod profiles;
 mod settings;
+mod status_text;
 mod tokens;
 mod ui_dossier;
 mod ui_modals;

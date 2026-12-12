@@ -1,3 +1,4 @@
+use crate::copy_app;
 use crate::curve_canvas::{EngineCurveData, render_engine_curve};
 use crate::engine::{
     AttrFilter, GlossaryTab, attr_category_filter_matches, axis_max, curve_compact, engine_attr,
@@ -6,7 +7,7 @@ use crate::engine::{
 };
 use crate::i18n::{
     HookRefusal, Lang, attr_name, category_name, incompatible_hook_message,
-    match_scope_pill_label, match_scope_short_badge, match_scope_toast, pick, preset_desc,
+    match_scope_pill_label, match_scope_toast, pick, preset_desc,
     preset_label, zoom_auto_toast, zoom_pill_tooltip, zoom_toast,
 };
 use crate::model::{
@@ -27,6 +28,7 @@ use crate::profiles::{
 use crate::settings::{
     AppSettings, LangPref, default_settings_path, save_settings_to_path, window_title_for_lang,
 };
+use crate::status_text::{StatusInputs, fm27_badge_text, status_line};
 use crate::tokens::{FONT_MONO, c, ca, floating_shadow_scaled, fmt_minus_int, spx, tok, u};
 use crate::ui_scale::{
     ScaleOutput, clamp_ui_zoom, compute_scale, step_zoom_down, step_zoom_up,
@@ -644,7 +646,7 @@ impl TunerApp {
         self.active_profile_name = resolved.active_profile_name;
     }
 
-    fn push_undo(&mut self) {
+    pub(crate) fn push_undo(&mut self) {
         let snap = self.snapshot_undo();
         self.undo_stack.push(snap);
         if self.undo_stack.len() > 80 {
@@ -1002,13 +1004,7 @@ impl TunerApp {
         self.active_profile_name = None;
         let lbl = preset_label(preset, self.lang);
         let note = preset_desc(preset, self.lang);
-        let msg = match self.lang {
-            Lang::ZhTw => format!("已套用「{lbl}」：{note}"),
-            Lang::ZhCn => format!("已应用「{lbl}」：{note}"),
-            Lang::En => format!("Applied \"{lbl}\": {note}"),
-            Lang::Ko => format!("\"{lbl}\" 적용됨: {note}"),
-            Lang::Ja => format!("「{lbl}」を適用：{note}"),
-        };
+        let msg = copy_app::preset_applied_toast(self.lang, lbl, note);
         // The preset does not own Star Flair, so say when it stays on (e.g. after Vanilla Off).
         let msg = if self.config.star_flair.is_enabled() {
             let note = crate::i18n::star_flair_stays_on_note(self.config.star_flair.mode, self.lang);
@@ -1055,18 +1051,7 @@ impl TunerApp {
                 self.profile_note_input.clear();
                 let ch = self.config.active_channel_count();
                 let ru = self.config.active_rule_count();
-                let msg = match (self.lang, updated) {
-                    (Lang::ZhTw, true) => format!("已覆寫方案「{}」：{ch} 個通道、{ru} 條規則", saved.name),
-                    (Lang::ZhTw, false) => format!("已儲存方案「{}」：{ch} 個通道、{ru} 條規則", saved.name),
-                    (Lang::ZhCn, true) => format!("已覆盖方案「{}」：{ch} 个通道、{ru} 条规则", saved.name),
-                    (Lang::ZhCn, false) => format!("已保存方案「{}」：{ch} 个通道、{ru} 条规则", saved.name),
-                    (Lang::En, true) => format!("Updated profile \"{}\": {ch} channels, {ru} rules", saved.name),
-                    (Lang::En, false) => format!("Saved profile \"{}\": {ch} channels, {ru} rules", saved.name),
-                    (Lang::Ko, true) => format!("프리셋 \"{}\" 덮어씀: {ch}개 채널, {ru}개 규칙", saved.name),
-                    (Lang::Ko, false) => format!("프리셋 \"{}\" 저장됨: {ch}개 채널, {ru}개 규칙", saved.name),
-                    (Lang::Ja, true) => format!("プリセット「{}」を上書き保存：{ch}ch・{ru}ルール", saved.name),
-                    (Lang::Ja, false) => format!("プリセット「{}」を保存：{ch}ch・{ru}ルール", saved.name),
-                };
+                let msg = copy_app::profile_saved_toast(self.lang, &saved.name, updated, ch, ru);
                 self.set_toast(ToastKind::Success, msg, None);
             }
             Err(e) => {
@@ -1117,13 +1102,7 @@ impl TunerApp {
         let ch = cfg.active_channel_count();
         let ru = cfg.active_rule_count();
         let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
-        let msg = match self.lang {
-            Lang::ZhTw => format!("已套用方案「{}」：{ch} 個通道、{ru} 條規則 · {scope_lbl}", p.name),
-            Lang::ZhCn => format!("已应用方案「{}」：{ch} 个通道、{ru} 条规则 · {scope_lbl}", p.name),
-            Lang::En => format!("Applied profile \"{}\": {ch} channels, {ru} rules · {scope_lbl}", p.name),
-            Lang::Ko => format!("프리셋 \"{}\" 적용됨: {ch}개 채널, {ru}개 규칙 · {scope_lbl}", p.name),
-            Lang::Ja => format!("プリセット「{}」を適用：{ch}ch・{ru}ルール · {scope_lbl}", p.name),
-        };
+        let msg = copy_app::profile_applied_toast(self.lang, &p.name, ch, ru, scope_lbl);
         let rep = self.config.validate_lang(self.lang);
         if rep.warnings.is_empty() {
             self.set_toast(ToastKind::Success, msg, None);
@@ -4362,86 +4341,18 @@ impl TunerApp {
             && (self.config.modified_channel_count(&self.baseline_config) > 0
                 || self.config.setting_diff_count(&self.baseline_config) > 0);
 
-        let badge_txt = match &self.fm27_info {
-            Some(info) => {
-                let src = match info.source {
-                    Fm27DetectSource::Steam => "Steam",
-                    Fm27DetectSource::Epic => "Epic",
-                    Fm27DetectSource::Xbox => "Xbox",
-                    Fm27DetectSource::DriveScan => self.t("本機", "本机", "Local", "로컬", "ローカル"),
-                    Fm27DetectSource::Manual => self.t("已指定", "已指定", "Custom", "수동", "手動"),
-                };
-                match self.lang {
-                    Lang::ZhTw => format!("已自動偵測 FM27 ({src})"),
-                    Lang::ZhCn => format!("已自动检测 FM27 ({src})"),
-                    Lang::En => format!("FM27 Detected ({src})"),
-                    Lang::Ko => format!("FM27 자동 감지 ({src})"),
-                    Lang::Ja => format!("FM27 検出済 ({src})"),
-                }
-            }
-            None => self.t(
-                "點此指定 FM27 路徑",
-                "点此指定 FM27 路径",
-                "Click to locate FM27",
-                "FM27 경로 지정",
-                "FM27 フォルダを指定",
-            ).to_string(),
-        };
-
-        let status_prefix = if let Some(ref nm) = self.active_profile_name {
-            match (self.lang, prof_edited) {
-                (Lang::ZhTw, true) => format!("方案「{nm}」（已修改）"),
-                (Lang::ZhTw, false) => format!("方案「{nm}」"),
-                (Lang::ZhCn, true) => format!("方案「{nm}」（已修改）"),
-                (Lang::ZhCn, false) => format!("方案「{nm}」"),
-                (Lang::En, true) => format!("Profile \"{nm}\" (edited)"),
-                (Lang::En, false) => format!("Profile \"{nm}\""),
-                (Lang::Ko, true) => format!("프리셋 \"{nm}\" (수정됨)"),
-                (Lang::Ko, false) => format!("프리셋 \"{nm}\""),
-                (Lang::Ja, true) => format!("プリセット「{nm}」（編集済）"),
-                (Lang::Ja, false) => format!("プリセット「{nm}」"),
-            }
-        } else if mod_off && dirty {
-            self.t(
-                "已選原版關閉（尚未套用至 FM27）",
-                "已选原版关闭（尚未应用至 FM27）",
-                "Mod off selected (not applied to FM27 yet)",
-                "모드 끄기 선택됨 (FM27 미적용)",
-                "Mod オフ選択中（FM27 未反映）",
-            ).to_string()
-        } else if dirty {
-            self.t("有變更尚未匯出", "有变更尚未导出", "Unsaved changes", "내보내지 않은 변경 있음", "未出力の変更あり").to_string()
-        } else if !self.has_deployed_or_exported {
-            self.t("尚未套用至 FM27", "尚未应用至 FM27", "Not applied to FM27 yet", "FM27에 적용 전", "FM27 未反映").to_string()
-        } else if mod_off {
-            self.t(
-                "模組停用（levers.cfg 為空）",
-                "模组停用（levers.cfg 为空）",
-                "Mod off (empty levers.cfg)",
-                "모드 비활성화 (levers.cfg 비어 있음)",
-                "Mod無効（空の levers.cfg）",
-            ).to_string()
-        } else {
-            self.t("levers.cfg 已是最新", "levers.cfg 已是最新", "levers.cfg up to date", "levers.cfg 최신 상태", "levers.cfg 最新").to_string()
-        };
-        let counts = match self.lang {
-            Lang::ZhTw => format!("{ch_n} 個通道、{r_n} 條規則"),
-            Lang::ZhCn => format!("{ch_n} 个通道、{r_n} 条规则"),
-            Lang::En => format!("{ch_n} channels, {r_n} rules"),
-            Lang::Ko => format!("{ch_n}개 채널 · {r_n}개 규칙"),
-            Lang::Ja => format!("{ch_n}ch・{r_n}ルール"),
-        };
-        let mut status_line = format!("{status_prefix} · {counts}");
-        if ch_n > 0 && self.config.scope == MatchScope::WatchedOnly {
-            status_line.push_str(&format!(
-                " · {}",
-                match_scope_short_badge(MatchScope::WatchedOnly, self.lang)
-            ));
-        }
-        if self.active_profile_name.is_some() && dirty {
-            let unexp = self.t("尚未匯出", "尚未导出", "not exported", "미내보냄", "未出力");
-            status_line.push_str(&format!(" · {unexp}"));
-        }
+        let badge_txt = fm27_badge_text(self.fm27_info.as_ref().map(|i| i.source), self.lang);
+        let status_line = status_line(&StatusInputs {
+            lang: self.lang,
+            profile_name: self.active_profile_name.as_deref(),
+            profile_edited: prof_edited,
+            mod_off,
+            dirty,
+            has_deployed_or_exported: self.has_deployed_or_exported,
+            channels: ch_n,
+            rules: r_n,
+            scope: self.config.scope,
+        });
 
         div()
             .flex_none()

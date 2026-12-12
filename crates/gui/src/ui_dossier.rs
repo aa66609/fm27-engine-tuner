@@ -1,4 +1,5 @@
 use crate::app::TunerApp;
+use crate::copy_app;
 use crate::engine::{
     PrecompTier, TextSpan, axis_max, curve_compact, curve_plain_phrase, engine_attr,
     glossary_short_label, pairings_for, span_compare, split_glossary_spans, trace_attr,
@@ -175,21 +176,9 @@ impl TunerApp {
                 }
             }
         } else if info.curve == Some(0) || info.curve == Some(1) {
-            match self.lang {
-                Lang::ZhTw => format!("，讓 1–20 分被擠在 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::ZhCn => format!("，让 1–20 分被挤在 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::En => format!(", squeezing 1–20 into {}–{}.", sp.v_lo, sp.v_hi),
-                Lang::Ko => format!(", 1–20점이 {}–{} 구간에 압축됩니다.", sp.v_lo, sp.v_hi),
-                Lang::Ja => format!("。1–20点は{}–{}へ圧縮されます。", sp.v_lo, sp.v_hi),
-            }
+            copy_app::compressed_range(self.lang, sp.v_lo, sp.v_hi)
         } else {
-            match self.lang {
-                Lang::ZhTw => format!("，1–20 分對應 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::ZhCn => format!("，1–20 分对应 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::En => format!(", mapping 1–20 directly to {}–{}.", sp.v_lo, sp.v_hi),
-                Lang::Ko => format!(", 1–20점이 {}–{}로 매핑됩니다.", sp.v_lo, sp.v_hi),
-                Lang::Ja => format!("。1–20点は{}–{}に対応します。", sp.v_lo, sp.v_hi),
-            }
+            copy_app::direct_range(self.lang, sp.v_lo, sp.v_hi)
         };
 
         // Modded explanation + color class
