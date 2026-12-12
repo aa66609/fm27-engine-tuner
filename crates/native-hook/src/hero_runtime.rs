@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fm27_tuner_core::{
     HERO_PPM_PMRO, HERO_ZONE_CLUTCH75, HERO_ZONE_CROWD_1VN, HERO_ZONE_TRAILING, HeroConfig,
@@ -36,10 +36,9 @@ use fm27_tuner_core::{
 };
 
 use crate::flair_boost::{
-    MATCH_AWAY_TEAM_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET,
-    MATCH_SEED_OFFSET, MP_CA_OFFSET, MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET,
-    MP_GK_POS_OFFSET, MP_LAST_REFRESH_TICK_OFFSET, MP_PPM_OFFSET, MP_STATUS_OFFSET, PlanBSource,
-    TEAM_COUNT_OFFSET, TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET, splitmix64,
+    MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET,
+    MP_CA_OFFSET, MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET,
+    MP_LAST_REFRESH_TICK_OFFSET, MP_PPM_OFFSET, PlanBSource, splitmix64,
 };
 use crate::logger::{self, Logger};
 #[cfg(windows)]
@@ -47,9 +46,6 @@ use crate::win32;
 
 pub const MATCH_CLOCK_OFFSET: usize = 0x15474; // i32 (minute = v / 240 + 1)
 pub const MATCH_TICK_OFFSET: usize = 0x154FC; // i32 (starts at 0)
-pub const TEAM_GOALS_OFFSET: usize = 0x732; // i8 (current-match goals only!)
-
-pub const MP_UID_OFFSET: usize = 0x50; // u32
 pub const MP_POS_BLOCK_LEN: usize = 15; // [u8; 15] at +0x480
 pub const MP_DRIB_ROLLED_OFFSET: usize = 0x1E74; // i32
 pub const MP_FT_ROLLED_OFFSET: usize = 0x1E78; // i32 (FirstTouch_rolled)
@@ -80,23 +76,12 @@ type MatchKey = (usize, u32);
 type PlayerSnapshotKey = (usize, u32, usize); // (match_ptr, match_seed, player_ptr)
 type UidLogKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
 
-/// Original vanilla fields captured before Hero Mode mutates a player, used for
-/// exact restoration on hot-removal, `hero_mode off`, bench/sub-off, match end, or `DISABLED`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeroSnapshot {
-    /// DB UID of the player the snapshot was taken from. The key is a player pointer, and the
-    /// engine's `MATCH_PLAYER` pool can hand that pointer to another player, so a snapshot is
-    /// only ever written back to a player with the same UID.
-    pub uid: u32,
-    pub orig_raw_flair: i8,
-    pub orig_ppm: u64,
-    pub orig_flair_rolled: i32,
-    pub orig_drib_rolled: i32,
-    pub orig_ft_rolled: i32,
-    pub orig_salt: i32,
-    pub last_refresh_tick: i32,
-    pub salt_modified: bool,
-}
+mod scan;
+mod snapshot;
+mod write_log;
+pub use scan::{MP_UID_OFFSET, TEAM_GOALS_OFFSET};
+use scan::{Lookup, Teams, ptr_plausible, range_readable};
+pub use snapshot::HeroSnapshot;
 
 /// Output of the pure Hero evaluator for one active player on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +119,7 @@ const MAX_SNAPSHOTS: usize = 256;
 #[derive(Default)]
 struct HeroRuntimeStore {
     snapshots: BTreeMap<PlayerSnapshotKey, HeroSnapshot>,
+    write_log: write_log::WriteLog,
     last_counted_tick: BTreeMap<MatchKey, i32>,
     warned_duplicates: BTreeSet<UidLogKey>,
     logged_observe: BTreeSet<UidLogKey>,
@@ -285,6 +271,7 @@ static HERO_STORE: OnceLock<Mutex<HeroRuntimeStore>> = OnceLock::new();
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VisitProbe {
+    locks: u32,
     /// Visits that went past the fast path and scanned the player slots of a match.
     scans: u32,
     /// The scanned match's `last_counted_tick` entry, read back from the store right after the
@@ -296,6 +283,7 @@ struct VisitProbe {
 thread_local! {
     static VISIT_PROBE: std::cell::Cell<VisitProbe> = const {
         std::cell::Cell::new(VisitProbe {
+            locks: 0,
             scans: 0,
             tick_counter_after_count: None,
         })
@@ -391,20 +379,14 @@ pub fn compute_hero_update(
         && (crowd_pressure >= 100 || opps_within_radius >= 2);
     let zone_active = trailing || clutch75 || crowd;
 
-    // 1. raw_Flair (+0x4A9): use snapshot.orig_raw_flair.max(floor) so hot-downgrade works cleanly
     let raw_floor = resolved.spec.raw_flair_floor.min(MAX_SAFE_HERO_RAW_FLAIR) as i8;
-    let new_raw_flair = if raw_floor > 0 {
-        snapshot.orig_raw_flair.max(raw_floor)
-    } else {
-        snapshot.orig_raw_flair
-    };
+    let new_raw_flair = snapshot.apply_raw(cur_raw_flair, raw_floor);
 
-    // 2. PPM (+0x1168): snapshot.orig_ppm | desired_mask so archetype/carry hot-switches stay exact
     let mut desired_ppm = resolved.spec.ppm_mask;
     if resolved.request_carry_pmro && natural_attacker {
         desired_ppm |= HERO_PPM_PMRO;
     }
-    let new_ppm = snapshot.orig_ppm | desired_ppm;
+    let new_ppm = snapshot.apply_ppm(cur_ppm, desired_ppm);
 
     // 3. Flair_rolled (+0x1E68): restore orig_flair_rolled if already inside [lo..=hi] (clean hot-downgrade),
     //    keep cur_flair_rolled if already inside [lo..=hi] (idempotent), else deterministic splitmix64 remap.
@@ -485,23 +467,6 @@ pub fn compute_hero_update(
 }
 
 #[inline]
-fn ptr_plausible(p: *const u8) -> bool {
-    !p.is_null() && (p as usize) >= 0x10000
-}
-
-#[inline]
-fn range_readable(addr: usize, len: usize) -> bool {
-    #[cfg(windows)]
-    {
-        win32::is_range_readable(addr, len)
-    }
-    #[cfg(not(windows))]
-    {
-        addr >= 0x10000 && len > 0
-    }
-}
-
-#[inline]
 fn range_writable(addr: usize, len: usize) -> bool {
     #[cfg(windows)]
     {
@@ -528,8 +493,7 @@ unsafe fn restore_player_from_snapshot(player_ptr: *mut u8, snap: HeroSnapshot) 
         std::ptr::read_unaligned(player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
     };
     unsafe {
-        *(player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *mut i8) = snap.orig_raw_flair;
-        std::ptr::write_unaligned(player_ptr.add(MP_PPM_OFFSET) as *mut u64, snap.orig_ppm);
+        snap.restore_raw_and_ppm(player_ptr);
         // Only restore Tier-3 rolled caches and salt if vanilla 0x18003dd80 has not rotated
         // to a newer 480-tick refresh cycle; otherwise preserve the fresh vanilla values.
         // Inside a pending-refresh window (-5000) the caches still hold the Hero values, so the
@@ -577,6 +541,7 @@ pub unsafe fn restore_match_if_needed(match_ptr: *mut u8, custom_logger: Option<
         apply_hero_mode_to_match_inner(
             match_ptr,
             &off_cfg,
+            None,
             PlanBSource::B2Pressing,
             true,
             &mut restored,
@@ -586,50 +551,27 @@ pub unsafe fn restore_match_if_needed(match_ptr: *mut u8, custom_logger: Option<
     restored
 }
 
-/// Executes Hero Mode (`observe` / `on`) and/or snapshot restoration on one `MATCH*`.
-///
-/// Returns the list of `MATCH_PLAYER*` addresses actively handled by Hero Mode (`HeroMode::On`)
-/// so Plan B Star Tiers (`flair_boost.rs`) skip those players and never overwrite or fight Hero Mode.
-/// In `HeroMode::Observe` or `HeroMode::Off`, returns an empty `Vec` so Star Tiers run normally!
-///
-/// # Safety
-/// Every pointer and field read/write is guarded by `VirtualQuery` (`range_readable` / `range_writable`).
-pub unsafe fn apply_hero_mode_to_match(
+pub(crate) unsafe fn apply_plan_b_heroes(
     match_ptr: *mut u8,
-    hero_cfg: &HeroConfig,
+    heroes: Option<&Arc<HeroConfig>>,
     source: PlanBSource,
     custom_logger: Option<&Logger>,
 ) -> Vec<usize> {
-    // A run can leave tick or log entries without a snapshot (Observe, duplicate UIDs,
-    // an excluded goalkeeper or a failed writable-range check). With no snapshots anywhere,
-    // clearing the list or switching off leaves those entries until a later store visit or
-    // size-based pruning.
-    if !hero_cfg.is_runtime_active() && !has_active_snapshots() {
+    let Some(cfg) = heroes else {
+        unsafe { restore_match_if_needed(match_ptr, custom_logger) };
         return Vec::new();
-    }
-    let mut _restored = 0usize;
+    };
     unsafe {
         apply_hero_mode_to_match_inner(
-            match_ptr,
-            hero_cfg,
-            source,
-            false,
-            &mut _restored,
-            custom_logger,
+            match_ptr, cfg, Some(cfg), source, false, &mut 0, custom_logger,
         )
     }
-}
-
-struct ScannedPlayer {
-    team_idx: usize,
-    player_ptr: *mut u8,
-    uid: u32,
-    status: u8,
 }
 
 unsafe fn apply_hero_mode_to_match_inner(
     match_ptr: *mut u8,
     hero_cfg: &HeroConfig,
+    shared_cfg: Option<&Arc<HeroConfig>>,
     source: PlanBSource,
     force_restore_only: bool,
     restored_out: &mut usize,
@@ -678,7 +620,20 @@ unsafe fn apply_hero_mode_to_match_inner(
     let runtime_active = hero_cfg.is_runtime_active();
 
     let match_key: MatchKey = (base, match_seed);
+    let lookup = shared_cfg
+        .filter(|_| runtime_active && !restore_only)
+        .map(|cfg| unsafe { Lookup::new(match_key, match_tick, cfg) });
+    if lookup.as_ref().is_some_and(Lookup::matches) {
+        return Vec::new();
+    }
     let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    VISIT_PROBE.with(|p| {
+        p.set(VisitProbe {
+            locks: p.get().locks + 1,
+            ..p.get()
+        })
+    });
     let owns_snapshots = guard.match_owns_snapshots(match_key);
     // No configured hero and nothing to restore here. Clear any bookkeeping left by an
     // earlier visit without scanning player slots.
@@ -694,88 +649,29 @@ unsafe fn apply_hero_mode_to_match_inner(
         })
     });
 
-    let team_ptrs = [
-        unsafe {
-            std::ptr::read_unaligned(match_ptr.add(MATCH_HOME_TEAM_OFFSET) as *const usize)
-                as *mut u8
-        },
-        unsafe {
-            std::ptr::read_unaligned(match_ptr.add(MATCH_AWAY_TEAM_OFFSET) as *const usize)
-                as *mut u8
-        },
-    ];
-
-    let mut team_goals = [0i8; 2];
-    let mut scanned = Vec::<ScannedPlayer>::with_capacity(52);
-
-    for (team_idx, team_ptr) in team_ptrs.into_iter().enumerate() {
-        if !ptr_plausible(team_ptr) {
-            continue;
-        }
-        let tbase = team_ptr as usize;
-        if !range_readable(tbase + TEAM_GOALS_OFFSET, 1)
-            || !range_readable(tbase + TEAM_COUNT_OFFSET, 1)
-        {
-            continue;
-        }
-        team_goals[team_idx] = unsafe { *(team_ptr.add(TEAM_GOALS_OFFSET) as *const i8) };
-        let raw_count = unsafe { *(team_ptr.add(TEAM_COUNT_OFFSET) as *const i8) };
-        let count = (raw_count.clamp(0, TEAM_MAX_SLOTS as i8)) as usize;
-        if count == 0
-            || !range_readable(
-                tbase + TEAM_PLAYERS_OFFSET,
-                count * std::mem::size_of::<usize>(),
-            )
-        {
-            continue;
-        }
-
-        for slot_idx in 0..count {
-            let p_addr = unsafe {
-                std::ptr::read_unaligned(
-                    team_ptr.add(TEAM_PLAYERS_OFFSET + slot_idx * std::mem::size_of::<usize>())
-                        as *const usize,
-                )
-            };
-            let player_ptr = p_addr as *mut u8;
-            if !ptr_plausible(player_ptr) {
-                continue;
-            }
-            if !range_readable(p_addr + MP_UID_OFFSET, 4)
-                || !range_readable(p_addr + MP_STATUS_OFFSET, 1)
-            {
-                continue;
-            }
-            let uid =
-                unsafe { std::ptr::read_unaligned(player_ptr.add(MP_UID_OFFSET) as *const u32) };
-            // Skip sentinel UIDs cleanly without disabling Hero Mode
-            if uid == 0 || uid == u32::MAX {
-                continue;
-            }
-            let status = unsafe { *player_ptr.add(MP_STATUS_OFFSET) };
-            scanned.push(ScannedPlayer {
-                team_idx,
-                player_ptr,
-                uid,
-                status,
-            });
-        }
-    }
-
-    // Count active occurrences of configured Hero UIDs to isolate duplicate-UID conflicts per scan.
+    let teams = lookup
+        .as_ref()
+        .map_or_else(|| unsafe { Teams::read(match_ptr) }, Lookup::teams);
+    let (scanned, team_goals) = unsafe { teams.scan() };
     let mut active_hero_uid_counts = BTreeMap::<u32, usize>::new();
+    let mut listed = false;
     if !restore_only && hero_cfg.mode.is_active() {
         for sp in &scanned {
-            if matches!(sp.status, 1 | 4 | 7) && hero_cfg.find_player(sp.uid).is_some() {
-                *active_hero_uid_counts.entry(sp.uid).or_insert(0) += 1;
+            if hero_cfg.find_player(sp.uid).is_some() {
+                listed = true;
+                if matches!(sp.status, 1 | 4 | 7) {
+                    *active_hero_uid_counts.entry(sp.uid).or_insert(0) += 1;
+                }
             }
         }
+    }
+    if !listed && !owns_snapshots && let Some(lookup) = lookup {
+        lookup.remember(scanned.len());
     }
 
     guard.visit_counter += 1;
     let visit_stamp = guard.visit_counter;
     let is_new_tick = guard.last_counted_tick.get(&match_key).copied() != Some(match_tick);
-    // Only a configured hero in play uses the tick counter to pace counters and logs.
     if is_new_tick && !active_hero_uid_counts.is_empty() {
         guard.last_counted_tick.insert(match_key, match_tick);
     }
@@ -791,6 +687,7 @@ unsafe fn apply_hero_mode_to_match_inner(
     }
 
     let mut handled_heroes = Vec::<usize>::new();
+    let mut first_write = None;
 
     for sp in &scanned {
         let snap_key: PlayerSnapshotKey = (base, match_seed, sp.player_ptr as usize);
@@ -957,16 +854,20 @@ unsafe fn apply_hero_mode_to_match_inner(
             std::ptr::read_unaligned(sp.player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
         };
 
-        let snapshot = guard.snapshots.entry(snap_key).or_insert(HeroSnapshot {
-            uid: sp.uid,
-            orig_raw_flair: cur_raw_flair,
-            orig_ppm: cur_ppm,
-            orig_flair_rolled: cur_flair_rolled,
-            orig_drib_rolled: cur_drib_rolled,
-            orig_ft_rolled: cur_ft_rolled,
-            orig_salt: cur_salt,
-            last_refresh_tick,
-            salt_modified: false,
+        let snapshot = guard.snapshots.entry(snap_key).or_insert_with(|| {
+            scan::snapshot_created();
+            HeroSnapshot {
+                uid: sp.uid,
+                orig_raw_flair: cur_raw_flair,
+                last_raw_flair: None,
+                owned_ppm: 0,
+                orig_flair_rolled: cur_flair_rolled,
+                orig_drib_rolled: cur_drib_rolled,
+                orig_ft_rolled: cur_ft_rolled,
+                orig_salt: cur_salt,
+                last_refresh_tick,
+                salt_modified: false,
+            }
         });
 
         let my_goals = team_goals[sp.team_idx];
@@ -1039,32 +940,39 @@ unsafe fn apply_hero_mode_to_match_inner(
                 }
             }
 
-            if plan.any_field_changed && is_new_tick {
-                let total = HERO_BOOSTS.fetch_add(1, Ordering::Relaxed) + 1;
-                if plan.salt_locked_this_tick {
-                    HERO_SALT_LOCKS.fetch_add(1, Ordering::Relaxed);
-                }
-                if total == 1 || total % 200 == 0 {
-                    let msg = format!(
-                        "Hero Mode [{}] UID {} ({}) rolled={} drib={} ft={} raw_flair={} zone={} on_ball={} salt_lock={} (total_hero_boosts={total})",
-                        source.as_str(),
-                        sp.uid,
-                        resolved.preset.as_str(),
-                        plan.new_flair_rolled,
-                        plan.new_drib_rolled,
-                        plan.new_ft_rolled,
-                        plan.new_raw_flair,
-                        plan.zone_active,
-                        on_ball,
-                        plan.salt_locked_this_tick
-                    );
-                    emit_info(custom_logger, &msg);
+            if plan.any_field_changed {
+                first_write.get_or_insert((sp.uid, resolved.preset, plan, on_ball));
+                if is_new_tick {
+                    HERO_BOOSTS.fetch_add(1, Ordering::Relaxed);
+                    if plan.salt_locked_this_tick {
+                        HERO_SALT_LOCKS.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
     }
 
     guard.finish_visit(match_key, restore_only, runtime_active, visit_stamp);
+    if let Some((uid, preset, plan, on_ball)) = first_write
+        && guard.write_log.record(source)
+    {
+        let total = hero_boosts();
+        drop(guard);
+        let msg = format!(
+            "Hero Mode [{}] UID {} ({}) rolled={} drib={} ft={} raw_flair={} zone={} on_ball={} salt_lock={} (total_hero_boosts={total})",
+            source.as_str(),
+            uid,
+            preset.as_str(),
+            plan.new_flair_rolled,
+            plan.new_drib_rolled,
+            plan.new_ft_rolled,
+            plan.new_raw_flair,
+            plan.zone_active,
+            on_ball,
+            plan.salt_locked_this_tick
+        );
+        emit_info(custom_logger, &msg);
+    }
     handled_heroes
 }
 
@@ -1084,10 +992,51 @@ fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
     }
 }
 
+/// Executes Hero Mode (`observe` / `on`) and/or snapshot restoration on one `MATCH*`.
+///
+/// Returns the list of `MATCH_PLAYER*` addresses actively handled by Hero Mode (`HeroMode::On`)
+/// so Plan B Star Tiers (`flair_boost.rs`) skip those players and never overwrite or fight Hero Mode.
+/// In `HeroMode::Observe` or `HeroMode::Off`, returns an empty `Vec` so Star Tiers run normally!
+///
+/// # Safety
+/// Every pointer and field read/write is guarded by `VirtualQuery` (`range_readable` / `range_writable`).
+#[cfg(test)]
+pub unsafe fn apply_hero_mode_to_match(
+    match_ptr: *mut u8,
+    hero_cfg: &HeroConfig,
+    source: PlanBSource,
+    custom_logger: Option<&Logger>,
+) -> Vec<usize> {
+    // A run can leave tick or log entries without a snapshot (Observe, duplicate UIDs,
+    // an excluded goalkeeper or a failed writable-range check). With no snapshots anywhere,
+    // clearing the list or switching off leaves those entries until a later store visit or
+    // size-based pruning.
+    if !hero_cfg.is_runtime_active() && !has_active_snapshots() {
+        return Vec::new();
+    }
+    let mut _restored = 0usize;
+    unsafe {
+        apply_hero_mode_to_match_inner(
+            match_ptr,
+            hero_cfg,
+            None,
+            source,
+            false,
+            &mut _restored,
+            custom_logger,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    mod hookfix_tests;
+
     use super::*;
-    use crate::flair_boost::{MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET, MP_PA_OFFSET};
+    use crate::flair_boost::{
+        MATCH_AWAY_TEAM_OFFSET, MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET, MP_PA_OFFSET,
+        MP_STATUS_OFFSET, TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET,
+    };
     use fm27_tuner_core::{
         HERO_PPM_PMBM, HERO_PPM_PMOO, HERO_PPM_PMPO, HERO_PPM_PMTT, HeroArchetype, HeroPlayerEntry,
         HeroPresetKind,
@@ -1311,7 +1260,8 @@ mod tests {
         let mut snap = HeroSnapshot {
             uid: 9999,
             orig_raw_flair: 30,
-            orig_ppm: 0,
+            last_raw_flair: None,
+            owned_ppm: 0,
             orig_flair_rolled: 10,
             orig_drib_rolled: 4,
             orig_ft_rolled: 4,
@@ -1541,8 +1491,8 @@ mod tests {
             "A's snapshot must exist at P before P is reused"
         );
 
-        // The pool hands P to non-hero B (raw_flair 70, PMBM) without any restore in between.
-        let reused = make_hero_player(2001000002, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 10, 4, 3, 701);
+        let reused_ppm = HERO_PPM_PMBM | HERO_PPM_PMTT;
+        let reused = make_hero_player(2001000002, 1, 1, 20, 98, reused_ppm, 80, 20, 7, 5, 701);
         let p_before = players[0].as_ptr();
         players[0].copy_from_slice(&reused);
         assert_eq!(players[0].as_ptr(), p_before);
@@ -1551,8 +1501,8 @@ mod tests {
         let _ = unsafe {
             apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
         };
-        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 70);
-        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMBM);
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), reused_ppm);
         assert!(players[0] == reused, "B's buffer must stay byte-for-byte untouched");
         assert!(!match_has_snapshots((m.as_ptr() as usize, 0x0B50_0001)));
     }
@@ -1595,7 +1545,12 @@ mod tests {
             .expect("hero C must own the snapshot at P");
         assert_eq!(c_snap.uid, 2001000012);
         assert_eq!(c_snap.orig_raw_flair, 70);
-        assert_eq!(c_snap.orig_ppm, HERO_PPM_PMBM);
+        assert_eq!(c_snap.ppm_restore(read_u64(&players[0], MP_PPM_OFFSET)), Some(HERO_PPM_PMBM));
+        assert_eq!(c_snap.ppm_restore(HERO_PPM_PMBM), None);
+        assert_eq!(
+            c_snap.owned_ppm,
+            cfg.resolve_player(c_snap.uid).unwrap().spec.ppm_mask & !HERO_PPM_PMBM
+        );
 
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 3);
@@ -1726,9 +1681,8 @@ mod tests {
         let p_key = first_player_key(&m, 0x0B50_0007, &players);
         assert_eq!(snapshot_at(p_key).map(|s| s.uid), Some(2001000051));
 
-        // The pool hands P to goalkeeper G (GK position 20, raw_flair 70, PMBM). G takes the
-        // goalkeeper branch, which must not write A's baseline onto G.
-        let reused = make_hero_player(2001000052, 1, 20, 1, 70, HERO_PPM_PMBM, 80, 10, 4, 3, 761);
+        let reused_ppm = HERO_PPM_PMBM | HERO_PPM_PMTT;
+        let reused = make_hero_player(2001000052, 1, 20, 1, 98, reused_ppm, 80, 20, 7, 5, 761);
         players[0].copy_from_slice(&reused);
         set_tick(&mut m, 2);
         let handled = unsafe {
@@ -1743,7 +1697,8 @@ mod tests {
         HeroSnapshot {
             uid,
             orig_raw_flair,
-            orig_ppm: 0,
+            last_raw_flair: None,
+            owned_ppm: 0,
             orig_flair_rolled: 1,
             orig_drib_rolled: 1,
             orig_ft_rolled: 1,
@@ -1817,7 +1772,14 @@ mod tests {
     /// "dropped" check pass without a drop).
     fn plant_leaked_shadow_snapshot(p_key: PlayerSnapshotKey, uid: u32) {
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
-        guard.snapshots.insert(p_key, synthetic_snapshot(uid, 5));
+        guard.snapshots.insert(
+            p_key,
+            HeroSnapshot {
+                last_raw_flair: Some(40),
+                owned_ppm: HERO_PPM_PMOO,
+                ..synthetic_snapshot(uid, 5)
+            },
+        );
         guard.last_seen.insert((p_key.0, p_key.1), u64::MAX);
         guard.sync_flag();
     }
@@ -2357,7 +2319,8 @@ mod tests {
         HeroSnapshot {
             uid: 9998,
             orig_raw_flair: 30,
-            orig_ppm: 0,
+            last_raw_flair: None,
+            owned_ppm: 0,
             orig_flair_rolled: 10,
             orig_drib_rolled: 4,
             orig_ft_rolled: 4,
@@ -2776,6 +2739,7 @@ mod tests {
     fn take_probe() -> VisitProbe {
         VISIT_PROBE.with(|p| {
             p.replace(VisitProbe {
+                locks: 0,
                 scans: 0,
                 tick_counter_after_count: None,
             })
@@ -3187,7 +3151,10 @@ mod tests {
             let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
             guard.snapshots.insert(
                 (match_key.0, match_key.1, unseen.as_mut_ptr() as usize),
-                synthetic_snapshot(uid + 10, 5),
+                HeroSnapshot {
+                    last_raw_flair: Some(98),
+                    ..synthetic_snapshot(uid + 10, 5)
+                },
             );
             guard.warned_duplicates.insert((match_key.0, match_key.1, 77));
             guard.logged_observe.insert((match_key.0, match_key.1, 77));

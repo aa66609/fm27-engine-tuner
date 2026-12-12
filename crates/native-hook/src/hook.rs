@@ -5,7 +5,7 @@
 //! - Plan B-1 (watched fallback): `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`, 2-reg Win64 ABI)
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use fm27_tuner_core::{HeroConfig, LeverConfig, MatchScope};
@@ -860,7 +860,7 @@ fn run_plan_b_post_call(match_ptr: *mut u8, source: PlanBSource) {
             match_ptr,
             source,
             star_cfg.as_deref(),
-            hero_cfg.as_deref(),
+            hero_cfg.as_ref(),
             None,
         );
     }
@@ -881,7 +881,7 @@ pub unsafe fn apply_plan_b_post_call(
     match_ptr: *mut u8,
     source: PlanBSource,
     levers: Option<&LeverConfig>,
-    heroes: Option<&HeroConfig>,
+    heroes: Option<&Arc<HeroConfig>>,
     custom_logger: Option<&Logger>,
 ) {
     if match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
@@ -901,14 +901,7 @@ pub unsafe fn apply_plan_b_post_call(
     }
 
     let handled_heroes = if run_hero {
-        if let Some(hcfg) = heroes {
-            unsafe { hero_runtime::apply_hero_mode_to_match(match_ptr, hcfg, source, custom_logger) }
-        } else {
-            unsafe {
-                let _ = hero_runtime::restore_match_if_needed(match_ptr, custom_logger);
-            }
-            Vec::new()
-        }
+        unsafe { hero_runtime::apply_plan_b_heroes(match_ptr, heroes, source, custom_logger) }
     } else {
         Vec::new()
     };
@@ -2029,6 +2022,7 @@ mod tests {
         hero_on
             .players
             .push(HeroPlayerEntry::new(HERO_UID, HeroPresetKind::Overload));
+        let hero_on = Arc::new(hero_on);
 
         // Home team: one configured hero (low CA) and one natural T3 star (Plan B target).
         let make_players = || {
@@ -2107,7 +2101,7 @@ mod tests {
                 m2.as_mut_ptr(),
                 PlanBSource::B2Pressing,
                 Some(&watched_cfg),
-                Some(&hero_observe),
+                Some(&Arc::new(hero_observe)),
                 Some(&log),
             );
         }
@@ -2136,6 +2130,7 @@ mod tests {
         hero_on
             .players
             .push(HeroPlayerEntry::new(HERO_UID, HeroPresetKind::Overload));
+        let mut hero_on = Arc::new(hero_on);
         let mut players = vec![make_match_player(HERO_UID, 20, PPM_BIT_PMOO, 70, 5000, 15, 8)];
         let vanilla = players[0].clone();
         let (_home, _away, mut m) = make_match(&mut players, 0x5C0F_E011);
@@ -2147,7 +2142,7 @@ mod tests {
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "Hero Mode must boost first");
 
         // The last hero leaves heroes.cfg while `hero_mode on` stays: the next visit restores.
-        hero_on.players.clear();
+        Arc::make_mut(&mut hero_on).players.clear();
         set_match_tick(&mut m, 2);
         unsafe {
             apply_plan_b_post_call(m.as_mut_ptr(), PlanBSource::B2Pressing, None, Some(&hero_on), None);
