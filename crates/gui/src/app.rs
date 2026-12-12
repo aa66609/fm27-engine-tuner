@@ -5,9 +5,9 @@ use crate::engine::{
     is_speed_attr, trace_attr,
 };
 use crate::i18n::{
-    Lang, attr_name, category_name, match_scope_pill_label, match_scope_short_badge,
-    match_scope_toast, pick, preset_desc, preset_label, zoom_auto_toast, zoom_pill_tooltip,
-    zoom_toast,
+    HookRefusal, Lang, attr_name, category_name, incompatible_hook_message,
+    match_scope_pill_label, match_scope_short_badge, match_scope_toast, pick, preset_desc,
+    preset_label, zoom_auto_toast, zoom_pill_tooltip, zoom_toast,
 };
 use crate::model::{
     BuiltinPreset, KNOWN_ATTRS, LeverConfig, MatchScope, MixEntry, RemapRule, attr_category,
@@ -16,7 +16,7 @@ use crate::model::{
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder,
     discover_fm27_install, export_levers_to_path, inspect_fm27_dir, is_valid_fm27_dir,
-    normalize_fm27_dir, package_mod_zip, target_dir_has_incompatible_hook,
+    normalize_fm27_dir, package_mod_zip, target_dir_missing_hook_features,
 };
 use crate::profiles::{
     ImportError, MAX_PROFILE_NAME_CHARS, MAX_PROFILE_NOTE_CHARS, ParsedImport, SavedProfile,
@@ -224,6 +224,11 @@ impl EditState {
     }
 }
 
+/// `true` when the config leaves the game fully vanilla: no attribute rule and Star Flair off.
+fn mod_is_off(cfg: &LeverConfig) -> bool {
+    cfg.is_empty()
+}
+
 fn resolve_config_identity(
     cfg: &LeverConfig,
     profiles: &[SavedProfile],
@@ -245,7 +250,12 @@ fn resolve_config_identity(
         }
     }
     for preset in presets {
-        if cfg.has_same_rules(&LeverConfig::from_preset(preset)) {
+        // Attribute rules decide the preset, except that a config with Star Flair on is never
+        // "Vanilla Off" (that preset means the mod does nothing).
+        if preset == BuiltinPreset::VanillaOff && !mod_is_off(cfg) {
+            continue;
+        }
+        if cfg.has_same_attribute_rules(&LeverConfig::from_preset(preset)) {
             return (Some(preset), None, None);
         }
     }
@@ -462,9 +472,9 @@ impl TunerApp {
                         if startup_warn.is_none() {
                             let first = errs.first().cloned().unwrap_or_default();
                             startup_warn = Some(match startup_lang {
-                                Lang::ZhTw => format!("現有部署的 levers.cfg 含有無效規則（{first}），暫以預設方案開啟"),
-                                Lang::ZhCn => format!("现有部署的 levers.cfg 含有无效规则（{first}），暂以默认方案打开"),
-                                Lang::En => format!("Deployed levers.cfg has invalid syntax ({first}); opened with Balanced defaults"),
+                                Lang::ZhTw => format!("遊戲資料夾中現有的 levers.cfg 含有無效規則（{first}），暫以預設方案開啟"),
+                                Lang::ZhCn => format!("游戏文件夹中现有的 levers.cfg 含有无效规则（{first}），暂以默认方案打开"),
+                                Lang::En => format!("The levers.cfg in the game folder has invalid syntax ({first}); opened with Balanced defaults"),
                                 Lang::Ko => format!("설치된 levers.cfg에 잘못된 규칙이 있어 ({first}) 기본 밸런스로 열었습니다"),
                                 Lang::Ja => format!("既存の levers.cfg に無効な記述があるため（{first}）標準バランスで開きました"),
                             });
@@ -474,9 +484,9 @@ impl TunerApp {
                 Err(e) => {
                     if startup_warn.is_none() {
                         startup_warn = Some(match startup_lang {
-                            Lang::ZhTw => format!("無法讀取現有部署的 levers.cfg（{e}），暫以預設方案開啟"),
-                            Lang::ZhCn => format!("无法读取现有部署的 levers.cfg（{e}），暂以默认方案打开"),
-                            Lang::En => format!("Could not read deployed levers.cfg ({e}); opened with Balanced defaults"),
+                            Lang::ZhTw => format!("無法讀取遊戲資料夾中現有的 levers.cfg（{e}），暫以預設方案開啟"),
+                            Lang::ZhCn => format!("无法读取游戏文件夹中现有的 levers.cfg（{e}），暂以默认方案打开"),
+                            Lang::En => format!("Could not read the levers.cfg in the game folder ({e}); opened with Balanced defaults"),
                             Lang::Ko => format!("설치된 levers.cfg를 읽지 못해 ({e}) 기본 밸런스로 열었습니다"),
                             Lang::Ja => format!("既存の levers.cfg を読み込めないため（{e}）標準バランスで開きました"),
                         });
@@ -984,12 +994,8 @@ impl TunerApp {
     fn apply_preset(&mut self, preset: BuiltinPreset, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         self.push_undo();
-        let preserved_scope = self.config.scope;
-        let baseline = LeverConfig::from_preset(preset);
-        let mut cfg = baseline.clone();
-        cfg.scope = preserved_scope;
-        self.config = cfg;
-        self.baseline_config = baseline;
+        self.config = self.config.with_preset_rules(preset);
+        self.baseline_config = LeverConfig::from_preset(preset);
         self.active_preset = Some(preset);
         self.baseline_preset = Some(preset);
         self.active_profile_id = None;
@@ -1002,6 +1008,13 @@ impl TunerApp {
             Lang::En => format!("Applied \"{lbl}\": {note}"),
             Lang::Ko => format!("\"{lbl}\" 적용됨: {note}"),
             Lang::Ja => format!("「{lbl}」を適用：{note}"),
+        };
+        // The preset does not own Star Flair, so say when it stays on (e.g. after Vanilla Off).
+        let msg = if self.config.star_flair.is_enabled() {
+            let note = crate::i18n::star_flair_stays_on_note(self.config.star_flair.mode, self.lang);
+            format!("{msg}{note}")
+        } else {
+            msg
         };
         self.set_toast(ToastKind::Success, msg, None);
         cx.notify();
@@ -1077,11 +1090,11 @@ impl TunerApp {
         } else {
             let extra = n - 1;
             match lang {
-                Lang::ZhTw => format!("{first}（另有 {extra} 項警示，詳見修改摘要／部署視窗）"),
-                Lang::ZhCn => format!("{first}（另有 {extra} 项警示，详见修改摘要／部署窗口）"),
-                Lang::En => format!("{first} (+{extra} more; see Summary / Deploy)"),
-                Lang::Ko => format!("{first} (외 {extra}건 — 변경 요약/배포 창 참고)"),
-                Lang::Ja => format!("{first}（他 {extra} 件・変更要約／導入画面を参照）"),
+                Lang::ZhTw => format!("{first}（另有 {extra} 項警示，詳見修改摘要／「套用至 FM27」視窗）"),
+                Lang::ZhCn => format!("{first}（另有 {extra} 项警示，详见修改摘要／「应用至 FM27」窗口）"),
+                Lang::En => format!("{first} (+{extra} more; see Summary / Apply to FM27)"),
+                Lang::Ko => format!("{first} (외 {extra}건 — 변경 요약/FM27에 적용 창 참고)"),
+                Lang::Ja => format!("{first}（他 {extra} 件・変更要約／「FM27へ反映」画面を参照）"),
             }
         }
     }
@@ -1219,14 +1232,9 @@ impl TunerApp {
         else {
             return;
         };
-        if target_dir_has_incompatible_hook(&path, &p.cfg_text) {
-            let msg = self.t(
-                "尚未寫入設定檔：目標資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，請先關閉 FM27 並使用「部署至 FM27」更新插件 DLL",
-                "尚未写入配置文件：目标文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，请先关闭 FM27 并使用「部署至 FM27」更新插件 DLL",
-                "Config file was not written: fm27_engine_hook.dll in the selected folder is an older version without Watched Only support. Close FM27 and run Deploy to FM27 first to update the plugin DLL.",
-                "설정 파일을 쓰지 않았습니다: 선택한 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 'FM27 배포'로 플러그인 DLL을 업데이트하세요.",
-                "設定ファイルは書き込まれませんでした：選択フォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版です。先に FM27 を終了し「FM27へ導入」で DLL を更新してください。",
-            );
+        let missing = target_dir_missing_hook_features(&path, &p.cfg_text);
+        if !missing.is_empty() {
+            let msg = incompatible_hook_message(self.lang, HookRefusal::ExportProfileCfg, &missing);
             self.set_toast(ToastKind::Error, msg, path.parent().map(PathBuf::from));
             cx.notify();
             return;
@@ -1238,7 +1246,7 @@ impl TunerApp {
                     Lang::ZhCn => format!("已导出 {fname}（放入 FM27 的 FM27EngineTuner 文件夹时请改名为 levers.cfg）"),
                     Lang::En => format!("Exported {fname} (rename to levers.cfg when placing in FM27's FM27EngineTuner folder)"),
                     Lang::Ko => format!("{fname} 내보내기 완료 (FM27 FM27EngineTuner 폴더에 넣을 때 levers.cfg로 변경)"),
-                    Lang::Ja => format!("{fname} を出力しました（FM27 導入時は levers.cfg にリネームしてください）"),
+                    Lang::Ja => format!("{fname} を出力しました（FM27 へ反映する時は levers.cfg にリネームしてください）"),
                 };
                 self.set_toast(ToastKind::Success, msg, Some(out));
             }
@@ -1550,14 +1558,9 @@ impl TunerApp {
             return;
         };
         let text = self.config.serialize();
-        if target_dir_has_incompatible_hook(&out_path, &text) {
-            let msg = self.t(
-                "尚未寫入 levers.cfg：目標資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，請先關閉 FM27 並使用「部署至 FM27」更新插件 DLL",
-                "尚未写入 levers.cfg：目标文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，请先关闭 FM27 并使用「部署至 FM27」更新插件 DLL",
-                "levers.cfg was not written: fm27_engine_hook.dll in the selected folder is an older version without Watched Only support. Close FM27 and run Deploy to FM27 first to update the plugin DLL.",
-                "levers.cfg를 쓰지 않았습니다: 선택한 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 'FM27 배포'로 플러그인 DLL을 업데이트하세요.",
-                "levers.cfg は書き込まれませんでした：選択フォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版です。先に FM27 を終了し「FM27へ導入」で DLL を更新してください。",
-            );
+        let missing = target_dir_missing_hook_features(&out_path, &text);
+        if !missing.is_empty() {
+            let msg = incompatible_hook_message(self.lang, HookRefusal::ExportLevers, &missing);
             self.set_toast(ToastKind::Error, msg, out_path.parent().map(PathBuf::from));
             cx.notify();
             return;
@@ -1709,24 +1712,15 @@ impl TunerApp {
         match deploy_to_fm27_folder(&self.mod_status.origin, &text, &game_dir) {
             Ok(outcome) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
-                if outcome.hook_lacks_scope_support {
-                    let msg = if outcome.skipped_locked_dlls {
-                        self.t(
-                            "尚未寫入 levers.cfg：舊版 fm27_engine_hook.dll（不支援「僅觀看比賽」）正被執行中的 FM27 鎖定或為唯讀而未覆寫，請先關閉 FM27（或解除唯讀）後再次點擊「確認部署」以更新 DLL",
-                            "尚未写入 levers.cfg：旧版 fm27_engine_hook.dll（不支持「仅观看比赛」）正被运行中的 FM27 锁定或为只读而未覆写，请先关闭 FM27（或解除只读）后再次点击「确认部署」以更新 DLL",
-                            "levers.cfg was not written: the existing older fm27_engine_hook.dll (without Watched Only support) is locked by a running FM27 process or read-only. Close FM27 (or clear read-only) and click Deploy Now again to update the DLL.",
-                            "levers.cfg를 쓰지 않았습니다: '관전 경기만'을 지원하지 않는 구버전 fm27_engine_hook.dll이 실행 중인 FM27에 잠겨 있거나 읽기 전용입니다. FM27을 종료(또는 읽기 전용 해제)한 뒤 '배포 실행'을 다시 클릭하세요.",
-                            "levers.cfg は書き込まれませんでした：「観戦試合のみ」未対応の旧版 fm27_engine_hook.dll が起動中の FM27 によりロック中または読み取り専用です。FM27 を終了（または読み取り専用解除）後、再度「導入を実行」を押してください。",
-                        )
+                if !outcome.hook_missing_features.is_empty() {
+                    let at = if outcome.skipped_locked_dlls {
+                        HookRefusal::DeployLocked
+                    } else if outcome.wrote_dlls {
+                        HookRefusal::DeployOldSource
                     } else {
-                        self.t(
-                            "尚未寫入 levers.cfg：遊戲資料夾內的 fm27_engine_hook.dll 為不支援「僅觀看比賽」的舊版，且目前開發建置未內嵌新版 DLL（請以 scripts/build-release.ps1 建置完整版後再部署）",
-                            "尚未写入 levers.cfg：游戏文件夹内的 fm27_engine_hook.dll 为不支持「仅观看比赛」的旧版，且当前开发构建未内嵌新版 DLL（请以 scripts/build-release.ps1 构建完整版后再部署）",
-                            "levers.cfg was not written: the existing fm27_engine_hook.dll in the game folder is an older build without Watched Only support, and this dev build does not bundle DLLs (build with scripts/build-release.ps1).",
-                            "levers.cfg를 쓰지 않았습니다: 게임 폴더의 fm27_engine_hook.dll이 '관전 경기만'을 지원하지 않는 구버전이며 이 개발 빌드에는 DLL이 포함되어 있지 않습니다 (scripts/build-release.ps1로 빌드하세요).",
-                            "levers.cfg は書き込まれませんでした：ゲームフォルダ内の fm27_engine_hook.dll が「観戦試合のみ」未対応の旧版であり、この開発ビルドには DLL が同梱されていません（scripts/build-release.ps1 でビルドしてください）。",
-                        )
+                        HookRefusal::DeployUnbundled
                     };
+                    let msg = incompatible_hook_message(self.lang, at, &outcome.hook_missing_features);
                     self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir));
                     cx.notify();
                     return;
@@ -1740,38 +1734,38 @@ impl TunerApp {
                 self.has_deployed_or_exported = true;
                 if outcome.skipped_locked_dlls {
                     let msg = self.t(
-                        "已更新 levers.cfg（比賽間熱重載生效），但舊版插件 DLL 正被執行中的 FM27 鎖定或為唯讀而未覆寫；請關閉 FM27 後再次部署以更新 DLL",
-                        "已更新 levers.cfg（比赛间热重载生效），但旧版插件 DLL 正被运行中的 FM27 锁定或为只读而未覆写；请关闭 FM27 后再次部署以更新 DLL",
-                        "Updated levers.cfg (hot-reload active), but existing plugin DLL(s) are locked by a running FM27 process or read-only. Close FM27 and deploy again to update the DLLs.",
-                        "levers.cfg는 업데이트되었습니다(핫 리로드 반영). 다만 기존 플러그인 DLL이 실행 중인 FM27에 잠겨 있거나 읽기 전용이라 덮어쓰지 못했습니다. FM27 종료 후 다시 배포하세요.",
-                        "levers.cfg は更新されました（ホットリロード有効）が、既存のプラグイン DLL が起動中の FM27 によりロック中または読み取り専用のため未更新です。FM27 終了後に再導入してください。",
+                        "已更新 levers.cfg（比賽間熱重載生效），但舊版引擎外掛 DLL 正被執行中的 FM27 鎖定或為唯讀而未覆寫；請關閉 FM27 後再次「套用至 FM27」以更新 DLL",
+                        "已更新 levers.cfg（比赛间热重载生效），但旧版引擎插件 DLL 正被运行中的 FM27 锁定或为只读而未覆写；请关闭 FM27 后再次「应用至 FM27」以更新 DLL",
+                        "Updated levers.cfg (hot-reload active), but the existing Match Plugin DLL(s) are locked by a running FM27 process or read-only. Close FM27 and run Apply to FM27 again to update the DLLs.",
+                        "levers.cfg는 업데이트되었습니다(핫 리로드 반영). 다만 기존 매치 플러그인 DLL이 실행 중인 FM27에 잠겨 있거나 읽기 전용이라 덮어쓰지 못했습니다. FM27 종료 후 다시 'FM27에 적용'을 실행하세요.",
+                        "levers.cfg は更新されました（ホットリロード有効）が、既存の試合プラグイン DLL が起動中の FM27 によりロック中または読み取り専用のため未更新です。FM27 終了後に再度「FM27へ反映」を実行してください。",
                     );
                     self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
                 } else if !outcome.plugin_installed {
                     let msg = self.t(
-                        "已寫入 levers.cfg 至 FM27EngineTuner/，但此原始碼開發版未內嵌插件 DLL（請以 --features bundle-plugin 建置完整版）",
-                        "已写入 levers.cfg 至 FM27EngineTuner/，但此源码开发版未内嵌插件 DLL（请以 --features bundle-plugin 构建完整版）",
-                        "Wrote levers.cfg to FM27EngineTuner/, but plugin DLLs are not embedded in this dev build (build with --features bundle-plugin)",
-                        "FM27EngineTuner/에 levers.cfg를 저장했지만 개발 빌드에는 플러그인 DLL이 미포함됨 (--features bundle-plugin으로 빌드 필요)",
+                        "已寫入 levers.cfg 至 FM27EngineTuner/，但此原始碼開發版未內嵌引擎外掛 DLL（請以 --features bundle-plugin 建置完整版）",
+                        "已写入 levers.cfg 至 FM27EngineTuner/，但此源码开发版未内嵌引擎插件 DLL（请以 --features bundle-plugin 构建完整版）",
+                        "Wrote levers.cfg to FM27EngineTuner/, but Match Plugin DLLs are not embedded in this dev build (build with --features bundle-plugin)",
+                        "FM27EngineTuner/에 levers.cfg를 저장했지만 개발 빌드에는 매치 플러그인 DLL이 미포함됨 (--features bundle-plugin으로 빌드 필요)",
                         "FM27EngineTuner/ へ levers.cfg を書込みましたが開発版のため DLL 未同梱です（--features bundle-plugin でビルドしてください）",
                     );
                     self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
                 } else if !outcome.has_bepinex_core {
                     let msg = self.t(
-                        "已部署至 BepInEx/plugins/FM27EngineTuner/，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入插件",
-                        "已部署至 BepInEx/plugins/FM27EngineTuner/，但尚未在游戏目录检测到 BepInEx 6 (IL2CPP)；请先安装 BepInEx 6 才能在游戏内加载插件",
-                        "Deployed to BepInEx/plugins/FM27EngineTuner/, but BepInEx 6 (IL2CPP) was not detected in the game root. Install BepInEx 6 IL2CPP so FM27 loads the plugin.",
-                        "BepInEx/plugins/FM27EngineTuner/에 배포되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
+                        "已套用至 BepInEx/plugins/FM27EngineTuner/，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入引擎外掛",
+                        "已应用至 BepInEx/plugins/FM27EngineTuner/，但尚未在游戏目录检测到 BepInEx 6 (IL2CPP)；请先安装 BepInEx 6 才能在游戏内加载引擎插件",
+                        "Applied to BepInEx/plugins/FM27EngineTuner/, but BepInEx 6 (IL2CPP) was not detected in the game root. Install BepInEx 6 IL2CPP so FM27 loads the Match Plugin.",
+                        "BepInEx/plugins/FM27EngineTuner/에 적용되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
                         "BepInEx/plugins/FM27EngineTuner/ へ配置しましたが、ゲームフォルダに BepInEx 6 (IL2CPP) が未検出です。読み込みには BepInEx 6 の導入が必要です。",
                     );
                     self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
                 } else {
                     let msg = self.t(
-                        "已部署至 BepInEx/plugins/FM27EngineTuner/ · 比賽間自動熱重載生效，首次安裝請重開 FM27",
-                        "已部署至 BepInEx/plugins/FM27EngineTuner/ · 比赛间自动热重载生效，首次安装请重开 FM27",
-                        "Deployed to BepInEx/plugins/FM27EngineTuner/ — hot-reloads between matches (restart FM27 on first install)",
-                        "BepInEx/plugins/FM27EngineTuner/ 배포 완료 — 경기 간 자동 핫 리로드 (최초 설치 시 FM27 재시작)",
-                        "BepInEx/plugins/FM27EngineTuner/ へ導入済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
+                        "已套用至 BepInEx/plugins/FM27EngineTuner/ · 比賽間自動熱重載生效，首次安裝請重開 FM27",
+                        "已应用至 BepInEx/plugins/FM27EngineTuner/ · 比赛间自动热重载生效，首次安装请重开 FM27",
+                        "Applied to BepInEx/plugins/FM27EngineTuner/ — hot-reloads between matches (restart FM27 on first install)",
+                        "BepInEx/plugins/FM27EngineTuner/ 적용 완료 — 경기 간 자동 핫 리로드 (최초 설치 시 FM27 재시작)",
+                        "BepInEx/plugins/FM27EngineTuner/ へ反映済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
                     );
                     if rep.warnings.is_empty() {
                         self.set_toast(ToastKind::Success, msg, Some(outcome.plugin_dir));
@@ -1799,11 +1793,11 @@ impl TunerApp {
         }
         if !self.mod_status.has_plugin_dlls() {
             let msg = self.t(
-                "此原始碼開發建置未內嵌插件 DLL，無法打包完整 Mod .zip（請先以 scripts/build-release.ps1 建置，或改用「匯出 levers.cfg」）",
-                "此源码开发构建未内嵌插件 DLL，无法打包完整 Mod .zip（请先以 scripts/build-release.ps1 构建，或改用「导出 levers.cfg」）",
-                "Plugin DLLs are not bundled in this source-only build. Run scripts/build-release.ps1 (or --features bundle-plugin) to package a full Mod .zip, or use Export levers.cfg.",
-                "이 개발 빌드에는 플러그인 DLL이 포함되어 있지 않아 Mod .zip을 생성할 수 없습니다 (scripts/build-release.ps1로 빌드하거나 levers.cfg 내보내기 사용).",
-                "この開発ビルドにはプラグイン DLL が同梱されていないため Mod .zip を作成できません（scripts/build-release.ps1 でビルドするか levers.cfg 出力を使用）。",
+                "此原始碼開發建置未內嵌引擎外掛 DLL，無法打包完整 Mod .zip（請先以 scripts/build-release.ps1 建置，或改用「匯出 levers.cfg」）",
+                "此源码开发构建未内嵌引擎插件 DLL，无法打包完整 Mod .zip（请先以 scripts/build-release.ps1 构建，或改用「导出 levers.cfg」）",
+                "Match Plugin DLLs are not bundled in this source-only build. Run scripts/build-release.ps1 (or --features bundle-plugin) to package a full Mod .zip, or use Export levers.cfg.",
+                "이 개발 빌드에는 매치 플러그인 DLL이 포함되어 있지 않아 Mod .zip을 생성할 수 없습니다 (scripts/build-release.ps1로 빌드하거나 levers.cfg 내보내기 사용).",
+                "この開発ビルドには試合プラグイン DLL が同梱されていないため Mod .zip を作成できません（scripts/build-release.ps1 でビルドするか levers.cfg 出力を使用）。",
             );
             self.set_toast(ToastKind::Warning, msg, None);
             cx.notify();
@@ -2572,8 +2566,8 @@ impl TunerApp {
             self.t("與原版相同", "与原版相同", "Vanilla FM27", "순정 원판", "バニラ同等")
         };
 
-        let scope_diff = usize::from(self.config.scope != self.baseline_config.scope);
-        let diff_n = self.config.modified_channel_count(&self.baseline_config) + scope_diff;
+        let diff_n = self.config.modified_channel_count(&self.baseline_config)
+            + self.config.setting_diff_count(&self.baseline_config);
         let prof_n = self.profiles.len();
         let has_active_prof = self.active_profile_id.is_some();
         let watched_only = self.config.scope == MatchScope::WatchedOnly;
@@ -4363,9 +4357,10 @@ impl TunerApp {
         let dirty = !self.config.has_same_config(&self.saved_config);
         let ch_n = self.config.active_channel_count();
         let r_n = self.config.active_rule_count();
-        let scope_changed = self.config.scope != self.baseline_config.scope;
+        let mod_off = mod_is_off(&self.config);
         let prof_edited = self.active_profile_id.is_some()
-            && (self.config.modified_channel_count(&self.baseline_config) > 0 || scope_changed);
+            && (self.config.modified_channel_count(&self.baseline_config) > 0
+                || self.config.setting_diff_count(&self.baseline_config) > 0);
 
         let badge_txt = match &self.fm27_info {
             Some(info) => {
@@ -4406,19 +4401,19 @@ impl TunerApp {
                 (Lang::Ja, true) => format!("プリセット「{nm}」（編集済）"),
                 (Lang::Ja, false) => format!("プリセット「{nm}」"),
             }
-        } else if ch_n == 0 && dirty {
+        } else if mod_off && dirty {
             self.t(
-                "已選原版關閉（尚未部署至 FM27）",
-                "已选原版关闭（尚未部署至 FM27）",
-                "Mod off selected (pending deploy)",
-                "모드 끄기 선택됨 (FM27 미배포)",
+                "已選原版關閉（尚未套用至 FM27）",
+                "已选原版关闭（尚未应用至 FM27）",
+                "Mod off selected (not applied to FM27 yet)",
+                "모드 끄기 선택됨 (FM27 미적용)",
                 "Mod オフ選択中（FM27 未反映）",
             ).to_string()
         } else if dirty {
             self.t("有變更尚未匯出", "有变更尚未导出", "Unsaved changes", "내보내지 않은 변경 있음", "未出力の変更あり").to_string()
         } else if !self.has_deployed_or_exported {
-            self.t("尚未部署至 FM27", "尚未部署至 FM27", "Ready to deploy", "FM27 배포 대기 중", "FM27 未導入").to_string()
-        } else if ch_n == 0 {
+            self.t("尚未套用至 FM27", "尚未应用至 FM27", "Not applied to FM27 yet", "FM27에 적용 전", "FM27 未反映").to_string()
+        } else if mod_off {
             self.t(
                 "模組停用（levers.cfg 為空）",
                 "模组停用（levers.cfg 为空）",
@@ -4549,7 +4544,7 @@ impl TunerApp {
                     ))
                     .child(self.render_bot_sec(
                         "bot-deploy",
-                        self.t("部署至 FM27", "部署至 FM27", "Deploy to FM27", "FM27 배포", "FM27へ導入"),
+                        fm27_tuner_core::vocab::deploy_action(self.lang),
                         cx.listener(|this, _, _, cx| {
                             this.commit_active_edit_buffer();
                             this.modal = Some(OpenModal::DeployConfirm(this.config.scope));
@@ -5015,6 +5010,39 @@ mod tests {
             _ => import_save_name.as_str(),
         };
         assert_eq!(displayed, "New");
+    }
+
+    #[test]
+    fn star_only_config_is_not_mod_off_and_keeps_its_preset_identity() {
+        let star_only = LeverConfig::parse_strict("star_flair_mode plan_a\n").unwrap();
+        assert!(!mod_is_off(&star_only), "Star Flair alone is an active mod");
+        assert!(mod_is_off(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
+        // Mode off with a custom tier line does nothing in game.
+        let tier_only =
+            LeverConfig::parse_strict("star_flair_tier 2 150 7000 and 80 79 86 62 PMtt\n").unwrap();
+        assert!(mod_is_off(&tier_only));
+        assert!(!mod_is_off(&LeverConfig::balanced()));
+
+        // A preset owns only the attribute rules: Balanced rules + Star is still Balanced,
+        // just like Balanced rules + `scope watched_only`.
+        let mut bal_star = LeverConfig::balanced();
+        bal_star.star_flair.mode = crate::model::StarFlairMode::PlanBAuto;
+        assert_eq!(resolve_config_identity(&bal_star, &[]).0, Some(BuiltinPreset::Balanced));
+        // A Star-only config has no attribute rules but is not "Vanilla Off".
+        assert_eq!(resolve_config_identity(&star_only, &[]).0, None);
+        // Scope-only (no rules) is still Vanilla Off: scope gates only mix/remap.
+        let scope_only = LeverConfig::parse_strict("scope watched_only\n").unwrap();
+        assert_eq!(resolve_config_identity(&scope_only, &[]).0, Some(BuiltinPreset::VanillaOff));
+        // ...and an exact saved profile still wins over the preset.
+        let saved = SavedProfile {
+            id: "p-star".to_string(),
+            name: "BalStar".to_string(),
+            note: String::new(),
+            cfg_text: bal_star.serialize(),
+            updated_unix: 0,
+        };
+        let (p, pid, _) = resolve_config_identity(&bal_star, &[saved]);
+        assert_eq!((p, pid.as_deref()), (None, Some("p-star")));
     }
 
     #[test]

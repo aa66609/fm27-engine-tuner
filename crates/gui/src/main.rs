@@ -7,6 +7,7 @@ mod engine_i18n;
 mod i18n;
 mod model;
 mod packager;
+mod pe_exports;
 mod profiles;
 mod settings;
 mod tokens;

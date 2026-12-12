@@ -1,4 +1,6 @@
 use crate::model::{AttrCategory, BuiltinPreset, MatchScope, PlainDiff, PlainDiffKind};
+use crate::packager::HookFeature;
+use fm27_tuner_core::vocab;
 pub use fm27_tuner_core::{Lang, attr_name};
 
 /// Compiler-checked 5-language inline selector.
@@ -237,7 +239,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "融入技术、平衡与才华，让脚下细腻的球员过人更有威胁，不再被体能型边锋完全取代。",
                 "Technique, Balance and Flair now power Dribbling, so skilful players beat their man instead of losing out to athletic wingers.",
                 "개인기·균형 감각·천재성이 드리블을 뒷받침해, 피지컬형 윙어에게 밀리지 않고 기술로 수비를 제칩니다.",
-                "テクニック・バランス・ひらめきがドリブルを支え、身体能力重視のウインガーに埋もれず技術で相手を剥がせます。",
+                "テクニック・バランス・直観力がドリブルを支え、身体能力重視のウインガーに埋もれず技術で相手を剥がせます。",
             ),
         ),
         // Finishing
@@ -598,7 +600,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "本身数值与原版相同，默认以 5% 的比重辅助盘带。",
                 "Its own value matches vanilla. By default it contributes 5% to Dribbling.",
                 "천재성 자체는 순정과 동일하며, 기본 설정에서 드리블 채널에 5% 비중으로 기여합니다.",
-                "ひらめき自体はバニラと同一で、初期設定ではドリブルへ 5% 寄与します。",
+                "直観力自体はバニラと同一で、初期設定ではドリブルへ 5% 寄与します。",
             ),
         ),
         // Off The Ball
@@ -1158,24 +1160,7 @@ pub fn zoom_auto_toast(lang: Lang, enabled: bool) -> &'static str {
 
 /// Compact topbar pill label for the active `MatchScope`.
 pub fn match_scope_pill_label(scope: MatchScope, lang: Lang) -> &'static str {
-    match scope {
-        MatchScope::All => pick(
-            lang,
-            "全部完整比賽",
-            "全部完整比赛",
-            "All Full Matches",
-            "전체 경기",
-            "全フル試合",
-        ),
-        MatchScope::WatchedOnly => pick(
-            lang,
-            "僅觀看比賽",
-            "仅观看比赛",
-            "Watched Only",
-            "관전 경기만",
-            "観戦試合のみ",
-        ),
-    }
+    vocab::match_scope_name(scope, lang)
 }
 
 /// Short status/meta badge label when `MatchScope::WatchedOnly` is active.
@@ -1227,26 +1212,145 @@ pub fn match_scope_toast(scope: MatchScope, lang: Lang) -> &'static str {
     match scope {
         MatchScope::All => pick(
             lang,
-            "已切換為「全部完整比賽」：所有 Full Detail 比賽（含背景 AI vs AI）皆會套用設定（記得部署至 FM27）",
-            "已切换为「全部完整比赛」：所有 Full Detail 比赛（含后台 AI vs AI）都会应用设置（记得部署至 FM27）",
-            "Scope: All Full Matches — all Full Detail matches (incl. background AI vs AI) receive remaps (deploy to apply)",
-            "적용 범위: 전체 경기 — 백그라운드 AI vs AI 포함 모든 Full Detail 경기에 적용됩니다 (배포 필요)",
-            "適用範囲：全フル試合 — 背景の AI vs AI を含むすべての Full Detail 試合に適用されます（導入で反映）",
+            "已切換為「所有比賽」：所有 Full Detail 比賽（含背景 AI vs AI）皆會套用設定（記得「套用至 FM27」）",
+            "已切换为「所有比赛」：所有 Full Detail 比赛（含后台 AI vs AI）都会应用设置（记得「应用至 FM27」）",
+            "Scope: All Matches — all Full Detail matches (incl. background AI vs AI) receive remaps (use Apply to FM27 to take effect)",
+            "적용 범위: 모든 경기 — 백그라운드 AI vs AI 포함 모든 Full Detail 경기에 적용됩니다 ('FM27에 적용' 필요)",
+            "適用範囲：すべての試合 — 背景の AI vs AI を含むすべての Full Detail 試合に適用されます（「FM27へ反映」で反映）",
         ),
         MatchScope::WatchedOnly => pick(
             lang,
-            "已切換為「僅觀看比賽」：背景 Full Detail AI vs AI 維持原版，僅套用於你進入觀看的比賽（記得部署至 FM27）",
-            "已切换为「仅观看比赛」：后台 Full Detail AI vs AI 保持原版，仅应用于你进入观看的比赛（记得部署至 FM27）",
-            "Scope: Watched Only — background Full Detail AI vs AI stays vanilla; only live/watched matches are remapped (deploy to apply)",
-            "적용 범위: 관전 경기만 — 백그라운드 Full Detail AI vs AI는 원판 유지, 직접 관전하는 경기만 적용됩니다 (배포 필요)",
-            "適用範囲：観戦試合のみ — 背景の Full Detail AI vs AI はバニラ維持、観戦する試合のみ適用されます（導入で反映）",
+            "已切換為「僅觀看比賽」：背景 Full Detail AI vs AI 維持原版，僅套用於你進入觀看的比賽（記得「套用至 FM27」）",
+            "已切换为「仅观看比赛」：后台 Full Detail AI vs AI 保持原版，仅应用于你进入观看的比赛（记得「应用至 FM27」）",
+            "Scope: Watched Only — background Full Detail AI vs AI stays vanilla; only live/watched matches are remapped (use Apply to FM27 to take effect)",
+            "적용 범위: 관전 경기만 — 백그라운드 Full Detail AI vs AI는 원판 유지, 직접 관전하는 경기만 적용됩니다 ('FM27에 적용' 필요)",
+            "適用範囲：観戦試合のみ — 背景の Full Detail AI vs AI はバニラ維持、観戦する試合のみ適用されます（「FM27へ反映」で反映）",
         ),
+    }
+}
+
+/// "<Star Flair> <mode>" for change summaries; config-only modes show the feature name alone.
+pub fn star_flair_with_mode(mode: crate::model::StarFlairMode, lang: Lang) -> String {
+    let feature = vocab::star_flair_feature_name(lang);
+    match vocab::star_flair_mode_name(mode, lang) {
+        Some(name) => format!("{feature} {name}"),
+        None => feature.to_string(),
+    }
+}
+
+/// Toast suffix when a preset leaves Star Flair on.
+pub fn star_flair_stays_on_note(mode: crate::model::StarFlairMode, lang: Lang) -> String {
+    let feature = vocab::star_flair_feature_name(lang);
+    match (vocab::star_flair_mode_name(mode, lang), lang) {
+        (Some(name), Lang::ZhTw) => format!("（{feature}仍開啟：{name}）"),
+        (Some(name), Lang::ZhCn) => format!("（{feature}仍开启：{name}）"),
+        (Some(name), Lang::En) => format!(" ({feature} stays on: {name})"),
+        (Some(name), Lang::Ko) => format!(" ({feature} 유지: {name})"),
+        (Some(name), Lang::Ja) => format!("（{feature}は有効のまま：{name}）"),
+        (None, Lang::ZhTw) => format!("（{feature}仍開啟）"),
+        (None, Lang::ZhCn) => format!("（{feature}仍开启）"),
+        (None, Lang::En) => format!(" ({feature} stays on)"),
+        (None, Lang::Ko) => format!(" ({feature} 유지)"),
+        (None, Lang::Ja) => format!("（{feature}は有効のまま）"),
+    }
+}
+
+/// Confirm button of the Apply to FM27 dialog (quoted by the refusal messages).
+pub fn apply_now_label(lang: Lang) -> &'static str {
+    pick(lang, "確認套用", "确认应用", "Apply Now", "적용 실행", "反映を実行")
+}
+
+/// Name of a `levers.cfg` feature an older hook DLL does not understand.
+pub fn hook_feature_label(f: HookFeature, lang: Lang) -> &'static str {
+    match f {
+        HookFeature::MatchScope => match_scope_pill_label(MatchScope::WatchedOnly, lang),
+        HookFeature::StarFlair => vocab::star_flair_feature_name(lang),
+    }
+}
+
+/// Where an older hook DLL stopped a config write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookRefusal {
+    /// Exporting a saved profile as `.cfg` into a folder that holds an older hook.
+    ExportProfileCfg,
+    /// Exporting `levers.cfg` into a folder that holds an older hook.
+    ExportLevers,
+    /// Deploying while the older hook in the game folder is locked or read-only.
+    DeployLocked,
+    /// Deploying from a build without bundled DLLs next to an older hook.
+    DeployUnbundled,
+    /// Deploying from a mod source whose own hook DLL is the older one.
+    DeployOldSource,
+}
+
+/// Error toast when `levers.cfg` was not written because the hook DLL next to it lacks
+/// `missing` (it would reject the whole file).
+pub fn incompatible_hook_message(lang: Lang, at: HookRefusal, missing: &[HookFeature]) -> String {
+    let sep = pick(lang, "、", "、", " and ", "', '", "・");
+    let feat = missing
+        .iter()
+        .map(|&f| hook_feature_label(f, lang))
+        .collect::<Vec<_>>()
+        .join(sep);
+    let apply = vocab::deploy_action(lang);
+    let plugin = vocab::engine_plugin_name(lang);
+    let now = apply_now_label(lang);
+    match (at, lang) {
+        (HookRefusal::ExportProfileCfg, Lang::ZhTw) => format!("尚未寫入設定檔：目標資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請先關閉 FM27 並使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportProfileCfg, Lang::ZhCn) => format!("尚未写入配置文件：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请先关闭 FM27 并使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportProfileCfg, Lang::En) => format!("Config file was not written: the {plugin} (fm27_engine_hook.dll) in the selected folder is an older version without {feat} support. Close FM27 and run {apply} first to update the {plugin}."),
+        (HookRefusal::ExportProfileCfg, Lang::Ko) => format!("설정 파일을 쓰지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
+        (HookRefusal::ExportProfileCfg, Lang::Ja) => format!("設定ファイルは書き込まれませんでした：選択フォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。先に FM27 を終了し「{apply}」で{plugin}を更新してください。"),
+        (HookRefusal::ExportLevers, Lang::ZhTw) => format!("尚未寫入 levers.cfg：目標資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請先關閉 FM27 並使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportLevers, Lang::ZhCn) => format!("尚未写入 levers.cfg：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请先关闭 FM27 并使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportLevers, Lang::En) => format!("levers.cfg was not written: the {plugin} (fm27_engine_hook.dll) in the selected folder is an older version without {feat} support. Close FM27 and run {apply} first to update the {plugin}."),
+        (HookRefusal::ExportLevers, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
+        (HookRefusal::ExportLevers, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択フォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。先に FM27 を終了し「{apply}」で{plugin}を更新してください。"),
+        (HookRefusal::DeployLocked, Lang::ZhTw) => format!("尚未寫入 levers.cfg：舊版{plugin}（fm27_engine_hook.dll，不支援「{feat}」）正被執行中的 FM27 鎖定或為唯讀而未覆寫，請先關閉 FM27（或解除唯讀）後再次點擊「{now}」以更新 DLL"),
+        (HookRefusal::DeployLocked, Lang::ZhCn) => format!("尚未写入 levers.cfg：旧版{plugin}（fm27_engine_hook.dll，不支持「{feat}」）正被运行中的 FM27 锁定或为只读而未覆写，请先关闭 FM27（或解除只读）后再次点击「{now}」以更新 DLL"),
+        (HookRefusal::DeployLocked, Lang::En) => format!("levers.cfg was not written: the existing older {plugin} (fm27_engine_hook.dll, without {feat} support) is locked by a running FM27 process or read-only. Close FM27 (or clear read-only) and click {now} again to update the DLL."),
+        (HookRefusal::DeployLocked, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: '{feat}' 기능을 지원하지 않는 구버전 {plugin}(fm27_engine_hook.dll)이 실행 중인 FM27에 잠겨 있거나 읽기 전용입니다. FM27을 종료(또는 읽기 전용 해제)한 뒤 '{now}'을 다시 클릭하세요."),
+        (HookRefusal::DeployLocked, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：「{feat}」未対応の旧版{plugin}（fm27_engine_hook.dll）が起動中の FM27 によりロック中または読み取り専用です。FM27 を終了（または読み取り専用解除）後、再度「{now}」を押してください。"),
+        (HookRefusal::DeployUnbundled, Lang::ZhTw) => format!("尚未寫入 levers.cfg：遊戲資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，且目前開發建置未內嵌新版 DLL（請以 scripts/build-release.ps1 建置完整版後再「{apply}」）"),
+        (HookRefusal::DeployUnbundled, Lang::ZhCn) => format!("尚未写入 levers.cfg：游戏文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，且当前开发构建未内嵌新版 DLL（请以 scripts/build-release.ps1 构建完整版后再「{apply}」）"),
+        (HookRefusal::DeployUnbundled, Lang::En) => format!("levers.cfg was not written: the existing {plugin} (fm27_engine_hook.dll) in the game folder is an older build without {feat} support, and this dev build does not bundle DLLs (build with scripts/build-release.ps1)."),
+        (HookRefusal::DeployUnbundled, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 게임 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전이며 이 개발 빌드에는 DLL이 포함되어 있지 않습니다 (scripts/build-release.ps1로 빌드하세요)."),
+        (HookRefusal::DeployUnbundled, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：ゲームフォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版であり、この開発ビルドには DLL が同梱されていません（scripts/build-release.ps1 でビルドしてください）。"),
+        (HookRefusal::DeployOldSource, Lang::ZhTw) => format!("尚未寫入 levers.cfg：所選 Mod 來源內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請改用新版 Mod 來源或內建版本後再「{apply}」"),
+        (HookRefusal::DeployOldSource, Lang::ZhCn) => format!("尚未写入 levers.cfg：所选 Mod 来源内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请改用新版 Mod 来源或内置版本后再「{apply}」"),
+        (HookRefusal::DeployOldSource, Lang::En) => format!("levers.cfg was not written: the {plugin} (fm27_engine_hook.dll) in the selected mod source is an older version without {feat} support. Switch to a newer mod source or the bundled build, then run {apply} again."),
+        (HookRefusal::DeployOldSource, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 선택한 모드 소스의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 새 모드 소스나 내장 버전으로 바꾼 뒤 다시 '{apply}'을 실행하세요."),
+        (HookRefusal::DeployOldSource, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択した Mod ソース内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。新しい Mod ソースまたは内蔵版に切り替えてから再度「{apply}」を実行してください。"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incompatible_hook_message_names_every_missing_feature_in_all_languages() {
+        let at_all = [
+            HookRefusal::ExportProfileCfg,
+            HookRefusal::ExportLevers,
+            HookRefusal::DeployLocked,
+            HookRefusal::DeployUnbundled,
+            HookRefusal::DeployOldSource,
+        ];
+        let both = [HookFeature::MatchScope, HookFeature::StarFlair];
+        for lang in Lang::ALL {
+            for at in at_all {
+                let star = incompatible_hook_message(lang, at, &[HookFeature::StarFlair]);
+                assert!(star.contains("fm27_engine_hook.dll"), "{lang:?} {at:?}: {star}");
+                assert!(star.contains(hook_feature_label(HookFeature::StarFlair, lang)));
+                assert!(!star.contains(hook_feature_label(HookFeature::MatchScope, lang)));
+                let msg = incompatible_hook_message(lang, at, &both);
+                for f in both {
+                    assert!(msg.contains(hook_feature_label(f, lang)), "{lang:?} {at:?}: {msg}");
+                }
+            }
+        }
+    }
     use crate::model::KNOWN_ATTRS;
 
     #[test]
@@ -1369,6 +1473,90 @@ mod tests {
                         "CJK/Kana leaked into {:?} {label}: {text}",
                         lang
                     );
+                }
+            }
+        }
+    }
+
+    fn has_cjk_or_fullwidth(s: &str) -> bool {
+        s.chars().any(|c| {
+            ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                || ('\u{3400}'..='\u{4DBF}').contains(&c)
+                || ('\u{3040}'..='\u{30FF}').contains(&c)
+                || ('\u{3000}'..='\u{303F}').contains(&c)
+                || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+        })
+    }
+
+    #[test]
+    fn existing_copy_uses_the_decided_vocabulary() {
+        use fm27_tuner_core::vocab;
+        for lang in Lang::ALL {
+            assert_eq!(hook_feature_label(HookFeature::StarFlair, lang), vocab::star_flair_feature_name(lang));
+            for scope in [MatchScope::All, MatchScope::WatchedOnly] {
+                let pill = match_scope_pill_label(scope, lang);
+                assert_eq!(pill, vocab::match_scope_name(scope, lang), "{lang:?} {scope:?}");
+                let toast = match_scope_toast(scope, lang);
+                assert!(toast.contains(pill), "{lang:?} toast must quote the scope name: {toast}");
+                assert!(toast.contains(vocab::deploy_action(lang)), "{lang:?} toast: {toast}");
+            }
+            let at_all = [
+                HookRefusal::ExportProfileCfg,
+                HookRefusal::ExportLevers,
+                HookRefusal::DeployLocked,
+                HookRefusal::DeployUnbundled,
+                HookRefusal::DeployOldSource,
+            ];
+            for at in at_all {
+                let msg = incompatible_hook_message(lang, at, &[HookFeature::StarFlair]);
+                assert!(msg.contains(vocab::engine_plugin_name(lang)), "{lang:?} {at:?}: {msg}");
+                if matches!(at, HookRefusal::ExportProfileCfg | HookRefusal::ExportLevers) {
+                    assert!(msg.contains(vocab::deploy_action(lang)), "{lang:?} {at:?}: {msg}");
+                }
+                if at == HookRefusal::DeployLocked {
+                    assert!(msg.contains(apply_now_label(lang)), "{lang:?} must quote the confirm button: {msg}");
+                }
+                for old in [
+                    "部署至 FM27", "Deploy to FM27", "FM27 배포", "FM27へ導入", "插件 DLL", "plugin DLL",
+                    "確認部署", "确认部署", "Deploy Now", "배포 실행", "導入を実行",
+                ] {
+                    assert!(!msg.contains(old), "{lang:?} {at:?} still says {old}: {msg}");
+                }
+                if matches!(lang, Lang::En | Lang::Ko) {
+                    assert!(!has_cjk_or_fullwidth(&msg), "{lang:?} {at:?}: {msg}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn star_flair_mode_text_shows_display_names_never_config_keywords() {
+        use crate::model::StarFlairMode;
+        use fm27_tuner_core::vocab;
+        let all = [
+            StarFlairMode::Off,
+            StarFlairMode::PlanA,
+            StarFlairMode::PlanBAuto,
+            StarFlairMode::PlanB2Pressing,
+            StarFlairMode::PlanB1Commentary,
+        ];
+        for lang in Lang::ALL {
+            for mode in all {
+                let with_mode = star_flair_with_mode(mode, lang);
+                let note = star_flair_stays_on_note(mode, lang);
+                for text in [&with_mode, &note] {
+                    assert!(text.contains(vocab::star_flair_feature_name(lang)), "{lang:?} {mode:?}: {text}");
+                    assert!(!text.contains(mode.as_str()), "{lang:?} {mode:?} shows the keyword: {text}");
+                    assert!(!text.contains("plan_"), "{lang:?} {mode:?}: {text}");
+                    for old in ["球星 Flair", "스타 Flair", "スター Flair"] {
+                        assert!(!text.contains(old), "{lang:?} {mode:?} still says {old}: {text}");
+                    }
+                    if let Some(name) = vocab::star_flair_mode_name(mode, lang) {
+                        assert!(text.contains(name), "{lang:?} {mode:?}: {text}");
+                    }
+                    if matches!(lang, Lang::En | Lang::Ko) {
+                        assert!(!has_cjk_or_fullwidth(text), "{lang:?} {mode:?}: {text}");
+                    }
                 }
             }
         }

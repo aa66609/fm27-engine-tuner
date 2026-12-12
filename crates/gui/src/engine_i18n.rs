@@ -142,7 +142,7 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "才华、团队合作、工作投入、反应、一对一与双脚会跳过第一关打折保底，原值直接进第二关。",
             "Flair, Teamwork, Work Rate, Reflexes, One-on-Ones, and feet skip Stage-1 compression completely.",
             "천재성, 팀워크, 활동량, 반사 신경, 일대일, 양발은 1단계 압축을 건너뛰고 원값 그대로 2단계로 갑니다.",
-            "ひらめき・チームワーク・運動量・反応・1対1・両足は第1段階圧縮を通らず原値のまま第2段階へ進みます。",
+            "直観力・チームワーク・運動量・反応・1対1・両足は第1段階圧縮を通らず原値のまま第2段階へ進みます。",
         ),
         dict: LocalizedText::new(
             "引擎豁免名單與雙腳、門將反應／一對一會跳過第一關打折保底，原值不灌水也不縮水，直接進入第二關曲線換算。",
@@ -325,14 +325,14 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         ),
         tip: LocalizedText::new(
             "少數判定不經擲骰，直接讀取球員屬性原值比對（如穩定性、大賽發揮與部分門檻）。",
-            "少数判定不经掷骰，直接读取球员属性原值比对（如稳定性、大赛发挥与部分门槛）。",
+            "少数判定不经掷骰，直接读取球员属性原值比对（如稳定、大赛发挥与部分门槛）。",
             "Reads raw attribute values directly without RNG rolling (e.g. thresholds, Consistency, Leadership).",
             "주사위 없이 선수 능력치 원값을 직접 비교하는 소수 판정(꾸준함, 빅매치, 조건 임계치 등)입니다.",
             "乱数を振らず能力値を直接比較する少数の判定（安定性・大一番・一部しきい値など）です。",
         ),
         dict: LocalizedText::new(
             "少數引擎情境不經臨場擲骰，直接查詢球員屬性表進行比對，常見於穩定性、大賽發揮、領導力與部分條件門檻。",
-            "少数引擎情境不经临场掷骰，直接查询球员属性表进行比对，常见于稳定性、大赛发挥、领导力与部分条件门槛。",
+            "少数引擎情境不经临场掷骰，直接查询球员属性表进行比对，常见于稳定、大赛发挥、领导力与部分条件门槛。",
             "Direct raw attribute lookups without RNG rolling — used for Consistency, Important Matches, Leadership, and certain threshold checks. Together with Deterministic and RNG Rolls they equal 100% of reads.",
             "난수를 거치지 않고 능력치 테이블을 직접 조회해 비교하는 판정입니다. 꾸준함, 중요 경기 활약, 리더십 및 일부 조건 판정에 쓰입니다.",
             "乱数を介さず能力値テーブルを直接参照する判定です。安定性・大一番・リーダーシップや一部の条件チェックで使われます。",
@@ -826,7 +826,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             cn: &[
                 "运动战：16.5 米内完全看射门，20.1 米外完全看远射",
                 "中间距离：由射门线性过渡到远射；精准巧射／挑射取技术与射门较低者",
-                "头球攻门看头球；点球看点球（集中高时有机会加 1）",
+                "头球攻门看头球；点球看罚点球（集中高时有机会加 1）",
                 "远距任意球 = (3×任意球 + 1×远射) ÷ 4",
             ],
             en: &[
@@ -877,7 +877,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         tag: LocalizedText::new("定位球", "定位球", "Set Pieces", "세트피스", "セットプレー"),
         desc: LocalizedText::new(
             "教練排定十二碼大戰主罰順序：先看十二碼，再參考射門與臨場鎮定。",
-            "教练排定点球大战主罚顺序：先看点球，再参考射门与临场镇定。",
+            "教练排定点球大战主罚顺序：先看罚点球，再参考射门与临场镇定。",
             "Ranks penalty shootout takers by Penalties first, adjusted for fatigue, prior misses, Finishing, and Composure.",
             "승부차기 키커 순위는 페널티킥을 최우선으로 보고 골 결정력과 침착성을 보태 결정합니다.",
             "PK戦の順番はPKを軸に、疲労・失敗回数・決定力・冷静さを加味して決まります。",
@@ -888,7 +888,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "附加分 = ((2×射門 + 3×鎮定) ÷ 5 − 10) ÷ 3",
             ],
             cn: &[
-                "排序分 = 点球（疲劳时 ×0.5）− 3×罚失次数",
+                "排序分 = 罚点球（疲劳时 ×0.5）− 3×罚失次数",
                 "附加分 = ((2×射门 + 3×镇定) ÷ 5 − 10) ÷ 3",
             ],
             en: &[
@@ -1169,13 +1169,13 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ja: &[
                 "プレス耐性：冷静さ + 視野 + 判断力 > 100 − プレス",
                 "安全距離 = 0.1 × max(60 − テクニック, 2×(プレス − 冷静さ))",
-                "大胆なプレー = ひらめき・テクニック・冷静さの3項目平均",
+                "大胆なプレー = 直観力・テクニック・冷静さの3項目平均",
             ],
         },
         weight: Some(WeightBreakdown5 {
             label: LocalizedText::new("大膽動作", "大胆动作", "Daring Play", "과감한 플레이", "大胆プレー"),
             parts: &[
-                WeightPart5 { label: LocalizedText::new("才華", "才华", "Flair", "천재성", "ひらめき"), pct: 33.3, ids: &[41] },
+                WeightPart5 { label: LocalizedText::new("才華", "才华", "Flair", "천재성", "直観力"), pct: 33.3, ids: &[41] },
                 WeightPart5 { label: LocalizedText::new("技術", "技术", "Technique", "개인기", "テクニック"), pct: 33.3, ids: &[38] },
                 WeightPart5 { label: LocalizedText::new("鎮定", "镇定", "Composure", "침착성", "冷静さ"), pct: 33.4, ids: &[67] },
             ],
@@ -1466,7 +1466,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "拦截高度 = 2.55 + 制空能力 ÷ 40 米（不低于身高 + 0.75）",
                 "反应延迟 = 0.40 − 0.003×反应掷骰 秒，最低 0",
                 "来球判读 = ((预判 + 预判掷骰 + 决断 + 决断掷骰) ÷ 4 − 22) ÷ 20",
-                "手控 = 19 + 1.25×(0.05×手控球 − 0.7)（负值计 0）；击球倾向对决 0–10",
+                "手控 = 19 + 1.25×(0.05×手控球 − 0.7)（负值计 0）；击球对决 0–10",
             ],
             en: &[
                 "Dive reach = 0.1×Base + (Agility + Agility roll) ÷ 100 + Height ÷ 25",

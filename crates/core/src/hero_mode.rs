@@ -602,23 +602,24 @@ impl HeroConfig {
                     Ok(entry) => {
                         if let Some(&prev_line) = seen_uids.get(&entry.uid) {
                             let uid = entry.uid;
+                            let pid = crate::vocab::player_id_label(lang);
                             errors.push(HeroParseError {
                                 line: line_no,
                                 message: match lang {
                                     Lang::ZhTw => format!(
-                                        "英雄 UID {uid} 重複（首次出現在第 {prev_line} 行，第 {line_no} 行重複）"
+                                        "英雄{pid} {uid} 重複（首次出現在第 {prev_line} 行，第 {line_no} 行重複）"
                                     ),
                                     Lang::ZhCn => format!(
-                                        "英雄 UID {uid} 重复（首次出现在第 {prev_line} 行，第 {line_no} 行重复）"
+                                        "英雄{pid} {uid} 重复（首次出现在第 {prev_line} 行，第 {line_no} 行重复）"
                                     ),
                                     Lang::En => format!(
-                                        "duplicate hero UID {uid} (first defined on line {prev_line}, duplicated on line {line_no})"
+                                        "duplicate hero {pid} {uid} (first defined on line {prev_line}, duplicated on line {line_no})"
                                     ),
                                     Lang::Ko => format!(
-                                        "히어로 UID {uid} 중복 ({prev_line}번째 줄에서 처음 정의, {line_no}번째 줄에서 중복)"
+                                        "히어로 {pid} {uid} 중복 ({prev_line}번째 줄에서 처음 정의, {line_no}번째 줄에서 중복)"
                                     ),
                                     Lang::Ja => format!(
-                                        "ヒーロー UID {uid} が重複しています（{prev_line}行目で定義済み、{line_no}行目で重複）"
+                                        "ヒーロー {pid} {uid} が重複しています（{prev_line}行目で定義済み、{line_no}行目で重複）"
                                     ),
                                 },
                             });
@@ -746,77 +747,82 @@ impl HeroConfig {
         }
 
         let mut seen = BTreeMap::<u32, usize>::new();
+        let pid = crate::vocab::player_id_label(lang);
         for (idx, p) in self.players.iter().enumerate() {
             let entry_no = idx + 1;
             if p.uid == 0 || p.uid == u32::MAX {
                 rep.errors.push(match lang {
                     Lang::ZhTw => format!(
-                        "hero_player 第 {entry_no} 筆使用了保留的 UID {}（不允許）",
+                        "hero_player 第 {entry_no} 筆使用了保留的{pid} {}（不允許）",
                         p.uid
                     ),
                     Lang::ZhCn => format!(
-                        "hero_player 第 {entry_no} 条使用了保留的 UID {}（不允许）",
+                        "hero_player 第 {entry_no} 条使用了保留的{pid} {}（不允许）",
                         p.uid
                     ),
                     Lang::En => format!(
-                        "hero_player #{entry_no} uses sentinel UID {} (not allowed)",
+                        "hero_player #{entry_no} uses reserved {pid} {} (not allowed)",
                         p.uid
                     ),
                     Lang::Ko => format!(
-                        "hero_player #{entry_no} 항목의 UID {} 값은 예약된 센티널이라 사용할 수 없습니다",
+                        "hero_player #{entry_no} 항목의 {pid} {} 값은 예약된 값이라 사용할 수 없습니다",
                         p.uid
                     ),
                     Lang::Ja => format!(
-                        "hero_player #{entry_no} の UID {} は予約値のため使用できません",
+                        "hero_player #{entry_no} の{pid} {} は予約値のため使用できません",
                         p.uid
                     ),
                 });
             } else if let Some(prev) = seen.insert(p.uid, entry_no) {
                 rep.errors.push(match lang {
                     Lang::ZhTw => format!(
-                        "英雄 UID {} 重複（第 {prev} 筆與第 {entry_no} 筆）",
+                        "英雄{pid} {} 重複（第 {prev} 筆與第 {entry_no} 筆）",
                         p.uid
                     ),
                     Lang::ZhCn => format!(
-                        "英雄 UID {} 重复（第 {prev} 条与第 {entry_no} 条）",
+                        "英雄{pid} {} 重复（第 {prev} 条与第 {entry_no} 条）",
                         p.uid
                     ),
                     Lang::En => format!(
-                        "duplicate hero UID {} (entries #{prev} and #{entry_no})",
+                        "duplicate hero {pid} {} (entries #{prev} and #{entry_no})",
                         p.uid
                     ),
                     Lang::Ko => format!(
-                        "히어로 UID {} 중복 (항목 #{prev} 및 #{entry_no})",
+                        "히어로 {pid} {} 중복 (항목 #{prev} 및 #{entry_no})",
                         p.uid
                     ),
                     Lang::Ja => format!(
-                        "ヒーロー UID {} が重複しています（#{prev} と #{entry_no}）",
+                        "ヒーロー {pid} {} が重複しています（#{prev} と #{entry_no}）",
                         p.uid
                     ),
                 });
             }
             if let Some(resolved) = self.resolve_player(p.uid) {
-                validate_spec(&format!("uid {}", p.uid), resolved.spec, lang, &mut rep);
+                validate_spec(&format!("{pid} {}", p.uid), resolved.spec, lang, &mut rep);
                 if self.mode == HeroMode::On && resolved.request_carry_pmro {
+                    let carry = crate::vocab::player_trait_name(
+                        crate::vocab::PlayerTrait::RunsWithBallOften,
+                        lang,
+                    );
                     rep.warnings.push(match lang {
                         Lang::ZhTw => format!(
-                            "UID {} 啟用了 carry (PMro bit 51)，執行期將僅對自然進攻位 (>=15) 生效",
+                            "{pid} {} 開啟了「{carry}」，比賽中只對前場進攻位置（評分 ≥ 15）生效",
                             p.uid
                         ),
                         Lang::ZhCn => format!(
-                            "UID {} 启用了 carry (PMro bit 51)，运行期将仅对自然进攻位 (>=15) 生效",
+                            "{pid} {} 开启了「{carry}」，比赛中只对前场进攻位置（评分 ≥ 15）生效",
                             p.uid
                         ),
                         Lang::En => format!(
-                            "UID {} enables carry (PMro bit 51); runtime gates it to natural attacking positions (>=15)",
+                            "{pid} {} has {carry} on; in a match it applies only to attacking positions (LM/RM/LW/RW/AM/ST rating 15+)",
                             p.uid
                         ),
                         Lang::Ko => format!(
-                            "UID {}에 carry(PMro bit 51)가 활성화되었습니다. 런타임에서는 자연 공격 포지션(>=15)에만 적용됩니다",
+                            "{pid} {}에 '{carry}' 특성이 켜져 있습니다. 경기 중에는 공격 포지션(LM/RM/LW/RW/AM/ST 평점 15 이상)에만 적용됩니다",
                             p.uid
                         ),
                         Lang::Ja => format!(
-                            "UID {} は carry（PMro bit 51）が有効です。実行時は本来の攻撃的ポジション（>=15）にのみ適用されます",
+                            "{pid} {} は「{carry}」が有効です。試合中は攻撃的ポジション（LM/RM/LW/RW/AM/ST の適性 15 以上）にのみ適用されます",
                             p.uid
                         ),
                     });
@@ -1397,27 +1403,28 @@ fn parse_hero_player_directive(
     if parts.len() < 2 {
         return Err(msg_expected_syntax(lang, HERO_PLAYER_SYNTAX));
     }
+    let pid = crate::vocab::player_id_label(lang);
     let uid = parts[1].parse::<u32>().map_err(|_| {
         let raw = parts[1];
         match lang {
-            Lang::ZhTw => format!("UID「{raw}」無效（須為 32 位元無號整數）"),
-            Lang::ZhCn => format!("UID「{raw}」无效（须为 32 位无符号整数）"),
-            Lang::En => format!("invalid UID \"{raw}\" (expected unsigned 32-bit integer)"),
-            Lang::Ko => format!("잘못된 UID \"{raw}\" (부호 없는 32비트 정수여야 함)"),
-            Lang::Ja => format!("UID「{raw}」は無効です（符号なし 32 ビット整数で指定）"),
+            Lang::ZhTw => format!("{pid}「{raw}」無效（須為 32 位元無號整數）"),
+            Lang::ZhCn => format!("{pid}「{raw}」无效（须为 32 位无符号整数）"),
+            Lang::En => format!("invalid {pid} \"{raw}\" (expected unsigned 32-bit integer)"),
+            Lang::Ko => format!("잘못된 {pid} \"{raw}\" (부호 없는 32비트 정수여야 함)"),
+            Lang::Ja => format!("{pid}「{raw}」は無効です（符号なし 32 ビット整数で指定）"),
         }
     })?;
     if uid == 0 || uid == u32::MAX {
         return Err(match lang {
-            Lang::ZhTw => format!("UID {uid} 是引擎保留值（不可使用 0 與 4294967295）"),
-            Lang::ZhCn => format!("UID {uid} 是引擎保留值（不可使用 0 与 4294967295）"),
+            Lang::ZhTw => format!("{pid} {uid} 是引擎保留值（不可使用 0 與 4294967295）"),
+            Lang::ZhCn => format!("{pid} {uid} 是引擎保留值（不可使用 0 与 4294967295）"),
             Lang::En => format!(
-                "UID {uid} is a reserved engine sentinel (0 and 4294967295 are disallowed)"
+                "{pid} {uid} is a reserved engine value (0 and 4294967295 are disallowed)"
             ),
             Lang::Ko => format!(
-                "UID {uid} 값은 엔진 예약 센티널입니다 (0과 4294967295는 사용할 수 없음)"
+                "{pid} {uid} 값은 엔진 예약값입니다 (0과 4294967295는 사용할 수 없음)"
             ),
-            Lang::Ja => format!("UID {uid} はエンジンの予約値です（0 と 4294967295 は使用不可）"),
+            Lang::Ja => format!("{pid} {uid} はエンジンの予約値です（0 と 4294967295 は使用不可）"),
         });
     }
 
@@ -1691,19 +1698,19 @@ mod tests {
                 "sentinel_uid",
                 roster(HeroMode::Off, &[0]),
                 false,
-                "hero_player #1 uses sentinel UID 0 (not allowed)",
+                "hero_player #1 uses reserved Player ID 0 (not allowed)",
             ),
             (
                 "duplicate_uid",
                 roster(HeroMode::Off, &[7, 7]),
                 false,
-                "duplicate hero UID 7 (entries #1 and #2)",
+                "duplicate hero Player ID 7 (entries #1 and #2)",
             ),
             (
                 "carry_warning",
                 carry,
                 true,
-                "UID 7 enables carry (PMro bit 51); runtime gates it to natural attacking positions (>=15)",
+                "Player ID 7 has Runs With Ball Often on; in a match it applies only to attacking positions (LM/RM/LW/RW/AM/ST rating 15+)",
             ),
             (
                 "raw_flair_floor",
@@ -1782,6 +1789,39 @@ mod tests {
     }
 
     #[test]
+    fn player_diagnostics_name_the_player_id_and_the_trait_never_the_codes() {
+        use crate::vocab::{PlayerTrait, player_id_label, player_trait_name};
+        for (label, cfg, _, _) in validate_cases() {
+            if !matches!(label, "sentinel_uid" | "duplicate_uid" | "carry_warning") {
+                continue;
+            }
+            for lang in Lang::ALL {
+                let (_, msg) = single_validate_diagnostic(label, &cfg, lang);
+                assert!(msg.contains(player_id_label(lang)), "[{label}] {lang:?}: {msg}");
+                for code in ["UID", "PMro", "bit 51", "carry"] {
+                    assert!(!msg.contains(code), "[{label}] {lang:?} shows {code}: {msg}");
+                }
+                if label == "carry_warning" {
+                    let carry = player_trait_name(PlayerTrait::RunsWithBallOften, lang);
+                    assert!(msg.contains(carry), "[{label}] {lang:?}: {msg}");
+                    assert!(msg.contains("15"), "[{label}] {lang:?}: {msg}");
+                }
+            }
+        }
+        for (text, _, _) in parse_error_cases() {
+            if !text.starts_with("hero_player 5\n") && text != "hero_player abc" && text != "hero_player 0" {
+                continue;
+            }
+            for lang in Lang::ALL {
+                let errs = HeroConfig::parse_strict_lang(&text, lang).expect_err("must fail");
+                let msg = &errs[0].message;
+                assert!(msg.contains(player_id_label(lang)), "{text:?} {lang:?}: {msg}");
+                assert!(!msg.contains("UID"), "{text:?} {lang:?}: {msg}");
+            }
+        }
+    }
+
+    #[test]
     fn validate_lang_localizes_every_diagnostic_in_all_five_languages() {
         for (label, cfg, is_warning, _) in validate_cases() {
             assert_localized(label, |lang| {
@@ -1826,7 +1866,7 @@ mod tests {
             (
                 "hero_player 5\nhero_player 5".into(),
                 2,
-                "duplicate hero UID 5 (first defined on line 1, duplicated on line 2)",
+                "duplicate hero Player ID 5 (first defined on line 1, duplicated on line 2)",
             ),
             (sixty_five, 65, "hero player count 65 exceeds maximum 64"),
             // hero_preset
@@ -1871,12 +1911,12 @@ mod tests {
             (
                 "hero_player abc".into(),
                 1,
-                "invalid UID \"abc\" (expected unsigned 32-bit integer)",
+                "invalid Player ID \"abc\" (expected unsigned 32-bit integer)",
             ),
             (
                 "hero_player 0".into(),
                 1,
-                "UID 0 is a reserved engine sentinel (0 and 4294967295 are disallowed)",
+                "Player ID 0 is a reserved engine value (0 and 4294967295 are disallowed)",
             ),
             (
                 "hero_player 5 bogus".into(),

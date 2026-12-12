@@ -358,37 +358,85 @@ pub fn package_mod_zip(
 pub struct DeployOutcome {
     pub plugin_dir: PathBuf,
     pub has_bepinex_core: bool,
-    #[allow(dead_code)]
     pub wrote_dlls: bool,
     pub skipped_locked_dlls: bool,
     pub plugin_installed: bool,
-    /// `true` when `levers.cfg` requested `scope watched_only` but the on-disk `fm27_engine_hook.dll`
-    /// could not be updated and lacks the `fm27_hook_players_skipped_scope` export (pre-scope v2.1.0).
-    /// In that case `levers.cfg` is intentionally NOT overwritten to avoid breaking hot-reload/startup.
-    pub hook_lacks_scope_support: bool,
+    /// Features `levers.cfg` needs that the `fm27_engine_hook.dll` left in the plugin folder
+    /// (after any DLL update) does not export. When non-empty, `levers.cfg` is intentionally NOT
+    /// written: an older hook rejects the whole file, on hot-reload and at startup.
+    pub hook_missing_features: Vec<HookFeature>,
 }
 
-const SCOPE_EXPORT_MARKER: &[u8] = b"fm27_hook_players_skipped_scope";
-
-fn dll_supports_match_scope(bytes: &[u8]) -> bool {
-    bytes
-        .windows(SCOPE_EXPORT_MARKER.len())
-        .any(|w| w == SCOPE_EXPORT_MARKER)
+/// A `levers.cfg` capability that only newer hook DLLs parse. A hook that does not know a
+/// directive rejects the whole file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookFeature {
+    /// `scope` (v2.2.0 hook and later).
+    MatchScope,
+    /// `star_flair_mode` / `star_flair_tier` (v2.3.0 hook and later).
+    StarFlair,
 }
 
-/// Returns `true` when `cfg_text` requests `MatchScope::WatchedOnly` AND `target_cfg_path`'s
-/// parent directory contains an existing `fm27_engine_hook.dll` lacking `scope` support.
-pub fn target_dir_has_incompatible_hook(target_cfg_path: &Path, cfg_text: &str) -> bool {
-    if crate::model::LeverConfig::parse(cfg_text).scope != crate::model::MatchScope::WatchedOnly {
-        return false;
+impl HookFeature {
+    /// Exports that mark a hook build which parses this feature's directives.
+    pub fn required_exports(self) -> &'static [&'static str] {
+        match self {
+            Self::MatchScope => &["fm27_hook_players_skipped_scope"],
+            Self::StarFlair => &["fm27_hook_star_players_gated", "fm27_hook_plan_b_boosts"],
+        }
+    }
+}
+
+/// Features the directives in `cfg_text` need, read from the text itself (so a Star mode `off`
+/// with custom `star_flair_tier` lines still counts: the lines are in the file).
+pub fn required_hook_features(cfg_text: &str) -> Vec<HookFeature> {
+    let (mut scope, mut star) = (false, false);
+    for line in cfg_text.lines() {
+        let code = line.trim_start_matches('\u{feff}').split('#').next().unwrap_or("");
+        match code.split_whitespace().next() {
+            Some("scope") => scope = true,
+            Some(t) if t.starts_with("star_flair_") => star = true,
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if scope {
+        out.push(HookFeature::MatchScope);
+    }
+    if star {
+        out.push(HookFeature::StarFlair);
+    }
+    out
+}
+
+/// The features in `required` that the hook image `hook_bytes` does not export. An image whose
+/// export table cannot be read lacks all of them.
+pub fn missing_hook_features(hook_bytes: &[u8], required: &[HookFeature]) -> Vec<HookFeature> {
+    let exports = crate::pe_exports::pe_export_names(hook_bytes).unwrap_or_default();
+    required
+        .iter()
+        .copied()
+        .filter(|f| !f.required_exports().iter().all(|e| exports.iter().any(|x| x == e)))
+        .collect()
+}
+
+/// Features `cfg_text` needs that the `fm27_engine_hook.dll` next to `target_cfg_path` lacks.
+/// Empty when no hook sits next to it (nothing there would reject the file).
+pub fn target_dir_missing_hook_features(target_cfg_path: &Path, cfg_text: &str) -> Vec<HookFeature> {
+    let required = required_hook_features(cfg_text);
+    if required.is_empty() {
+        return required;
     }
     let Some(sibling_hook) = target_cfg_path.parent().map(|p| p.join(FILE_NATIVE_DLL)) else {
-        return false;
+        return Vec::new();
     };
-    sibling_hook.is_file()
-        && !fs::read(&sibling_hook)
-            .map(|bytes| dll_supports_match_scope(&bytes))
-            .unwrap_or(false)
+    if !sibling_hook.is_file() {
+        return Vec::new();
+    }
+    match fs::read(&sibling_hook) {
+        Ok(bytes) => missing_hook_features(&bytes, &required),
+        Err(_) => required,
+    }
 }
 
 /// Checks whether BepInEx 6 (IL2CPP) is genuinely installed in `dir`
@@ -428,7 +476,6 @@ pub fn deploy_to_fm27_folder(
 
     let mut wrote_dlls = false;
     let mut skipped_locked_dlls = false;
-    let mut native_up_to_date = false;
     let csharp_bytes = load_asset_bytes(origin, REL_CSHARP_DLL)?;
     let native_bytes = load_asset_bytes(origin, REL_NATIVE_DLL)?;
 
@@ -437,9 +484,6 @@ pub fn deploy_to_fm27_folder(
             let dst = dest_plugin_dir.join(fname);
             // Skip writing if identical on disk (avoids Windows sharing violation while FM27 is running).
             if dst.is_file() && fs::read(&dst).ok().as_deref() == Some(buf.as_slice()) {
-                if fname == FILE_NATIVE_DLL {
-                    native_up_to_date = true;
-                }
                 continue;
             }
             if let Err(err) = fs::write(&dst, &buf) {
@@ -456,9 +500,6 @@ pub fn deploy_to_fm27_folder(
                     format!("Failed to write {} to {}", fname, dst.display())
                 });
             }
-            if fname == FILE_NATIVE_DLL {
-                native_up_to_date = true;
-            }
         }
         wrote_dlls = !skipped_locked_dlls;
     }
@@ -468,17 +509,19 @@ pub fn deploy_to_fm27_folder(
 
     let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
 
-    // Fail-safe upgrade guard: if levers.cfg requests `scope watched_only` and we could not
-    // install/match our bundled native hook DLL, inspect the existing on-disk DLL before writing
-    // `levers.cfg`. Older pre-scope DLLs (v2.1.0) reject `scope` both on hot-reload and startup.
-    if !native_up_to_date && target_dir_has_incompatible_hook(&dest_cfg, cfg_text) {
+    // Fail-safe upgrade guard: inspect the hook DLL that is now in the plugin folder (freshly
+    // written, already identical, or an older one we could not replace) before writing
+    // `levers.cfg`. A hook that does not export the markers for every directive in the file
+    // (pre-scope v2.1.0, pre-Star v2.2.0) rejects the whole file on hot-reload and startup.
+    let hook_missing_features = target_dir_missing_hook_features(&dest_cfg, cfg_text);
+    if !hook_missing_features.is_empty() {
         return Ok(DeployOutcome {
             plugin_dir: dest_plugin_dir,
             has_bepinex_core,
             wrote_dlls,
             skipped_locked_dlls,
             plugin_installed,
-            hook_lacks_scope_support: true,
+            hook_missing_features,
         });
     }
 
@@ -490,7 +533,7 @@ pub fn deploy_to_fm27_folder(
         wrote_dlls,
         skipped_locked_dlls,
         plugin_installed,
-        hook_lacks_scope_support: false,
+        hook_missing_features: Vec::new(),
     })
 }
 
@@ -924,6 +967,23 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
 mod tests {
     use super::*;
     use crate::model::LeverConfig;
+    use crate::pe_exports::synthetic_pe;
+
+    /// Exports of the v2.2.0 hook (scope, no Star).
+    const V220_EXPORTS: [&str; 3] = [
+        "fm27_hook_start",
+        "fm27_hook_players_remapped",
+        "fm27_hook_players_skipped_scope",
+    ];
+    /// Exports of the v2.3.0 hook (`crates/native-hook/src/lib.rs`).
+    const V230_EXPORTS: [&str; 6] = [
+        "fm27_hook_start",
+        "fm27_hook_players_remapped",
+        "fm27_hook_players_skipped_scope",
+        "fm27_hook_star_players_gated",
+        "fm27_hook_plan_b_boosts",
+        "fm27_hook_hero_boosts",
+    ];
 
     fn make_mock_mod_root(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("fm27_tuner_mock_mod_{tag}"));
@@ -961,10 +1021,14 @@ mod tests {
             assert!(nat.len() > 10_000);
             assert_eq!(&cs[..2], b"MZ");
             assert_eq!(&nat[..2], b"MZ");
-            assert!(
-                dll_supports_match_scope(nat),
-                "bundled fm27_engine_hook.dll must export fm27_hook_players_skipped_scope"
-            );
+            let exports = crate::pe_exports::pe_export_names(nat)
+                .expect("bundled fm27_engine_hook.dll must have a readable export table");
+            for name in V230_EXPORTS {
+                assert!(
+                    exports.iter().any(|e| e == name),
+                    "bundled fm27_engine_hook.dll must export {name}: {exports:?}"
+                );
+            }
         }
     }
 
@@ -1090,6 +1154,83 @@ mod tests {
         let _ = fs::remove_dir_all(&empty_origin_dir);
         let _ = fs::remove_dir_all(&tmp_game);
         let _ = fs::remove_file(&tmp_zip);
+    }
+
+    #[test]
+    fn deploy_refuses_star_flair_cfg_next_to_a_hook_without_star_exports() {
+        let tmp = std::env::temp_dir().join("fm27_tuner_star_hook_guard_test");
+        let _ = fs::remove_dir_all(&tmp);
+        let game = tmp.join("game");
+        let dest = game.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
+        fs::create_dir_all(&dest).unwrap();
+        let old_cfg = LeverConfig::balanced().serialize();
+        fs::write(dest.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
+        // v2.2.0-era hook: knows `scope`, not `star_flair_*`.
+        let old_hook = synthetic_pe(&V220_EXPORTS);
+        fs::write(dest.join(FILE_NATIVE_DLL), &old_hook).unwrap();
+
+        let mut star = LeverConfig::balanced();
+        star.star_flair.mode = crate::model::StarFlairMode::PlanA;
+        let star_text = star.serialize();
+        let cfg_path = dest.join(FILE_LEVERS_CFG);
+        assert_eq!(target_dir_missing_hook_features(&cfg_path, &star_text), vec![HookFeature::StarFlair]);
+        // Balanced (no scope, no Star) needs nothing from the hook.
+        assert!(target_dir_missing_hook_features(&cfg_path, &old_cfg).is_empty());
+
+        // 1. Unbundled origin: the old on-disk hook stays, levers.cfg is refused.
+        let empty_origin = tmp.join("empty_origin");
+        fs::create_dir_all(&empty_origin).unwrap();
+        let unbundled = ModAssetOrigin::External(empty_origin);
+        let out = deploy_to_fm27_folder(&unbundled, &star_text, &game).unwrap();
+        assert_eq!(out.hook_missing_features, vec![HookFeature::StarFlair]);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), old_cfg);
+
+        // 2. External origin that itself carries the old hook (DLL "up to date" with the origin):
+        //    still refused, because the hook left in place is what reads levers.cfg.
+        let old_origin = tmp.join("old_origin");
+        let old_origin_plugin = old_origin.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
+        fs::create_dir_all(&old_origin_plugin).unwrap();
+        fs::write(old_origin_plugin.join(FILE_CSHARP_DLL), b"MZ_CS").unwrap();
+        fs::write(old_origin_plugin.join(FILE_NATIVE_DLL), &old_hook).unwrap();
+        let out = deploy_to_fm27_folder(&ModAssetOrigin::External(old_origin.clone()), &star_text, &game)
+            .unwrap();
+        assert_eq!(out.hook_missing_features, vec![HookFeature::StarFlair]);
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), old_cfg);
+
+        // 3. Mode off but custom tier lines: the lines are in the file, so Star is still required.
+        let mut tier_only = LeverConfig::balanced();
+        tier_only.star_flair.t1.min_ca = 141;
+        assert!(!tier_only.star_flair.is_enabled());
+        let tier_text = tier_only.serialize();
+        assert_eq!(required_hook_features(&tier_text), vec![HookFeature::StarFlair]);
+        assert!(!deploy_to_fm27_folder(&unbundled, &tier_text, &game).unwrap().hook_missing_features.is_empty());
+
+        // 4. Scope + Star next to a non-PE file: both refused (unreadable exports = none).
+        fs::write(dest.join(FILE_NATIVE_DLL), b"MZ_garbage fm27_hook_star_players_gated").unwrap();
+        let mut both = star.clone();
+        both.scope = crate::model::MatchScope::WatchedOnly;
+        assert_eq!(
+            target_dir_missing_hook_features(&cfg_path, &both.serialize()),
+            vec![HookFeature::MatchScope, HookFeature::StarFlair]
+        );
+
+        // 5. A v2.3.0 hook (all six exports) accepts it.
+        fs::write(dest.join(FILE_NATIVE_DLL), synthetic_pe(&V230_EXPORTS)).unwrap();
+        let out = deploy_to_fm27_folder(&unbundled, &both.serialize(), &game).unwrap();
+        assert!(out.hook_missing_features.is_empty());
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), both.serialize());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn required_hook_features_reads_directives_not_comments() {
+        assert!(required_hook_features("# scope watched_only\n# star_flair_mode plan_a\nremap 41 1 10 1 100\n").is_empty());
+        assert_eq!(required_hook_features("\u{feff}scope all\n"), vec![HookFeature::MatchScope]);
+        assert_eq!(
+            required_hook_features("star_flair_mode off   # comment\nscope watched_only\n"),
+            vec![HookFeature::MatchScope, HookFeature::StarFlair]
+        );
+        assert!(required_hook_features(&LeverConfig::balanced().serialize()).is_empty());
     }
 
     #[test]
@@ -1245,6 +1386,65 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    /// `star_flair_*` lines of a levers.cfg text, in file order.
+    fn star_lines(text: &str) -> Vec<String> {
+        text.lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| l.starts_with("star_flair_"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn star_flair_lines_survive_load_preset_switch_edit_save_and_deploy() {
+        use crate::model::{BuiltinPreset, MatchScope};
+        // plan_b1 / plan_b2 are never shown by the GUI; the tier lines are custom.
+        for mode in ["plan_b1", "plan_b2"] {
+            let original = format!(
+                "# hand written\n\
+                 remap 41 1.0 10.0 1 100\n\
+                 star_flair_mode {mode}\n\
+                 star_flair_tier 1 140 6000 or 70 70 78 44 none\n\
+                 star_flair_tier 2 150 7000 and 80 79 86 62 PMtt\n\
+                 star_flair_tier 3 165 8000 and 86 84 96 88 PMtt,PMok,PMoo,PMro\n"
+            );
+            // Load exactly like the GUI does at startup / import.
+            let loaded = LeverConfig::parse_strict(&original).expect("valid star_flair levers.cfg");
+
+            // Edit things the GUI edits: switch preset, change one gap, toggle scope.
+            let mut cfg = loaded.with_preset_rules(BuiltinPreset::Gentle50);
+            let baseline = LeverConfig::from_preset(BuiltinPreset::Gentle50);
+            cfg.set_gap_a(41, 1.3, 1, &baseline);
+            cfg.scope = MatchScope::WatchedOnly;
+
+            // Save path.
+            let tmp = std::env::temp_dir().join(format!("fm27_tuner_star_roundtrip_{mode}"));
+            let _ = fs::remove_dir_all(&tmp);
+            let saved = export_levers_to_path(&tmp.join("levers.cfg"), &cfg.serialize()).unwrap();
+            let saved_text = fs::read_to_string(&saved).unwrap();
+            assert_eq!(star_lines(&saved_text), star_lines(&original), "save ({mode})");
+
+            // Deploy path (no hook DLL on either side, so nothing gates the write).
+            let game = tmp.join("game");
+            fs::create_dir_all(&game).unwrap();
+            let empty_origin = tmp.join("empty_origin");
+            fs::create_dir_all(&empty_origin).unwrap();
+            let out = deploy_to_fm27_folder(
+                &ModAssetOrigin::External(empty_origin),
+                &cfg.serialize(),
+                &game,
+            )
+            .unwrap();
+            let deployed_text = fs::read_to_string(out.plugin_dir.join(FILE_LEVERS_CFG)).unwrap();
+            assert_eq!(star_lines(&deployed_text), star_lines(&original), "deploy ({mode})");
+            let reloaded = LeverConfig::parse_strict(&deployed_text).unwrap();
+            assert_eq!(reloaded.star_flair, loaded.star_flair, "reload ({mode})");
+            assert_eq!(reloaded.scope, MatchScope::WatchedOnly);
+
+            let _ = fs::remove_dir_all(&tmp);
+        }
+    }
+
     #[test]
     fn deploy_blocks_watched_only_cfg_over_locked_or_unbundled_pre_scope_dll() {
         let mock_root = make_mock_mod_root("scope_guard");
@@ -1262,7 +1462,7 @@ mod tests {
         let existing_cfg = dest_plugin.join(FILE_LEVERS_CFG);
         let old_cfg = LeverConfig::balanced().serialize();
         fs::write(&existing_cs, b"MZ_OLD_CSHARP").unwrap();
-        fs::write(&existing_hook, b"MZ_OLD_PRE_SCOPE_HOOK").unwrap();
+        fs::write(&existing_hook, synthetic_pe(&["fm27_hook_start", "fm27_hook_players_remapped"])).unwrap();
         fs::write(&existing_cfg, &old_cfg).unwrap();
 
         let mut watched_cfg = LeverConfig::balanced();
@@ -1275,17 +1475,21 @@ mod tests {
         let unbundled_origin = ModAssetOrigin::External(empty_root.clone());
 
         // Case 0: Direct export helper catches sibling pre-scope DLL only for WatchedOnly
-        assert!(target_dir_has_incompatible_hook(&existing_cfg, &watched_text));
-        assert!(!target_dir_has_incompatible_hook(&existing_cfg, &old_cfg));
-        assert!(!target_dir_has_incompatible_hook(
+        assert_eq!(
+            target_dir_missing_hook_features(&existing_cfg, &watched_text),
+            vec![HookFeature::MatchScope]
+        );
+        assert!(target_dir_missing_hook_features(&existing_cfg, &old_cfg).is_empty());
+        assert!(target_dir_missing_hook_features(
             &empty_root.join(FILE_LEVERS_CFG),
             &watched_text
-        ));
+        )
+        .is_empty());
 
         // Case 1: Unbundled origin over pre-scope on-disk DLL refuses to overwrite levers.cfg
         let out_unbundled =
             deploy_to_fm27_folder(&unbundled_origin, &watched_text, &tmp_game).unwrap();
-        assert!(out_unbundled.hook_lacks_scope_support);
+        assert_eq!(out_unbundled.hook_missing_features, vec![HookFeature::MatchScope]);
         assert!(!out_unbundled.skipped_locked_dlls);
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
 
@@ -1296,7 +1500,7 @@ mod tests {
 
         let origin = ModAssetOrigin::External(mock_root.clone());
         let out_locked = deploy_to_fm27_folder(&origin, &watched_text, &tmp_game).unwrap();
-        assert!(out_locked.hook_lacks_scope_support);
+        assert_eq!(out_locked.hook_missing_features, vec![HookFeature::MatchScope]);
         assert!(out_locked.skipped_locked_dlls);
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
 
@@ -1305,11 +1509,11 @@ mod tests {
         perms2.set_readonly(false);
         fs::set_permissions(&existing_hook, perms2).unwrap();
 
-        fs::write(&existing_hook, b"MZ_NEW_HOOK_fm27_hook_players_skipped_scope").unwrap();
-        assert!(!target_dir_has_incompatible_hook(&existing_cfg, &watched_text));
+        fs::write(&existing_hook, synthetic_pe(&V220_EXPORTS)).unwrap();
+        assert!(target_dir_missing_hook_features(&existing_cfg, &watched_text).is_empty());
         let out_unbundled_new =
             deploy_to_fm27_folder(&unbundled_origin, &watched_text, &tmp_game).unwrap();
-        assert!(!out_unbundled_new.hook_lacks_scope_support);
+        assert!(out_unbundled_new.hook_missing_features.is_empty());
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), watched_text);
 
         let _ = fs::remove_dir_all(&empty_root);

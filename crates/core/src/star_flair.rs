@@ -423,74 +423,84 @@ impl StarFlairConfig {
     }
 
     pub fn validate_lang(&self, lang: Lang, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
-        for (tier_num, t) in [(1u8, self.t1), (2u8, self.t2), (3u8, self.t3)] {
+        let feature = crate::vocab::star_flair_feature_name(lang);
+        for (tier, t) in [(StarTier::T1, self.t1), (StarTier::T2, self.t2), (StarTier::T3, self.t3)] {
+            let tier_name = crate::vocab::star_tier_name(tier, lang).unwrap_or_default();
+            // "<feature> <tier>: " in front of every diagnostic of this tier.
+            let head = match lang {
+                Lang::ZhTw | Lang::ZhCn | Lang::Ja => format!("{feature} {tier_name}："),
+                Lang::En | Lang::Ko => format!("{feature} {tier_name}: "),
+            };
             if t.min_ca > 200 {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("star_flair T{tier_num} min_ca={} 超出合法範圍 (0–200)", t.min_ca),
-                    Lang::ZhCn => format!("star_flair T{tier_num} min_ca={} 超出合法范围 (0–200)", t.min_ca),
-                    Lang::En => format!("star_flair T{tier_num} min_ca={} is outside valid range (0–200)", t.min_ca),
-                    Lang::Ko => format!("star_flair T{tier_num} min_ca={} 값이 허용 범위(0–200)를 벗어났습니다", t.min_ca),
-                    Lang::Ja => format!("star_flair T{tier_num} min_ca={} が有効範囲（0–200）外です", t.min_ca),
+                    Lang::ZhTw => format!("{head}min_ca={} 超出合法範圍 (0–200)", t.min_ca),
+                    Lang::ZhCn => format!("{head}min_ca={} 超出合法范围 (0–200)", t.min_ca),
+                    Lang::En => format!("{head}min_ca={} is outside valid range (0–200)", t.min_ca),
+                    Lang::Ko => format!("{head}min_ca={} 값이 허용 범위(0–200)를 벗어났습니다", t.min_ca),
+                    Lang::Ja => format!("{head}min_ca={} が有効範囲（0–200）外です", t.min_ca),
                 });
             }
             if t.min_reputation > 10_000 {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("star_flair T{tier_num} min_reputation={} 超出合法範圍 (0–10000)", t.min_reputation),
-                    Lang::ZhCn => format!("star_flair T{tier_num} min_reputation={} 超出合法范围 (0–10000)", t.min_reputation),
-                    Lang::En => format!("star_flair T{tier_num} min_reputation={} is outside valid range (0–10000)", t.min_reputation),
-                    Lang::Ko => format!("star_flair T{tier_num} min_reputation={} 값이 허용 범위(0–10000)를 벗어났습니다", t.min_reputation),
-                    Lang::Ja => format!("star_flair T{tier_num} min_reputation={} が有効範囲（0–10000）外です", t.min_reputation),
+                    Lang::ZhTw => format!("{head}min_reputation={} 超出合法範圍 (0–10000)", t.min_reputation),
+                    Lang::ZhCn => format!("{head}min_reputation={} 超出合法范围 (0–10000)", t.min_reputation),
+                    Lang::En => format!("{head}min_reputation={} is outside valid range (0–10000)", t.min_reputation),
+                    Lang::Ko => format!("{head}min_reputation={} 값이 허용 범위(0–10000)를 벗어났습니다", t.min_reputation),
+                    Lang::Ja => format!("{head}min_reputation={} が有効範囲（0–10000）外です", t.min_reputation),
                 });
             }
             if t.min_flair_raw > 100 || t.min_technique_raw > 100 || t.flair_floor > 100 {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("star_flair T{tier_num} raw Flair/Technique/floor 須介於 0–100"),
-                    Lang::ZhCn => format!("star_flair T{tier_num} raw Flair/Technique/floor 须介于 0–100"),
-                    Lang::En => format!("star_flair T{tier_num} raw Flair/Technique/floor must be in 0–100"),
-                    Lang::Ko => format!("star_flair T{tier_num} raw Flair/Technique/floor 값은 0–100 범위여야 합니다"),
-                    Lang::Ja => format!("star_flair T{tier_num} raw Flair/Technique/floor は 0–100 の範囲で指定してください"),
+                    Lang::ZhTw => format!("{head}raw Flair/Technique/floor 須介於 0–100"),
+                    Lang::ZhCn => format!("{head}raw Flair/Technique/floor 须介于 0–100"),
+                    Lang::En => format!("{head}raw Flair/Technique/floor must be in 0–100"),
+                    Lang::Ko => format!("{head}raw Flair/Technique/floor 값은 0–100 범위여야 합니다"),
+                    Lang::Ja => format!("{head}raw Flair/Technique/floor は 0–100 の範囲で指定してください"),
                 });
             }
             if !(0..=MAX_SAFE_STAR_EFF_FLAIR).contains(&t.plan_b_eff_flair) {
                 errors.push(match lang {
                     Lang::ZhTw => format!(
-                        "star_flair T{tier_num} plan_b_eff_flair={} 超出安全上限 (0–{MAX_SAFE_STAR_EFF_FLAIR}；避免 Flair_rolled >= 120 觸發負號溢位)",
+                        "{head}plan_b_eff_flair={} 超出安全上限 (0–{MAX_SAFE_STAR_EFF_FLAIR}；避免 Flair_rolled >= 120 觸發負號溢位)",
                         t.plan_b_eff_flair
                     ),
                     Lang::ZhCn => format!(
-                        "star_flair T{tier_num} plan_b_eff_flair={} 超出安全上限 (0–{MAX_SAFE_STAR_EFF_FLAIR}；避免 Flair_rolled >= 120 触发负号溢出)",
+                        "{head}plan_b_eff_flair={} 超出安全上限 (0–{MAX_SAFE_STAR_EFF_FLAIR}；避免 Flair_rolled >= 120 触发负号溢出)",
                         t.plan_b_eff_flair
                     ),
                     Lang::En => format!(
-                        "star_flair T{tier_num} plan_b_eff_flair={} exceeds safe range (0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120 overflows 0x184778350)",
+                        "{head}plan_b_eff_flair={} exceeds safe range (0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120 overflows 0x184778350)",
                         t.plan_b_eff_flair
                     ),
                     Lang::Ko => format!(
-                        "star_flair T{tier_num} plan_b_eff_flair={} 값이 안전 범위(0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120이면 0x184778350에서 오버플로 발생)를 벗어났습니다",
+                        "{head}plan_b_eff_flair={} 값이 안전 범위(0–{MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120이면 0x184778350에서 오버플로 발생)를 벗어났습니다",
                         t.plan_b_eff_flair
                     ),
                     Lang::Ja => format!(
-                        "star_flair T{tier_num} plan_b_eff_flair={} が安全範囲（0–{MAX_SAFE_STAR_EFF_FLAIR}；Flair_rolled >= 120 は 0x184778350 でオーバーフロー）を超えています",
+                        "{head}plan_b_eff_flair={} が安全範囲（0–{MAX_SAFE_STAR_EFF_FLAIR}；Flair_rolled >= 120 は 0x184778350 でオーバーフロー）を超えています",
                         t.plan_b_eff_flair
                     ),
                 });
             }
             if (t.ppm_mask & !ALLOWED_STAR_PPM_MASK) != 0 {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("star_flair T{tier_num} ppm_mask {:#x} 含有不支援的 PPM 位元", t.ppm_mask),
-                    Lang::ZhCn => format!("star_flair T{tier_num} ppm_mask {:#x} 含有不支持的 PPM 位", t.ppm_mask),
-                    Lang::En => format!("star_flair T{tier_num} ppm_mask {:#x} contains unsupported PPM bit(s)", t.ppm_mask),
-                    Lang::Ko => format!("star_flair T{tier_num} ppm_mask {:#x}에 지원되지 않는 PPM 비트가 포함되어 있습니다", t.ppm_mask),
-                    Lang::Ja => format!("star_flair T{tier_num} ppm_mask {:#x} に未対応の PPM ビットが含まれています", t.ppm_mask),
+                    Lang::ZhTw => format!("{head}ppm_mask {:#x} 含有不支援的球员习惯位元", t.ppm_mask),
+                    Lang::ZhCn => format!("{head}ppm_mask {:#x} 含有不支持的球员习惯位", t.ppm_mask),
+                    Lang::En => format!("{head}ppm_mask {:#x} contains unsupported player-trait bit(s)", t.ppm_mask),
+                    Lang::Ko => format!("{head}ppm_mask {:#x}에 지원되지 않는 선수 특성 비트가 포함되어 있습니다", t.ppm_mask),
+                    Lang::Ja => format!("{head}ppm_mask {:#x} に未対応の選手の特徴ビットが含まれています", t.ppm_mask),
                 });
             }
             if self.is_enabled() && (t.ppm_mask & PPM_BIT_PMRO) != 0 {
+                let carry = crate::vocab::player_trait_name(crate::vocab::PlayerTrait::RunsWithBallOften, lang);
+                let traits = crate::vocab::game_term(crate::vocab::GameTerm::PlayerTraits, lang);
+                let drib = crate::vocab::game_term(crate::vocab::GameTerm::Dribbling, lang);
                 warnings.push(match lang {
-                    Lang::ZhTw => format!("star_flair T{tier_num} 啟用了 PMro (bit 51)，此習慣會影響 4+ 處 AI 盤帶與傳球決策"),
-                    Lang::ZhCn => format!("star_flair T{tier_num} 启用了 PMro (bit 51)，此习惯会影响 4+ 处 AI 盘带与传球决策"),
-                    Lang::En => format!("star_flair T{tier_num} enables PMro (bit 51), which modifies 4+ AI dribble/pass consumers"),
-                    Lang::Ko => format!("star_flair T{tier_num}에서 PMro(bit 51)가 활성화되었습니다. 이 습관은 4곳 이상의 AI 드리블/패스 판단에 영향을 줍니다"),
-                    Lang::Ja => format!("star_flair T{tier_num} で PMro（bit 51）が有効です。この特性は 4 か所以上の AI ドリブル／パス判断に影響します"),
+                    Lang::ZhTw => format!("{head}附加了「{carry}」，這個{traits}會大幅影響 AI 的{drib}與传球決策"),
+                    Lang::ZhCn => format!("{head}附加了「{carry}」，这个{traits}会大幅影响 AI 的{drib}与传球决策"),
+                    Lang::En => format!("{head}grants {carry}; this player trait strongly affects AI dribbling and passing decisions"),
+                    Lang::Ko => format!("{head}'{carry}' 특성이 추가됩니다. 이 {traits}은 AI의 드리블·패스 판단에 크게 영향을 줍니다"),
+                    Lang::Ja => format!("{head}「{carry}」を付与します。この{traits}は AI のドリブル・パス判断に大きく影響します"),
                 });
             }
         }
@@ -612,37 +622,37 @@ mod tests {
                 "min_ca",
                 t1(|t| t.min_ca = 201),
                 false,
-                "star_flair T1 min_ca=201 is outside valid range (0–200)",
+                "Star Flair 1-Star: min_ca=201 is outside valid range (0–200)",
             ),
             (
                 "min_reputation",
                 t1(|t| t.min_reputation = 10_001),
                 false,
-                "star_flair T1 min_reputation=10001 is outside valid range (0–10000)",
+                "Star Flair 1-Star: min_reputation=10001 is outside valid range (0–10000)",
             ),
             (
                 "raw_range",
                 t1(|t| t.flair_floor = 101),
                 false,
-                "star_flair T1 raw Flair/Technique/floor must be in 0–100",
+                "Star Flair 1-Star: raw Flair/Technique/floor must be in 0–100",
             ),
             (
                 "plan_b_eff_flair",
                 t1(|t| t.plan_b_eff_flair = 101),
                 false,
-                "star_flair T1 plan_b_eff_flair=101 exceeds safe range (0–100; Flair_rolled >= 120 overflows 0x184778350)",
+                "Star Flair 1-Star: plan_b_eff_flair=101 exceeds safe range (0–100; Flair_rolled >= 120 overflows 0x184778350)",
             ),
             (
                 "ppm_mask",
                 t1(|t| t.ppm_mask = 1 << 1),
                 false,
-                "star_flair T1 ppm_mask 0x2 contains unsupported PPM bit(s)",
+                "Star Flair 1-Star: ppm_mask 0x2 contains unsupported player-trait bit(s)",
             ),
             (
                 "pmro_warning",
                 pmro,
                 true,
-                "star_flair T2 enables PMro (bit 51), which modifies 4+ AI dribble/pass consumers",
+                "Star Flair 2-Star: grants Runs With Ball Often; this player trait strongly affects AI dribbling and passing decisions",
             ),
         ]
     }
@@ -671,6 +681,26 @@ mod tests {
                 (is_warning, expected_en.to_string()),
                 "[{label}] English text changed"
             );
+        }
+    }
+
+    #[test]
+    fn diagnostics_name_the_star_tier_and_the_trait_never_the_codes() {
+        use crate::vocab::{PlayerTrait, player_trait_name, star_flair_feature_name, star_tier_name};
+        for (label, cfg, _, _) in single_diagnostic_cases() {
+            let tier = if label == "pmro_warning" { StarTier::T2 } else { StarTier::T1 };
+            for lang in Lang::ALL {
+                let (_, msg) = single_diagnostic(label, &cfg, lang);
+                assert!(msg.starts_with(star_flair_feature_name(lang)), "[{label}] {lang:?}: {msg}");
+                assert!(msg.contains(star_tier_name(tier, lang).unwrap()), "[{label}] {lang:?}: {msg}");
+                for code in ["star_flair T", "T1", "T2", "T3", "PMro", "bit 51"] {
+                    assert!(!msg.contains(code), "[{label}] {lang:?} shows {code}: {msg}");
+                }
+                if label == "pmro_warning" {
+                    let carry = player_trait_name(PlayerTrait::RunsWithBallOften, lang);
+                    assert!(msg.contains(carry), "[{label}] {lang:?}: {msg}");
+                }
+            }
         }
     }
 

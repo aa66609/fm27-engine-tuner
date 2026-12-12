@@ -875,13 +875,16 @@ impl HeroFileError {
                 Lang::Ja => "heroes.cfg は別のプログラムが書き込み中で、待機がタイムアウトしました。今回は書き込んでいません。しばらくしてからやり直してください。".to_string(),
             },
             Self::ExistingInvalid(invalid) => invalid.message(lang),
-            Self::ReservedUid(uid) => match lang {
-                Lang::ZhTw => format!("UID {uid} 是保留值，不是球員 UID，無法加入英雄名單。"),
-                Lang::ZhCn => format!("UID {uid} 是保留值，不是球员 UID，无法加入英雄名单。"),
-                Lang::En => format!("UID {uid} is a reserved value, not a player UID; it cannot be added to the hero list."),
-                Lang::Ko => format!("UID {uid}은(는) 예약된 값이며 선수 UID가 아니므로 히어로 명단에 추가할 수 없습니다."),
-                Lang::Ja => format!("UID {uid} は予約値で選手の UID ではないため、ヒーロー名簿に追加できません。"),
-            },
+            Self::ReservedUid(uid) => {
+                let pid = crate::vocab::player_id_label(lang);
+                match lang {
+                Lang::ZhTw => format!("{pid} {uid} 是保留值，不是真實球員的 ID，無法加入英雄名單。"),
+                Lang::ZhCn => format!("{pid} {uid} 是保留值，不是真实球员的 ID，无法加入英雄名单。"),
+                Lang::En => format!("{pid} {uid} is a reserved value, not a real player's ID; it cannot be added to the hero list."),
+                Lang::Ko => format!("{pid} {uid}은(는) 예약된 값이며 실제 선수의 ID가 아니므로 히어로 명단에 추가할 수 없습니다."),
+                Lang::Ja => format!("{pid} {uid} は予約値で実在の選手の ID ではないため、ヒーロー名簿に追加できません。"),
+                }
+            }
             Self::Rejected(errors) => {
                 let details = errors.join("; ");
                 match lang {
@@ -1787,7 +1790,7 @@ mod tests {
         // Pinned English wording, with every piece of data the caller needs.
         assert_eq!(
             HeroFileError::ReservedUid(0x4442_0001).message(Lang::En),
-            "UID 1145176065 is a reserved value, not a player UID; it cannot be added to the hero list."
+            "Player ID 1145176065 is a reserved value, not a real player's ID; it cannot be added to the hero list."
         );
         assert_eq!(
             HeroFileError::Full.message(Lang::En),

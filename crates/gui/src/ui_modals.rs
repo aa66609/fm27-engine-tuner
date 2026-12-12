@@ -554,16 +554,19 @@ impl TunerApp {
                 .when_some(self.import_preview.clone(), |d, prev| {
                     let diffs = prev.config.plain_diffs_from(&self.config);
                     let scope_changed = prev.config.scope != self.config.scope;
-                    let total_diffs = diffs.len() + usize::from(scope_changed);
+                    let total_diffs = diffs.len() + prev.config.setting_diff_count(&self.config);
                     let prev_warnings = prev.config.validate_lang(self.lang).warnings;
                     let diff_summary = if total_diffs == 0 {
                         self.t("與目前工作台設定完全相同。", "与当前工作台设置完全相同。", "Identical to your current workbench.", "현재 설정과 완전히 동일합니다.", "現在の設定と完全に同一です。").to_string()
                     } else {
                         let mut sample: Vec<String> = Vec::with_capacity(4);
                         if scope_changed {
-                            let scope_hdr = self.t("套用範圍", "应用范围", "Scope", "적용 범위", "適用範囲");
+                            let scope_hdr = fm27_tuner_core::vocab::scope_label(self.lang);
                             let scope_val = match_scope_pill_label(prev.config.scope, self.lang);
                             sample.push(format!("{scope_hdr} {scope_val}"));
+                        }
+                        if prev.config.star_flair_differs(&self.config) {
+                            sample.push(crate::i18n::star_flair_with_mode(prev.config.star_flair.mode, self.lang));
                         }
                         let remaining = 4usize.saturating_sub(sample.len());
                         sample.extend(diffs.iter().take(remaining).map(|df| {
@@ -875,11 +878,11 @@ impl TunerApp {
         let ch_n = parsed.active_channel_count();
         let r_n = parsed.active_rule_count();
         let base_diffs = parsed.plain_diffs_from(&self.balanced_baseline).len()
-            + usize::from(parsed.scope != self.balanced_baseline.scope);
+            + parsed.setting_diff_count(&self.balanced_baseline);
         let is_active = self.active_profile_id.as_deref() == Some(p.id.as_str());
         let is_edited = is_active
             && (self.config.modified_channel_count(&self.baseline_config) > 0
-                || self.config.scope != self.baseline_config.scope);
+                || self.config.setting_diff_count(&self.baseline_config) > 0);
         let is_armed = self.armed_delete_id.as_deref() == Some(p.id.as_str());
         let ts = format_short_time(p.updated_unix);
         let base_meta = match self.lang {
@@ -1231,11 +1234,11 @@ impl TunerApp {
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(tok::BOOST_INK))
                     .child(match self.lang {
-                        Lang::ZhTw => format!("設定相容性提示（{total} 項，不影響套用或部署）"),
-                        Lang::ZhCn => format!("设置兼容性提示（{total} 项，不影响应用或部署）"),
+                        Lang::ZhTw => format!("設定相容性提示（{total} 項，不影響「套用至 FM27」）"),
+                        Lang::ZhCn => format!("设置兼容性提示（{total} 项，不影响「应用至 FM27」）"),
                         Lang::En => format!("Compatibility Warnings ({total} — non-blocking)"),
-                        Lang::Ko => format!("호환성 안내 ({total}건 · 적용/배포 가능)"),
-                        Lang::Ja => format!("互換性の注意（{total}件・適用／導入可能）"),
+                        Lang::Ko => format!("호환성 안내 ({total}건 · FM27에 적용 가능)"),
+                        Lang::Ja => format!("互換性の注意（{total}件・FM27へ反映可能）"),
                     }),
             )
             .children(shown.into_iter().map(|w| {
@@ -1267,6 +1270,7 @@ impl TunerApp {
     fn render_summary_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let diffs = self.config.plain_diffs_from(&self.baseline_config);
         let scope_changed = self.config.scope != self.baseline_config.scope;
+        let star_changed = self.config.star_flair_differs(&self.baseline_config);
         let val_warnings = self.config.validate_lang(self.lang).warnings;
         let base_lbl = if let Some(ref nm) = self.active_profile_name {
             match self.lang {
@@ -1283,11 +1287,11 @@ impl TunerApp {
             }
         } else if self.has_deployed_or_exported {
             self.t(
-                "已部署 levers.cfg",
-                "已部署 levers.cfg",
-                "Deployed levers.cfg",
+                "已套用的 levers.cfg",
+                "已应用的 levers.cfg",
+                "Applied levers.cfg",
                 "설치된 levers.cfg",
-                "導入済 levers.cfg",
+                "反映済み levers.cfg",
             )
             .to_string()
         } else {
@@ -1376,13 +1380,7 @@ impl TunerApp {
                                         .text_size(u(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(c(tok::INK))
-                                        .child(self.t(
-                                            "套用範圍",
-                                            "应用范围",
-                                            "Match Scope",
-                                            "적용 범위",
-                                            "適用範囲",
-                                        )),
+                                        .child(fm27_tuner_core::vocab::scope_label(self.lang)),
                                 )
                                 .child(
                                     div()
@@ -1393,7 +1391,38 @@ impl TunerApp {
                                 ),
                         )
                     })
-                    .children(if diffs.is_empty() && !scope_changed {
+                    .when(star_changed, |box_d| {
+                        box_d.child(
+                            div()
+                                .flex_none()
+                                .px(u(8.))
+                                .py(u(6.))
+                                .rounded(u(6.))
+                                .bg(c(tok::PRIMARY_SOFT))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(
+                                    div()
+                                        .text_size(u(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(tok::INK))
+                                        .child(fm27_tuner_core::vocab::star_flair_feature_name(self.lang)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(u(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(tok::PRIMARY))
+                                        .child(
+                                            fm27_tuner_core::vocab::star_flair_mode_name(self.config.star_flair.mode, self.lang)
+                                                .unwrap_or_default(),
+                                        ),
+                                ),
+                        )
+                    })
+                    .children(if diffs.is_empty() && !scope_changed && !star_changed {
                         vec![
                             div()
                                 .p(u(8.))
@@ -1840,11 +1869,11 @@ impl TunerApp {
                 self.t("已偵測 BepInEx", "已检测 BepInEx", "BepInEx detected", "BepInEx 감지됨", "BepInEx 検出済")
             } else {
                 self.t(
-                    "尚未偵測 BepInEx（部署時會自動建立 plugins 資料夾）",
-                    "尚未检测 BepInEx（部署时会自动创建 plugins 文件夹）",
-                    "BepInEx not detected (plugins folder will be created on deploy)",
-                    "BepInEx 미감지 (배포 시 plugins 폴더 자동 생성)",
-                    "BepInEx 未検出（導入時に plugins フォルダを自動作成）",
+                    "尚未偵測 BepInEx（套用至 FM27 時會自動建立 plugins 資料夾）",
+                    "尚未检测 BepInEx（应用至 FM27 时会自动创建 plugins 文件夹）",
+                    "BepInEx not detected (plugins folder will be created when you Apply to FM27)",
+                    "BepInEx 미감지 (FM27에 적용 시 plugins 폴더 자동 생성)",
+                    "BepInEx 未検出（FM27へ反映時に plugins フォルダを自動作成）",
                 )
             };
             let existing = if i.existing_levers.is_some() {
@@ -1911,7 +1940,7 @@ impl TunerApp {
                                     .text_size(u(16.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(tok::INK))
-                                    .child(self.t("部署至 Football Manager 27", "部署至 Football Manager 27", "Deploy to Football Manager 27", "Football Manager 27에 배포", "Football Manager 27 へ導入")),
+                                    .child(self.t("套用至 Football Manager 27", "应用至 Football Manager 27", "Apply to Football Manager 27", "Football Manager 27에 적용", "Football Manager 27 へ反映")),
                             )
                             .child(self.render_close_x("dep-close", cx)),
                     )
@@ -2007,13 +2036,7 @@ impl TunerApp {
                                                     .text_size(u(12.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(tok::INK))
-                                                    .child(self.t(
-                                                        "套用範圍",
-                                                        "应用范围",
-                                                        "Match Scope",
-                                                        "적용 범위",
-                                                        "適用範囲",
-                                                    )),
+                                                    .child(fm27_tuner_core::vocab::scope_label(self.lang)),
                                             )
                                             .child(
                                                 div()
@@ -2083,11 +2106,11 @@ impl TunerApp {
                                 .line_height(u(16.))
                                 .text_color(c(tok::MUTED))
                                 .child(self.t(
-                                    "提示：目前為純原始碼開發建置（未內嵌插件 DLL），本次部署僅寫入 levers.cfg；發布版請以 scripts/build-release.ps1（--features bundle-plugin）建置。",
-                                    "提示：当前为纯源码开发构建（未内嵌插件 DLL），本次部署仅写入 levers.cfg；发布版请以 scripts/build-release.ps1（--features bundle-plugin）构建。",
-                                    "Note: source-only dev build (plugin DLLs not embedded) — deploy writes levers.cfg only. Build with scripts/build-release.ps1 (--features bundle-plugin) for full standalone deploy.",
-                                    "참고: 소스 개발 빌드(플러그인 DLL 미포함)이므로 levers.cfg만 배포됩니다. 전체 배포용은 scripts/build-release.ps1(--features bundle-plugin)로 빌드하세요.",
-                                    "注記：ソース開発ビルド（DLL 未同梱）のため levers.cfg のみ配置します。完全版は scripts/build-release.ps1（--features bundle-plugin）でビルドしてください。",
+                                    "提示：目前為純原始碼開發建置（未內嵌引擎外掛 DLL），本次套用僅寫入 levers.cfg；發布版請以 scripts/build-release.ps1（--features bundle-plugin）建置。",
+                                    "提示：当前为纯源码开发构建（未内嵌引擎插件 DLL），本次应用仅写入 levers.cfg；发布版请以 scripts/build-release.ps1（--features bundle-plugin）构建。",
+                                    "Note: source-only dev build (Match Plugin DLLs not embedded) — Apply to FM27 writes levers.cfg only. Build with scripts/build-release.ps1 (--features bundle-plugin) for a full standalone build.",
+                                    "참고: 소스 개발 빌드(매치 플러그인 DLL 미포함)이므로 levers.cfg만 적용됩니다. 전체 버전은 scripts/build-release.ps1(--features bundle-plugin)로 빌드하세요.",
+                                    "注記：ソース開発ビルド（試合プラグイン DLL 未同梱）のため levers.cfg のみ配置します。完全版は scripts/build-release.ps1（--features bundle-plugin）でビルドしてください。",
                                 )),
                         )
                     })
@@ -2103,7 +2126,7 @@ impl TunerApp {
                                 "將會寫入 FM27EngineTuner.dll、fm27_engine_hook.dll 與目前的 levers.cfg 到 BepInEx/plugins/FM27EngineTuner/（會直接覆蓋既有 levers.cfg）。支援比賽間自動熱重載，首次安裝後重開 FM27 一次即可免重開即時微調。",
                                 "将会写入 FM27EngineTuner.dll、fm27_engine_hook.dll 与当前的 levers.cfg 到 BepInEx/plugins/FM27EngineTuner/（会直接覆盖既有 levers.cfg）。支持比赛间自动热重载，首次安装后重开 FM27 一次即可免重开即时微调。",
                                 "Writes FM27EngineTuner.dll, fm27_engine_hook.dll, and your current levers.cfg into BepInEx/plugins/FM27EngineTuner/ (overwrites any existing levers.cfg). Supports match-to-match hot-reload — no FM27 restart needed after first install.",
-                                "FM27EngineTuner.dll, fm27_engine_hook.dll 및 현재 levers.cfg를 BepInEx/plugins/FM27EngineTuner/에 배포합니다(기존 levers.cfg는 덮어씁니다). 경기 간 자동 핫 리로드를 지원해 최초 설치 후에는 FM27 재시작 없이 바로 반영됩니다.",
+                                "FM27EngineTuner.dll, fm27_engine_hook.dll 및 현재 levers.cfg를 BepInEx/plugins/FM27EngineTuner/에 기록합니다(기존 levers.cfg는 덮어씁니다). 경기 간 자동 핫 리로드를 지원해 최초 설치 후에는 FM27 재시작 없이 바로 반영됩니다.",
                                 "FM27EngineTuner.dll、fm27_engine_hook.dll、現在の levers.cfg を BepInEx/plugins/FM27EngineTuner/ へ配置します（既存の levers.cfg は上書きされます）。試合間の自動ホットリロードに対応し、初回導入後は FM27 の再起動不要で反映されます。",
                             )),
                     )
@@ -2190,7 +2213,7 @@ impl TunerApp {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.action_execute_deploy(pending_scope, cx);
                                             }))
-                                            .child(self.t("確認部署", "确认部署", "Deploy Now", "배포 실행", "導入を実行")),
+                                            .child(crate::i18n::apply_now_label(self.lang)),
                                     ),
                             ),
                     ),

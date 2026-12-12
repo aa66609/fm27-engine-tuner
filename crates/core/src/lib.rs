@@ -5,6 +5,7 @@ pub mod lang;
 pub mod presets;
 pub mod preview;
 pub mod star_flair;
+pub mod vocab;
 
 pub use attrs::{
     AttrCategory, AttrMeta, ENGINE_MAX_RAW, KNOWN_ATTRS, MAX_ATTR_ID, MAX_MIX_RULES, MIN_ATTR_ID,
@@ -271,6 +272,16 @@ impl LeverConfig {
                 star_flair: StarFlairConfig::default(),
             },
         }
+    }
+
+    /// The config after switching to `preset`. A built-in preset owns only the attribute rules
+    /// (`mix` / `remap`, their order and the header note). `scope` and the Star Flair settings
+    /// belong to the workbench and are kept from `self`.
+    pub fn with_preset_rules(&self, preset: BuiltinPreset) -> Self {
+        let mut cfg = Self::from_preset(preset);
+        cfg.scope = self.scope;
+        cfg.star_flair = self.star_flair.clone();
+        cfg
     }
 
     /// Permissive `levers.cfg` parser (ignores comments, blank lines, and invalid/out-of-range lines).
@@ -605,6 +616,13 @@ impl LeverConfig {
     /// the `star_flair_*` lines (when the Star ladder is not default-off), excluding `scope` and
     /// `#` header comments so semantic identity comparisons ignore `header_note`.
     pub fn serialize_rules_only(&self) -> String {
+        let mut out = self.serialize_attribute_rules();
+        out.push_str(&self.star_flair.serialize_lines(false));
+        out
+    }
+
+    /// Active `mix` / `remap` lines only, sorted by attribute ID: the part a built-in preset owns.
+    fn serialize_attribute_rules(&self) -> String {
         let mut out = String::new();
         for (&id, ch) in &self.channels {
             if ch.is_empty() {
@@ -624,7 +642,6 @@ impl LeverConfig {
                 ));
             }
         }
-        out.push_str(&self.star_flair.serialize_lines(false));
         out
     }
 
@@ -633,6 +650,24 @@ impl LeverConfig {
     /// channel insertion order.
     pub fn has_same_rules(&self, other: &Self) -> bool {
         self.serialize_rules_only() == other.serialize_rules_only()
+    }
+
+    /// Like [`Self::has_same_rules`] but compares only the `mix` / `remap` lines, ignoring the
+    /// Star Flair settings: the comparison that decides which built-in preset a config is.
+    pub fn has_same_attribute_rules(&self, other: &Self) -> bool {
+        self.serialize_attribute_rules() == other.serialize_attribute_rules()
+    }
+
+    /// Number of differences outside the attribute rules, one per setting: `scope` and the
+    /// Star Flair settings (mode or any `star_flair_tier` line). These are the settings a
+    /// built-in preset does not own (see [`Self::with_preset_rules`]).
+    pub fn setting_diff_count(&self, other: &Self) -> usize {
+        usize::from(self.scope != other.scope) + usize::from(self.star_flair_differs(other))
+    }
+
+    /// `true` when the Star Flair settings differ (mode or any tier value).
+    pub fn star_flair_differs(&self, other: &Self) -> bool {
+        self.star_flair != other.star_flair
     }
 
     /// Returns `true` when two configs have the same effective runtime behavior (`scope` + rules),
@@ -2215,5 +2250,33 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
                 assert!(errs[0].contains(name), "{lang:?} diagnostic must list {name}: {errs:?}");
             }
         }
+    }
+
+    #[test]
+    fn star_flair_is_a_setting_diff_and_survives_a_preset_switch() {
+        let bal = LeverConfig::balanced();
+        let mut star = LeverConfig::balanced();
+        star.star_flair.mode = StarFlairMode::PlanB1Commentary;
+        // A Star-only difference is one setting difference (like scope), not zero.
+        assert_eq!(star.setting_diff_count(&bal), 1);
+        assert_eq!(bal.setting_diff_count(&star), 1);
+        // Mode off but a custom tier line still differs (the line is written to levers.cfg).
+        let mut tier_only = LeverConfig::balanced();
+        tier_only.star_flair.t2.min_ca = 151;
+        assert_eq!(tier_only.setting_diff_count(&bal), 1);
+        // scope + Star differ: two settings.
+        let mut both = star.clone();
+        both.scope = MatchScope::WatchedOnly;
+        assert_eq!(both.setting_diff_count(&bal), 2);
+        assert_eq!(bal.setting_diff_count(&bal.clone()), 0);
+
+        // A preset owns only the attribute rules: scope and Star come from the workbench.
+        let switched = both.with_preset_rules(BuiltinPreset::VanillaOff);
+        assert_eq!(switched.scope, MatchScope::WatchedOnly);
+        assert_eq!(switched.star_flair, both.star_flair);
+        assert_eq!(switched.active_channel_count(), 0);
+        assert!(!switched.is_empty(), "Star still on after switching to Vanilla Off");
+        assert!(switched.has_same_attribute_rules(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
+        assert!(!switched.has_same_rules(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
     }
 }
