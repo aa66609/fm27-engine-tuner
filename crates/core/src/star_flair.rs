@@ -12,6 +12,9 @@
 
 use crate::Lang;
 
+pub const MAX_STAR_ABILITY: u16 = 200;
+pub const MAX_STAR_REPUTATION: u16 = 10_000;
+
 /// Hard safety ceiling for Plan B `eff_flair` (`MATCH_PLAYER + 0x2280`).
 pub const MAX_SAFE_STAR_EFF_FLAIR: i32 = 100;
 /// Hard safety ceiling for Plan B `Flair_rolled` (`MATCH_PLAYER + 0x1E68`), strictly `< 120`.
@@ -78,7 +81,7 @@ pub fn check_star_eligibility(gk_pos: u8, ca: u16, pa: u16, current_rep: u16) ->
         return Err(StarSkip::Goalkeeper);
     }
     // Sanity-check REAL CA (+0xF68), PA (+0xF4C), and Current Reputation (+0xF66).
-    if ca == 0 || pa == 0 || ca > pa || pa > 200 || current_rep > 10_000 {
+    if ca == 0 || pa == 0 || ca > pa || pa > MAX_STAR_ABILITY || current_rep > MAX_STAR_REPUTATION {
         return Err(StarSkip::AbilityOutOfRange);
     }
     Ok(())
@@ -431,22 +434,22 @@ impl StarFlairConfig {
                 Lang::ZhTw | Lang::ZhCn | Lang::Ja => format!("{feature} {tier_name}："),
                 Lang::En | Lang::Ko => format!("{feature} {tier_name}: "),
             };
-            if t.min_ca > 200 {
+            if t.min_ca > MAX_STAR_ABILITY {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("{head}min_ca={} 超出合法範圍 (0–200)", t.min_ca),
-                    Lang::ZhCn => format!("{head}min_ca={} 超出合法范围 (0–200)", t.min_ca),
-                    Lang::En => format!("{head}min_ca={} is outside valid range (0–200)", t.min_ca),
-                    Lang::Ko => format!("{head}min_ca={} 값이 허용 범위(0–200)를 벗어났습니다", t.min_ca),
-                    Lang::Ja => format!("{head}min_ca={} が有効範囲（0–200）外です", t.min_ca),
+                    Lang::ZhTw => format!("{head}min_ca={} 超出合法範圍 (0–{MAX_STAR_ABILITY})", t.min_ca),
+                    Lang::ZhCn => format!("{head}min_ca={} 超出合法范围 (0–{MAX_STAR_ABILITY})", t.min_ca),
+                    Lang::En => format!("{head}min_ca={} is outside valid range (0–{MAX_STAR_ABILITY})", t.min_ca),
+                    Lang::Ko => format!("{head}min_ca={} 값이 허용 범위(0–{MAX_STAR_ABILITY})를 벗어났습니다", t.min_ca),
+                    Lang::Ja => format!("{head}min_ca={} が有効範囲（0–{MAX_STAR_ABILITY}）外です", t.min_ca),
                 });
             }
-            if t.min_reputation > 10_000 {
+            if t.min_reputation > MAX_STAR_REPUTATION {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("{head}min_reputation={} 超出合法範圍 (0–10000)", t.min_reputation),
-                    Lang::ZhCn => format!("{head}min_reputation={} 超出合法范围 (0–10000)", t.min_reputation),
-                    Lang::En => format!("{head}min_reputation={} is outside valid range (0–10000)", t.min_reputation),
-                    Lang::Ko => format!("{head}min_reputation={} 값이 허용 범위(0–10000)를 벗어났습니다", t.min_reputation),
-                    Lang::Ja => format!("{head}min_reputation={} が有効範囲（0–10000）外です", t.min_reputation),
+                    Lang::ZhTw => format!("{head}min_reputation={} 超出合法範圍 (0–{MAX_STAR_REPUTATION})", t.min_reputation),
+                    Lang::ZhCn => format!("{head}min_reputation={} 超出合法范围 (0–{MAX_STAR_REPUTATION})", t.min_reputation),
+                    Lang::En => format!("{head}min_reputation={} is outside valid range (0–{MAX_STAR_REPUTATION})", t.min_reputation),
+                    Lang::Ko => format!("{head}min_reputation={} 값이 허용 범위(0–{MAX_STAR_REPUTATION})를 벗어났습니다", t.min_reputation),
+                    Lang::Ja => format!("{head}min_reputation={} が有効範囲（0–{MAX_STAR_REPUTATION}）外です", t.min_reputation),
                 });
             }
             if t.min_flair_raw > 100 || t.min_technique_raw > 100 || t.flair_floor > 100 {
@@ -577,11 +580,11 @@ pub fn parse_star_tier_directive(parts: &[&str]) -> Result<(u8, StarTierRule), S
         return Err(StarParseError::TierOutOfRange(tier_num));
     }
     let min_ca = parse_number::<u16>("min_ca", parts[2])?;
-    if min_ca > 200 {
+    if min_ca > MAX_STAR_ABILITY {
         return Err(StarParseError::MinCaOutOfRange(min_ca));
     }
     let min_reputation = parse_number::<u16>("min_rep", parts[3])?;
-    if min_reputation > 10_000 {
+    if min_reputation > MAX_STAR_REPUTATION {
         return Err(StarParseError::MinRepOutOfRange(min_reputation));
     }
     let require_both_ca_rep = match parts[4].to_ascii_lowercase().as_str() {

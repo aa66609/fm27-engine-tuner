@@ -1,4 +1,4 @@
-use crate::{copy_app, export_gate, star_text, ws::{Workspaces, setting_change_count}};
+use crate::{copy_app, export_gate, star_desk::{CellRef, StepKind}, star_text, ws::Workspaces};
 use crate::curve_canvas::{EngineCurveData, render_engine_curve};
 use crate::engine::{
     AttrFilter, GlossaryTab, attr_category_filter_matches, axis_max, curve_compact, engine_attr,
@@ -67,6 +67,7 @@ pub enum ActiveDrag {
     MixWeight(usize),
     DossierScroll,
     RailScroll,
+    StarHold(CellRef, StepKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub enum EditTarget {
     ImportPaste,
     ImportSaveName,
     AddMixSearch,
+    StarCell(CellRef),
 }
 
 #[derive(Debug, Clone)]
@@ -417,12 +419,18 @@ impl Focusable for TunerApp {
     }
 }
 
-fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Context<TunerApp>) -> Option<(LeverConfig, export_gate::GateReport)> {
+fn submit_drafts(app: &mut TunerApp, scope: Option<MatchScope>) -> (LeverConfig, export_gate::GateReport) {
     let (cfg, report) = export_gate::prepare_output(&app.config, &mut app.ws.star, scope, app.lang);
     if app.config.star_flair != cfg.star_flair {
         app.push_undo();
         app.config.star_flair = cfg.star_flair.clone();
     }
+    (cfg, report)
+}
+
+fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Context<TunerApp>) -> Option<(LeverConfig, export_gate::GateReport)> {
+    let (cfg, report) = submit_drafts(app, scope);
+    cx.notify();
     if report.has_errors() {
         app.set_toast(ToastKind::Error, report.errors[0].clone(), None);
         cx.notify();
@@ -656,11 +664,19 @@ impl TunerApp {
             resolve_undo_profile_baseline(snap, &self.profiles, &self.balanced_baseline);
         self.config = resolved.config;
         self.ws.star.clear_drafts();
+        self.cancel_star_hold();
         self.baseline_config = resolved.baseline_config;
         self.active_preset = resolved.active_preset;
         self.baseline_preset = resolved.baseline_preset;
         self.active_profile_id = resolved.active_profile_id;
         self.active_profile_name = resolved.active_profile_name;
+    }
+
+    pub(crate) fn cancel_star_hold(&mut self) {
+        self.ws.hold_gen = self.ws.hold_gen.wrapping_add(1);
+        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..))) {
+            self.active_drag = None;
+        }
     }
 
     pub(crate) fn push_undo(&mut self) {
@@ -734,6 +750,7 @@ impl TunerApp {
             EditTarget::ImportPaste => self.import_paste_input.clone(),
             EditTarget::ImportSaveName => self.import_save_name.clone(),
             EditTarget::AddMixSearch => self.add_mix_query.clone(),
+            EditTarget::StarCell(cell) => self.star_edit_seed(cell),
         };
         self.editing = Some(EditState::new(target, init));
         window.focus(&self.focus_handle);
@@ -744,6 +761,9 @@ impl TunerApp {
         if let Some(ed) = self.editing.take() {
             self.sync_edit_buffer(ed.target, &ed.buffer);
             self.active_edit_bounds.set(None);
+            if let EditTarget::StarCell(cell) = ed.target {
+                self.commit_star_cell(cell);
+            }
         }
     }
 
@@ -761,6 +781,7 @@ impl TunerApp {
                 self.import_save_name = truncate_chars(buf, MAX_PROFILE_NAME_CHARS)
             }
             EditTarget::AddMixSearch => self.add_mix_query = buf.to_string(),
+            EditTarget::StarCell(cell) => self.sync_star_draft(cell, buf),
         }
     }
 
@@ -785,6 +806,9 @@ impl TunerApp {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+        if self.handle_star_keys(ev, window, cx) {
+            return;
+        }
 
         if key == "escape" {
             self.hover_tip = None;
@@ -1597,6 +1621,13 @@ impl TunerApp {
         cx.notify();
     }
 
+    fn open_deploy_confirm(&mut self, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        submit_drafts(self, None);
+        self.modal = Some(OpenModal::DeployConfirm(self.config.scope));
+        cx.notify();
+    }
+
     fn sync_deployed_cfg_from_info(&mut self, info: &Fm27InstallInfo) {
         self.has_deployed_or_exported = false;
         if let Some(ref cfg_path) = info.existing_levers {
@@ -1924,6 +1955,7 @@ impl TunerApp {
                     }
                 }
             }
+            ActiveDrag::StarHold(..) => {}
         }
     }
 
@@ -1998,6 +2030,9 @@ impl TunerApp {
         self.cursor_pos = (mx, my);
         let vp = window.viewport_size();
         self.window_size = (vp.width.into(), vp.height.into());
+        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..))) && ev.pressed_button != Some(MouseButton::Left) {
+            self.cancel_star_hold();
+        }
         if let Some(drag) = self.active_drag {
             self.apply_drag(drag, ev.position);
             cx.notify();
@@ -2112,7 +2147,7 @@ impl TunerApp {
 
     /* ---------- Column 1: Left Rail (236px) ---------- */
 
-    fn render_left_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_left_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let ids = self.visible_attr_ids();
         let q_empty = self
             .active_input_text(EditTarget::SearchAttr, &self.search_query)
@@ -2153,69 +2188,7 @@ impl TunerApp {
             .flex_col()
             .min_h_0()
             .overflow_hidden()
-            // Brand + compact language selector
-            .child(
-                div()
-                    .flex_none()
-                    .px(u(12.))
-                    .pt(u(12.))
-                    .pb(u(6.))
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(6.))
-                            .child(
-                                div()
-                                    .text_size(u(14.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(tok::INK))
-                                    .whitespace_nowrap()
-                                    .child(self.t("FM27 引擎調校台", "FM27 引擎调校台", "FM27 Engine Tuner", "FM27 엔진 튜너", "FM27 エンジン調整")),
-                            )
-                            .child(
-                                div()
-                                    .id("lang-btn")
-                                    .px(u(6.))
-                                    .py(u(1.))
-                                    .rounded(u(5.))
-                                    .bg(c(tok::SURFACE))
-                                    .border_1()
-                                    .border_color(c(tok::LINE_STRONG))
-                                    .hover(|s| s.border_color(c(tok::PRIMARY)).text_color(c(tok::PRIMARY)))
-                                    .text_size(u(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(tok::MUTED))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.commit_active_edit_buffer();
-                                        this.modal = if this.modal == Some(OpenModal::LanguagePicker) {
-                                            None
-                                        } else {
-                                            Some(OpenModal::LanguagePicker)
-                                        };
-                                        cx.notify();
-                                    }))
-                                    .child(format!("{} ▾", self.lang.short_code())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(u(11.))
-                            .text_color(c(tok::MUTED))
-                            .child(self.t(
-                                "三欄引擎儀表板 · 54 個可調屬性",
-                                "三栏引擎仪表板 · 54 个可调属性",
-                                "3-Pane Engine Desk · 54 Attributes",
-                                "3단 엔진 대시보드 · 54개 능력치",
-                                "3カラム詳細ボード · 全54能力",
-                            )),
-                    ),
-            )
+            .child(self.render_rail_head(cx))
             // 7 Filter pills
             .child(
                 div()
@@ -2513,7 +2486,7 @@ impl TunerApp {
 
     /* ---------- Column 2: Center Workbench (flex-1) ---------- */
 
-    fn render_workbench(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_workbench(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.selected_id;
         let info = engine_attr(id);
         let name = attr_name(id, self.lang);
@@ -2544,10 +2517,6 @@ impl TunerApp {
             self.t("與原版相同", "与原版相同", "Vanilla FM27", "순정 원판", "バニラ同等")
         };
 
-        let diff_n = self.config.modified_channel_count(&self.baseline_config)
-            + setting_change_count(&self.config, &self.baseline_config);
-        let prof_n = self.profiles.len();
-        let has_active_prof = self.active_profile_id.is_some();
         let watched_only = self.config.scope == MatchScope::WatchedOnly;
 
         div()
@@ -2675,55 +2644,7 @@ impl TunerApp {
                                     )
                                     .child(match_scope_pill_label(self.config.scope, self.lang)),
                             )
-                            .child(
-                                div()
-                                    .id("tb-profiles")
-                                    .min_h(u(28.))
-                                    .py(u(3.))
-                                    .px(u(8.))
-                                    .rounded(u(7.))
-                                    .bg(c(if self.modal == Some(OpenModal::Profiles) {
-                                        tok::PRIMARY_SOFT
-                                    } else {
-                                        tok::SURFACE
-                                    }))
-                                    .border_1()
-                                    .border_color(c(if has_active_prof
-                                        || self.modal == Some(OpenModal::Profiles)
-                                    {
-                                        tok::PRIMARY
-                                    } else {
-                                        tok::LINE_STRONG
-                                    }))
-                                    .hover(|s| s.border_color(c(tok::PRIMARY)))
-                                    .text_size(u(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(tok::INK))
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(4.))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.commit_active_edit_buffer();
-                                        if this.modal == Some(OpenModal::Profiles) {
-                                            this.modal = None;
-                                        } else {
-                                            this.profile_tab = ProfileTab::Saved;
-                                            this.modal = Some(OpenModal::Profiles);
-                                        }
-                                        this.armed_delete_id = None;
-                                        cx.notify();
-                                    }))
-                                    .child(self.t("我的方案", "我的方案", "Profiles", "내 프리셋", "プリセット"))
-                                    .child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(tok::PRIMARY))
-                                            .child(prof_n.to_string()),
-                                    ),
-                            )
+                            .child(self.render_profiles_pill(cx))
                             .child(
                                 div()
                                     .id("tb-glossary")
@@ -2778,55 +2699,7 @@ impl TunerApp {
                                     )
                                     .child(self.t("解說字典", "解说字典", "Glossary", "용어 사전", "用語辞典")),
                             )
-                            .child(
-                                div()
-                                    .id("tb-summary")
-                                    .min_h(u(28.))
-                                    .py(u(3.))
-                                    .px(u(8.))
-                                    .rounded(u(7.))
-                                    .bg(c(if self.modal == Some(OpenModal::Summary) {
-                                        tok::PRIMARY_SOFT
-                                    } else {
-                                        tok::SURFACE
-                                    }))
-                                    .border_1()
-                                    .border_color(c(if self.modal == Some(OpenModal::Summary) {
-                                        tok::PRIMARY
-                                    } else {
-                                        tok::LINE_STRONG
-                                    }))
-                                    .hover(|s| s.border_color(c(tok::PRIMARY)))
-                                    .text_size(u(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(tok::INK))
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(4.))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.commit_active_edit_buffer();
-                                        this.modal = if this.modal == Some(OpenModal::Summary) {
-                                            None
-                                        } else {
-                                            Some(OpenModal::Summary)
-                                        };
-                                        cx.notify();
-                                    }))
-                                    .child(self.t("修改摘要", "修改摘要", "Diffs", "변경 요약", "変更一覧"))
-                                    .child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(if diff_n > 0 {
-                                                tok::BOOST_INK
-                                            } else {
-                                                tok::SUBTLE
-                                            }))
-                                            .child(diff_n.to_string()),
-                                    ),
-                            ),
+                            .child(self.render_summary_pill(cx)),
                     ),
             )
             // Attribute Title Header
@@ -4399,11 +4272,7 @@ impl TunerApp {
                             .items_center()
                             .gap(u(6.))
                             .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_active_edit_buffer();
-                                this.modal = Some(OpenModal::DeployConfirm(this.config.scope));
-                                cx.notify();
-                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_deploy_confirm(cx)))
                             .child(
                                 div()
                                     .w(u(7.))
@@ -4456,11 +4325,7 @@ impl TunerApp {
                     .child(self.render_bot_sec(
                         "bot-deploy",
                         fm27_tuner_core::vocab::deploy_action(self.lang),
-                        cx.listener(|this, _, _, cx| {
-                            this.commit_active_edit_buffer();
-                            this.modal = Some(OpenModal::DeployConfirm(this.config.scope));
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, _, cx| this.open_deploy_confirm(cx)),
                     ))
                     .child(
                         div()
@@ -4762,6 +4627,7 @@ impl Render for TunerApp {
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
             // Capture-phase Ctrl+ScrollWheel interceptor: runs before Bubble-phase
             // `overflow_y_scroll()` panes so Ctrl+Wheel zooms without scrolling panels.
             .child(
@@ -4790,9 +4656,7 @@ impl Render for TunerApp {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(self.render_left_rail(cx))
-                    .child(self.render_workbench(cx))
-                    .child(self.render_dossier(cx)),
+                    .children(self.render_workspace_columns(cx)),
             )
             // Full-width Bottom Bar (52px)
             .child(self.render_bottom_bar(cx))

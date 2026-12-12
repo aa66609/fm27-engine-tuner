@@ -898,6 +898,7 @@ impl TunerApp {
                             .gap(u(10.))
                             .child(card1)
                             .child(card2)
+                            .children(self.render_star_active_card(cx))
                             .child(pairs_section)
                             .child(blind),
                     )

@@ -1,28 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod compare_desk;
 mod copy_app;
 mod curve_canvas;
 mod engine;
 mod engine_i18n;
-pub mod export_gate;
+mod export_gate;
 mod i18n;
 mod model;
 mod packager;
 mod pe_exports;
-pub mod preview_samples;
-pub mod preview_vm;
+mod preview_samples;
+mod preview_vm;
 mod profiles;
 mod settings;
-pub mod star_desk;
-pub mod star_text;
-pub mod star_text_fields;
+mod star_desk;
+mod star_text;
+mod star_text_fields;
 mod status_text;
 mod tokens;
+mod ui_compare;
+mod ui_compare_result;
 mod ui_dossier;
+mod ui_kit;
 mod ui_modals;
 mod ui_scale;
-pub mod ws;
+mod ui_star;
+mod ui_star_guide;
+mod ui_star_table;
+mod ui_tip;
+mod ui_ws_switch;
+mod ws;
 
 use app::TunerApp;
 use gpui::{

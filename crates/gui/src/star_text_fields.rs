@@ -52,6 +52,7 @@ pub enum FieldText {
 }
 
 /// All labels and templates in declaration order.
+#[cfg(test)]
 pub const ALL: [FieldText; 41] = [
     FieldText::MinCa,
     FieldText::MinRep,

@@ -1,4 +1,7 @@
-use crate::star_desk::DraftError;
+#[path = "star_text_more.rs"]
+mod more;
+
+use crate::star_desk::{DraftError, StarField};
 use crate::star_text_fields::field_label;
 use fm27_tuner_core::{Lang, MatchScope, StarFlairConfig, StarFlairMode, StarTier, vocab};
 
@@ -43,6 +46,30 @@ pub enum StarText {
     Separator,
     FeatureValue,
     StaysOn,
+    ModeVariantNote,
+    FieldColumn,
+    PreviewSample,
+    PreviewResult,
+    PreviewItem,
+    PreviewSource,
+    GuideWhat,
+    GuideLower,
+    GuideHigher,
+    PreviewNoTier,
+    PreviewLiveDetail,
+    PreviewLiveNeeds,
+    PreviewLiveStates,
+    PreviewNoMatch,
+    PreviewPlayerAbsent,
+    PreviewPluginPaused,
+    PreviewRosterKept,
+    PreviewScopeSkipped,
+    StarExclusions,
+    HeroPlaceholder,
+    OpenStars,
+    FieldRange,
+    FieldDefault,
+    PreviewSub,
     AppliesAllMatches,
     AppliesAllNarrow,
     StarTitle,
@@ -52,7 +79,8 @@ pub enum StarText {
 }
 
 /// All labels and templates in declaration order.
-pub const ALL: [StarText; 44] = [
+#[cfg(test)]
+pub const ALL: [StarText; 68] = [
     StarText::WsAttr,
     StarText::WsStar,
     StarText::WsHero,
@@ -91,6 +119,30 @@ pub const ALL: [StarText; 44] = [
     StarText::Separator,
     StarText::FeatureValue,
     StarText::StaysOn,
+    StarText::ModeVariantNote,
+    StarText::FieldColumn,
+    StarText::PreviewSample,
+    StarText::PreviewResult,
+    StarText::PreviewItem,
+    StarText::PreviewSource,
+    StarText::GuideWhat,
+    StarText::GuideLower,
+    StarText::GuideHigher,
+    StarText::PreviewNoTier,
+    StarText::PreviewLiveDetail,
+    StarText::PreviewLiveNeeds,
+    StarText::PreviewLiveStates,
+    StarText::PreviewNoMatch,
+    StarText::PreviewPlayerAbsent,
+    StarText::PreviewPluginPaused,
+    StarText::PreviewRosterKept,
+    StarText::PreviewScopeSkipped,
+    StarText::StarExclusions,
+    StarText::HeroPlaceholder,
+    StarText::OpenStars,
+    StarText::FieldRange,
+    StarText::FieldDefault,
+    StarText::PreviewSub,
     StarText::AppliesAllMatches,
     StarText::AppliesAllNarrow,
     StarText::StarTitle,
@@ -299,8 +351,13 @@ pub fn text(key: StarText, lang: Lang) -> &'static str {
         StarText::StarModeOff => vocab::star_flair_mode_name(StarFlairMode::Off, lang).unwrap(),
         StarText::StarModeVanilla => vocab::star_flair_mode_name(StarFlairMode::PlanA, lang).unwrap(),
         StarText::StarModeBeyond => vocab::star_flair_mode_name(StarFlairMode::PlanBAuto, lang).unwrap(),
-        _ => TABLE[key as usize][lang as usize],
+        _ if (key as usize) < TABLE.len() => TABLE[key as usize][lang as usize],
+        _ => more::TABLE[key as usize - TABLE.len()][lang as usize],
     }
+}
+
+pub fn field_guide(field: StarField, lang: Lang) -> [&'static str; 3] {
+    more::GUIDE[field as usize].map(|part| part[lang as usize])
 }
 
 /// Substitutes each named placeholder once, keeping braces in user input literal.
@@ -502,13 +559,43 @@ mod tests {
 
     #[test]
     fn every_star_and_preview_template_in_five_languages() {
+        use crate::star_text_fields::{field_hint, tests::assert_localized};
+        use std::collections::BTreeSet;
+
         for (index, key) in ALL.into_iter().enumerate() {
             assert_eq!(key as usize, index);
-            crate::star_text_fields::tests::assert_localized(|lang| text(key, lang));
+            assert_localized(|lang| text(key, lang));
+        }
+        for (field, phrase) in [
+            (StarField::MinCa, "潛在能力"),
+            (StarField::MinRep, "當前聲望與這一檔"),
+            (StarField::CaRepRule, "合併"),
+            (StarField::MinFlair, "調校前的才華"),
+            (StarField::MinTech, "調校前的技術"),
+            (StarField::FlairFloor, "低於下限"),
+            (StarField::LiveTarget, "目標值"),
+            (StarField::Traits, "勾選的球員習慣"),
+        ] {
+            assert!(field_guide(field, Lang::ZhTw)[0].contains(phrase));
+            for part in 0..3 {
+                assert_localized(|lang| field_guide(field, lang)[part]);
+            }
+            for lang in Lang::ALL {
+                let guide = field_guide(field, lang);
+                assert!(!guide.contains(&field_hint(field, lang)));
+                assert_eq!(guide.into_iter().collect::<BTreeSet<_>>().len(), 3);
+            }
         }
         assert_eq!(text(StarText::WsAttr, Lang::ZhTw), "屬性");
         assert_eq!(text(StarText::StarTitle, Lang::En), "Star Boost");
         assert_eq!(text(StarText::PreviewTab, Lang::Ja), "前後比較");
+        assert_eq!(text(StarText::FieldColumn, Lang::ZhTw), "欄位");
+        assert_eq!(text(StarText::PreviewNoTier, Lang::ZhTw), "不入選");
+        assert_eq!(text(StarText::OpenStars, Lang::ZhTw), "到明星工作區查看");
+        assert_eq!(
+            text(StarText::PreviewStaticNote, Lang::ZhTw),
+            "此為依目前設定推算的結果（檔次、區間與機率目標），並非比賽中實際數值。"
+        );
         assert_eq!(
             crate::star_text_fields::text(crate::star_text_fields::FieldText::StarTierThree, Lang::ZhTw),
             "★★★ 三星"

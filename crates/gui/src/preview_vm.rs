@@ -41,12 +41,22 @@ pub enum CompareRowKind {
     AttrTuning,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowSource {
+    Unchanged,
+    Levers,
+    Star,
+    Both,
+    Hero,
+}
+
 /// Vanilla values and final projected values after all applicable adjustments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompareRow {
     pub kind: CompareRowKind,
     pub before: CompareValue,
     pub after: CompareValue,
+    pub source: RowSource,
 }
 
 /// A projection, a rejected vanilla block or a paused preview due to invalid settings.
@@ -138,27 +148,40 @@ fn hero_values(preview: &PlayerPreview) -> (CompareValue, CompareValue, CompareV
     }
 }
 
+fn flair_source(tuned: bool, floored: bool) -> RowSource {
+    match (tuned, floored) {
+        (true, true) => RowSource::Both,
+        (true, false) => RowSource::Levers,
+        (false, true) => RowSource::Star,
+        (false, false) => RowSource::Unchanged,
+    }
+}
+
 fn comparison_rows(input: &PreviewInput, p: &PlayerPreview) -> Vec<CompareRow> {
     use CompareRowKind::*;
     use CompareValue as V;
+    use RowSource::{Hero, Levers, Star};
     let technique = p.slots[STAR_ATTR_IDX_TECHNIQUE];
     let flair = p.slots[STAR_ATTR_IDX_FLAIR];
-    let (after, granted) = match p.plan_a {
-        Ok(stage) => (stage.flair_after, stage.ppm_granted()),
-        Err(_) => (flair.after, 0),
+    let (after, granted, floored) = match p.plan_a {
+        Ok(stage) => (stage.flair_after, stage.ppm_granted(), stage.flair_after != stage.flair_before),
+        Err(_) => (flair.after, 0, false),
     };
+    let tuned = i32::from(flair.after) != i32::from(flair.before);
     let target = match p.plan_b {
         Ok(stage) => V::Num(stage.eff_flair_target),
         Err(PlanBSkip::HeroTakesPrecedence) => V::HeroTakesOver,
         Err(PlanBSkip::Star(_)) => V::Off,
     };
+    let target_source = if target == V::HeroTakesOver { Hero } else { Star };
     let (band, clutch, rare) = hero_values(p);
     let remap = match p.remap {
         RemapPreview::Applied => V::RemapApplied,
         RemapPreview::SkippedByScope => V::RemapSkippedScope,
     };
-    let row = |kind, before, after| CompareRow {
+    let row = |kind, before: V, after: V, source| CompareRow {
         kind,
+        source: if before == after { RowSource::Unchanged } else { source },
         before,
         after,
     };
@@ -167,18 +190,20 @@ fn comparison_rows(input: &PreviewInput, p: &PlayerPreview) -> Vec<CompareRow> {
             Technique,
             V::Num(technique.before.into()),
             V::Num(technique.after.into()),
+            Levers,
         ),
-        row(BaseFlair, V::Num(flair.before.into()), V::Num(after.into())),
+        row(BaseFlair, V::Num(flair.before.into()), V::Num(after.into()), flair_source(tuned, floored)),
         row(
             Traits,
             traits(input.ppm_mask, 0),
             traits(input.ppm_mask, granted),
+            Star,
         ),
-        row(LiveTarget, V::Off, target),
-        row(FlairBand, V::Off, band),
-        row(ClutchBand, V::Off, clutch),
-        row(RareRate, V::VanillaRareCap, rare),
-        row(AttrTuning, V::Off, remap),
+        row(LiveTarget, V::Off, target, target_source),
+        row(FlairBand, V::Off, band, Hero),
+        row(ClutchBand, V::Off, clutch, Hero),
+        row(RareRate, V::VanillaRareCap, rare, Hero),
+        row(AttrTuning, V::Off, remap, Levers),
     ]
 }
 
@@ -397,6 +422,25 @@ mod tests {
             V::Num(i32::from(regular.raw_attrs[41]) - 10)
         );
         assert_eq!(row(&result, Traits).after, V::Traits(vec![]));
+    }
+
+    #[test]
+    fn base_flair_source_comes_from_the_applied_floor_not_the_selected_tier() {
+        let source = |id, cfg: &LeverConfig| row(&compare(&sample(id), cfg, None, false), BaseFlair).source;
+        let parse = |text| LeverConfig::parse_strict(text).unwrap();
+        let raised = parse("remap 41 1.0 10.0 1 100\nstar_flair_mode plan_a");
+        let three = sample(SampleId::ThreeStar);
+        assert_eq!(sample_tier(&three, &raised.star_flair), Some(StarTier::T3));
+        assert_eq!(row(&compare(&three, &raised, None, false), BaseFlair).after, V::Num(100));
+        assert_eq!(source(SampleId::ThreeStar, &raised), RowSource::Levers);
+        assert_eq!(source(SampleId::ThreeStar, &parse("star_flair_mode plan_a")), RowSource::Star);
+        let lowered = parse("remap 41 1.0 -10.0 0 100\nstar_flair_mode plan_a");
+        assert_eq!(source(SampleId::ThreeStar, &lowered), RowSource::Both);
+        assert_eq!(source(SampleId::Regular, &lowered), RowSource::Levers);
+        assert_eq!(source(SampleId::Regular, &parse("star_flair_mode plan_a")), RowSource::Unchanged);
+        let mut restored = lowered.clone();
+        restored.star_flair.t3.flair_floor = 92;
+        assert_eq!(source(SampleId::ThreeStar, &restored), RowSource::Unchanged);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
 use crate::copy_app;
-use crate::{star_text::{star_change_count, star_diff_label}, ws::setting_change_count};
+use crate::{star_text::{star_diff_label, star_mode_chip}, ws::{Workspace, setting_change_count}};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
     Lang, attr_name, format_plain_diff, match_scope_desc, match_scope_pill_label,
@@ -14,8 +14,8 @@ use crate::settings::LangPref;
 use crate::tokens::{FONT_MONO, c, ca, floating_shadow_scaled, tok, u};
 use crate::ui_scale::{MAX_UI_ZOOM, MIN_UI_ZOOM};
 use gpui::{
-    AnyElement, Context, CursorStyle, ElementInputHandler, FontWeight, IntoElement, MouseButton,
-    SharedString, canvas, div, prelude::*, px,
+    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, div,
+    prelude::*, px,
 };
 
 impl TunerApp {
@@ -118,8 +118,8 @@ impl TunerApp {
                 div()
                     .absolute()
                     .bottom(u(62.))
-                    .left_0()
                     .right_0()
+                    .map(|d| if self.ws.active == Workspace::Star { d.w(u(444.)) } else { d.left_0() })
                     .flex()
                     .justify_center()
                     .child(
@@ -1207,7 +1207,7 @@ impl TunerApp {
             .into_any_element()
     }
 
-    fn render_validation_warnings_box(&self, warnings: &[String], max_items: usize) -> AnyElement {
+    pub(crate) fn render_validation_warnings_box(&self, warnings: &[String], max_items: usize) -> AnyElement {
         let total = warnings.len();
         let shown: Vec<String> = warnings.iter().take(max_items).cloned().collect();
         let overflow = total.saturating_sub(max_items);
@@ -1263,7 +1263,8 @@ impl TunerApp {
     fn render_summary_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let diffs = self.config.plain_diffs_from(&self.baseline_config);
         let scope_changed = self.config.scope != self.baseline_config.scope;
-        let star_changed = self.config.star_flair_differs(&self.baseline_config);
+        let star_label = star_diff_label(&self.baseline_config.star_flair, &self.config.star_flair, self.lang);
+        let star_mode_kept = self.baseline_config.star_flair.mode == self.config.star_flair.mode;
         let val_warnings = self.config.validate_lang(self.lang).warnings;
         let base_lbl = if let Some(ref nm) = self.active_profile_name {
             match self.lang {
@@ -1384,7 +1385,7 @@ impl TunerApp {
                                 ),
                         )
                     })
-                    .when(star_changed, |box_d| {
+                    .when_some(star_label.clone(), |box_d, label| {
                         box_d.child(
                             div()
                                 .flex_none()
@@ -1401,18 +1402,20 @@ impl TunerApp {
                                         .text_size(u(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(c(tok::INK))
-                                        .child(star_diff_label(&self.baseline_config.star_flair, &self.config.star_flair, self.lang).unwrap()),
+                                        .child(label),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(u(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(c(tok::PRIMARY))
-                                        .child(star_change_count(&self.baseline_config.star_flair, &self.config.star_flair).to_string()),
-                                ),
+                                .when(star_mode_kept, |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(u(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(tok::PRIMARY))
+                                            .child(star_mode_chip(self.config.star_flair.mode, self.lang)),
+                                    )
+                                }),
                         )
                     })
-                    .children(if diffs.is_empty() && !scope_changed && !star_changed {
+                    .children(if diffs.is_empty() && !scope_changed && star_label.is_none() {
                         vec![
                             div()
                                 .p(u(8.))
@@ -2308,7 +2311,7 @@ impl TunerApp {
             .into_any_element()
     }
 
-    fn render_tab_btn(
+    pub(crate) fn render_tab_btn(
         &self,
         id: impl Into<SharedString>,
         label: String,
@@ -2355,9 +2358,7 @@ impl TunerApp {
         let is_active = self.editing.as_ref().map(|e| e.target == target).unwrap_or(false);
         let display = self.active_input_text(target, stored);
         let empty = display.is_empty();
-        let entity = cx.entity().clone();
-        let focus_for_ime = self.focus_handle.clone();
-        let edit_bounds_cell = self.active_edit_bounds.clone();
+        let ime = is_active.then(|| self.render_ime_layer(cx));
         div()
             .id(id)
             .relative()
@@ -2389,26 +2390,7 @@ impl TunerApp {
             } else {
                 display
             })
-            .when(is_active, |d| {
-                d.child(
-                    div().absolute().inset_0().child(
-                        canvas(
-                            move |bounds, _, _| {
-                                edit_bounds_cell.set(Some(bounds));
-                                bounds
-                            },
-                            move |_, bounds, window, cx| {
-                                window.handle_input(
-                                    &focus_for_ime,
-                                    ElementInputHandler::new(bounds, entity.clone()),
-                                    cx,
-                                );
-                            },
-                        )
-                        .size_full(),
-                    ),
-                )
-            })
+            .children(ime)
             .into_any_element()
     }
 
@@ -2422,9 +2404,7 @@ impl TunerApp {
     ) -> AnyElement {
         let is_active = self.editing.as_ref().map(|e| e.target == target).unwrap_or(false);
         let empty = display.is_empty();
-        let entity = cx.entity().clone();
-        let focus_for_ime = self.focus_handle.clone();
-        let edit_bounds_cell = self.active_edit_bounds.clone();
+        let ime = is_active.then(|| self.render_ime_layer(cx));
         let preview_lines: Vec<String> = if empty {
             placeholder.lines().map(str::to_string).collect()
         } else {
@@ -2458,26 +2438,7 @@ impl TunerApp {
                 this.begin_edit(target, window, cx);
             }))
             .children(preview_lines)
-            .when(is_active, |d| {
-                d.child(
-                    div().absolute().inset_0().child(
-                        canvas(
-                            move |bounds, _, _| {
-                                edit_bounds_cell.set(Some(bounds));
-                                bounds
-                            },
-                            move |_, bounds, window, cx| {
-                                window.handle_input(
-                                    &focus_for_ime,
-                                    ElementInputHandler::new(bounds, entity.clone()),
-                                    cx,
-                                );
-                            },
-                        )
-                        .size_full(),
-                    ),
-                )
-            })
+            .children(ime)
             .into_any_element()
     }
 }

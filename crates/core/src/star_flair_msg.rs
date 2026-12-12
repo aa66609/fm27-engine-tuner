@@ -1,3 +1,4 @@
+use crate::star_flair::{MAX_STAR_ABILITY, MAX_STAR_REPUTATION};
 use crate::vocab::{self, GameTerm, Mechanic};
 use crate::Lang;
 
@@ -63,8 +64,8 @@ impl StarParseError {
                     Lang::Ja => format!("{name}の値「{value}」は無効です。範囲内の整数を入力してください。"),
                 }
             }
-            Self::MinCaOutOfRange(n) => range_message(lang, "min_ca", (*n).into(), 200),
-            Self::MinRepOutOfRange(n) => range_message(lang, "min_rep", (*n).into(), 10000),
+            Self::MinCaOutOfRange(n) => range_message(lang, "min_ca", (*n).into(), MAX_STAR_ABILITY.into()),
+            Self::MinRepOutOfRange(n) => range_message(lang, "min_rep", (*n).into(), MAX_STAR_REPUTATION.into()),
             Self::BadComparator(value) => match lang {
                 Lang::ZhTw => format!("能力／聲望條件「{value}」無效，請填 and 或 or。"),
                 Lang::ZhCn => format!("能力／声望条件“{value}”无效，请填 and 或 or。"),

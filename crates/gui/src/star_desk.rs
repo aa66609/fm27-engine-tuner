@@ -1,6 +1,8 @@
+use fm27_tuner_core::star_flair::{MAX_STAR_ABILITY, MAX_STAR_REPUTATION};
 use fm27_tuner_core::vocab::{PlayerTrait, STAR_FLAIR_UI_MODES};
 use fm27_tuner_core::{
-    ALLOWED_STAR_PPM_MASK, MAX_SAFE_STAR_EFF_FLAIR, StarFlairConfig, StarFlairMode,
+    ALLOWED_STAR_PPM_MASK, ENGINE_MAX_RAW, MAX_SAFE_STAR_EFF_FLAIR, StarFlairConfig,
+    StarFlairMode,
 };
 use std::collections::BTreeMap;
 
@@ -177,9 +179,11 @@ impl StarDesk {
     }
 
     /// Restores tier defaults and drops edits to the previous values.
-    pub fn reset_tiers(&mut self, sf: &mut StarFlairConfig) {
+    pub fn reset_tiers(&mut self, sf: &mut StarFlairConfig) -> bool {
+        let before = sf.clone();
         reset_tiers(sf);
         self.clear_drafts();
+        *sf != before
     }
 
     /// Discards just this cell's draft on Escape.
@@ -236,11 +240,11 @@ fn parse_draft(sf: &StarFlairConfig, cell: CellRef, text: &str) -> Result<i64, D
 pub fn field_spec(f: StarField) -> FieldSpec {
     use StarField::*;
     let (max, step) = match f {
-        MinCa => (200, 1),
-        MinRep => (10000, 100),
+        MinCa => (i64::from(MAX_STAR_ABILITY), 1),
+        MinRep => (i64::from(MAX_STAR_REPUTATION), 100),
         CaRepRule => (1, 0),
         Traits => (ALLOWED_STAR_PPM_MASK as i64, 0),
-        MinFlair | MinTech | FlairFloor => (100, 1),
+        MinFlair | MinTech | FlairFloor => (i64::from(ENGINE_MAX_RAW), 1),
         LiveTarget => (i64::from(MAX_SAFE_STAR_EFF_FLAIR), 1),
     };
     FieldSpec {
@@ -328,8 +332,7 @@ pub fn toggle_trait(sf: &mut StarFlairConfig, tier: CellTier, t: PlayerTrait) {
     set_cell(sf, cell, cell_value(sf, cell) ^ t.bit() as i64);
 }
 
-/// Restores all core tier defaults while preserving the loaded mode.
-pub fn reset_tiers(sf: &mut StarFlairConfig) {
+fn reset_tiers(sf: &mut StarFlairConfig) {
     *sf = StarFlairConfig::with_mode(sf.mode);
 }
 
@@ -383,6 +386,37 @@ mod tests {
     };
 
     #[test]
+    fn tier_and_sample_limits_match_strict_import_boundaries() {
+        use crate::compare_desk::{CompareDesk, SampleField};
+        use fm27_tuner_core::star_flair::{MAX_STAR_ABILITY, MAX_STAR_REPUTATION};
+
+        assert_eq!((MAX_STAR_ABILITY, MAX_STAR_REPUTATION), (200, 10_000));
+        let parse = |ca, rep| {
+            LeverConfig::parse_strict(&format!("star_flair_tier 1 {ca} {rep} or 75 75 80 45 none"))
+        };
+        assert!(parse(0, 0).is_ok());
+        let cfg = parse(MAX_STAR_ABILITY, MAX_STAR_REPUTATION).unwrap();
+        assert_eq!(cfg.star_flair.t1.min_ca, MAX_STAR_ABILITY);
+        assert_eq!(cfg.star_flair.t1.min_reputation, MAX_STAR_REPUTATION);
+        assert!(!cfg.validate().has_errors());
+        assert!(parse(MAX_STAR_ABILITY + 1, 0).is_err());
+        assert!(parse(0, MAX_STAR_REPUTATION + 1).is_err());
+
+        let mut sample = CompareDesk::default();
+        for (field, tier_field, limit) in [
+            (SampleField::Pa, MinCa, MAX_STAR_ABILITY),
+            (SampleField::Ca, MinCa, MAX_STAR_ABILITY),
+            (SampleField::Rep, MinRep, MAX_STAR_REPUTATION),
+        ] {
+            for _ in 0..20 {
+                sample.step(field, PageUp);
+            }
+            assert_eq!(sample.value(field), i64::from(limit));
+            assert_eq!(field_spec(tier_field).max, i64::from(limit));
+        }
+    }
+
+    #[test]
     fn resetting_tiers_discards_uncommitted_values_and_errors() {
         let mut desk = StarDesk::default();
         let mut sf = StarFlairConfig::with_mode(StarFlairMode::PlanA);
@@ -393,6 +427,19 @@ mod tests {
         assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
         assert_eq!(desk.draft_text(CA), None);
         assert_eq!(desk.draft_text(REP), None);
+    }
+
+    #[test]
+    fn resetting_default_tiers_reports_no_change_but_still_drops_drafts() {
+        let mut desk = StarDesk::default();
+        let mut sf = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        desk.edit_draft(CA, "160");
+        assert!(!desk.reset_tiers(&mut sf));
+        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
+        assert_eq!(desk.draft_text(CA), None);
+        sf.t2.min_ca = 170;
+        assert!(desk.reset_tiers(&mut sf));
+        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
     }
 
     #[test]

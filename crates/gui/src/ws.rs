@@ -1,3 +1,4 @@
+use crate::compare_desk::CompareDesk;
 use crate::star_desk::StarDesk;
 use crate::star_text::star_change_count;
 use fm27_tuner_core::LeverConfig;
@@ -36,6 +37,8 @@ impl Workspace {
 pub struct Workspaces {
     pub active: Workspace,
     pub star: StarDesk,
+    pub compare: CompareDesk,
+    pub hold_gen: u64,
 }
 
 #[cfg(test)]

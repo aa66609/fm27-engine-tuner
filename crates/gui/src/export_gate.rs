@@ -21,6 +21,12 @@ pub fn export_report(cfg: &LeverConfig, star: &StarDesk, lang: Lang) -> GateRepo
     report_for(cfg, star.draft_errors(&cfg.star_flair), lang)
 }
 
+pub fn star_warnings(cfg: &LeverConfig, lang: Lang) -> Vec<String> {
+    let mut warnings = Vec::new();
+    cfg.star_flair.validate_lang(lang, &mut Vec::new(), &mut warnings);
+    warnings
+}
+
 /// Stages edits and the requested scope for validation before the caller records undo.
 pub fn prepare_output(
     current: &LeverConfig,
@@ -50,6 +56,22 @@ mod tests {
     use super::*;
     use crate::star_desk::{CellRef, CellTier, StarField};
     use fm27_tuner_core::{PPM_BIT_PMRO, StarFlairMode};
+
+    #[test]
+    fn star_warnings_keep_tier_order_and_exclude_attribute_warnings() {
+        let mut cfg = LeverConfig::parse_strict("remap 38 2.25 -75.0 -55 127\n").unwrap();
+        cfg.star_flair.t1.ppm_mask |= PPM_BIT_PMRO;
+        cfg.star_flair.t3.ppm_mask |= PPM_BIT_PMRO;
+        for lang in Lang::ALL {
+            cfg.star_flair.mode = StarFlairMode::Off;
+            assert_eq!(cfg.validate_lang(lang).warnings.len(), 1);
+            assert!(star_warnings(&cfg, lang).is_empty());
+            cfg.star_flair.mode = StarFlairMode::PlanBAuto;
+            let all = cfg.validate_lang(lang).warnings;
+            assert_eq!(all.len(), 3);
+            assert_eq!(star_warnings(&cfg, lang), all[1..]);
+        }
+    }
 
     #[test]
     fn output_commits_valid_cells_and_blocks_until_the_remaining_error_is_fixed() {
