@@ -74,7 +74,8 @@ static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
 static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
 
 /// Result of evaluating whether a `vtable[20]` call is in scope for the `levers.cfg` mix/remap.
-/// `scope` decides nothing else: Plan A, Plan B and Hero Mode act on every match.
+/// `scope` decides nothing else: Plan A, Plan B and Hero Mode act on every match (Hero Mode
+/// excepts the shadow-simulator clones, `match_seed` `0x020F933B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeCheck {
     /// In scope — the mix/remap is applied.
@@ -908,7 +909,8 @@ fn run_plan_b_post_call(match_ptr: *mut u8, source: PlanBSource) {
 /// the players Hero Mode already handles).
 ///
 /// `levers.cfg` `scope` is not consulted: it gates the `vtable[20]` mix/remap only, and Plan B
-/// and Hero Mode act on every match.
+/// and Hero Mode act on every match (Hero Mode excepts the shadow-simulator clones,
+/// `match_seed` `0x020F933B`).
 ///
 /// # Safety
 /// `match_ptr` must be the `MATCH*` seen by the hook (or null/implausible). Every access is
@@ -1608,7 +1610,8 @@ mod tests {
         assert_eq!(*B1_CAPTURED.lock().unwrap(), Some((0x4444, 0)));
     }
 
-    // ---- `scope` gates the levers.cfg mix/remap only (Plan A, Plan B, Hero Mode run in every match) ----
+    // ---- `scope` gates the levers.cfg mix/remap only (Plan A, Plan B, Hero Mode run in every match;
+    //      Hero Mode excepts the shadow-simulator clones, `match_seed` `0x020F933B`) ----
 
     use crate::flair_boost::{
         MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET, MP_CA_OFFSET,

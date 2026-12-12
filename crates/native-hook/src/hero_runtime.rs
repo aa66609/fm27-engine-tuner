@@ -62,6 +62,14 @@ pub const MP_OPPS_RADIUS_OFFSET: usize = 0x23D5; // u8 (valid only when on-ball)
 /// `LM (6), RM (8), LW (9), AM (10), RW (11), ST (12)`.
 const ATTACKING_POS_INDICES: [usize; 6] = [6, 8, 9, 10, 11, 12];
 
+/// `match_seed` the engine writes into the throwaway `MATCH` clones of its two shadow
+/// simulators (`mov` of `0x020F933B` at `0x184C802AE` in `0x184C80240` and at `0x1832928BD`
+/// in `0x183292860`). No hook sees those clones end, so Hero Mode never touches them.
+/// Known limitation: Hero Mode returns an empty handled list on a shadow clone, so Star Tier
+/// (Plan B) no longer excludes heroes there. This only affects the throwaway preview clone,
+/// never the real match.
+pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
+
 type MatchKey = (usize, u32);
 type PlayerSnapshotKey = (usize, u32, usize); // (match_ptr, match_seed, player_ptr)
 type UidLogKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
@@ -70,6 +78,10 @@ type UidLogKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
 /// exact restoration on hot-removal, `hero_mode off`, bench/sub-off, match end, or `DISABLED`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeroSnapshot {
+    /// DB UID of the player the snapshot was taken from. The key is a player pointer, and the
+    /// engine's `MATCH_PLAYER` pool can hand that pointer to another player, so a snapshot is
+    /// only ever written back to a player with the same UID.
+    pub uid: u32,
     pub orig_raw_flair: i8,
     pub orig_ppm: u64,
     pub orig_flair_rolled: i32,
@@ -110,12 +122,21 @@ static HERO_OBSERVE_HITS: AtomicU64 = AtomicU64::new(0);
 static HERO_DUP_SKIPS: AtomicU64 = AtomicU64::new(0);
 static HAS_ACTIVE_SNAPSHOTS: AtomicBool = AtomicBool::new(false);
 
+/// Hard cap on stored player snapshots; over it, least-recently-seen matches are evicted.
+const MAX_SNAPSHOTS: usize = 256;
+
 #[derive(Default)]
 struct HeroRuntimeStore {
     snapshots: BTreeMap<PlayerSnapshotKey, HeroSnapshot>,
     last_counted_tick: BTreeMap<MatchKey, i32>,
     warned_duplicates: BTreeSet<UidLogKey>,
     logged_observe: BTreeSet<UidLogKey>,
+    /// Monotonic count of hook visits. It only advances when a hook runs, so an idle (paused
+    /// or alt-tabbed) live match does not age while nothing else is simulated.
+    visit_counter: u64,
+    /// `visit_counter` at the last visit of each match key that owns snapshots.
+    /// A key without a stamp counts as the oldest.
+    last_seen: BTreeMap<MatchKey, u64>,
 }
 
 impl HeroRuntimeStore {
@@ -123,10 +144,81 @@ impl HeroRuntimeStore {
         HAS_ACTIVE_SNAPSHOTS.store(!self.snapshots.is_empty(), Ordering::Release);
     }
 
-    fn prune_if_oversized(&mut self, keep_match: MatchKey) {
-        if self.snapshots.len() > 256 {
-            self.snapshots.retain(|&(mp, seed, _), _| (mp, seed) == keep_match);
+    /// Drops the snapshot at `key` if it was taken from another UID. Writes to no player.
+    /// The per-player loop calls this first, so every later `snapshots.remove` there can only
+    /// return this player's own snapshot.
+    fn drop_snapshot_of_other_uid(&mut self, key: PlayerSnapshotKey, uid: u32) {
+        if self.snapshots.get(&key).is_some_and(|snap| snap.uid != uid) {
+            self.snapshots.remove(&key);
         }
+    }
+
+    /// Forgets everything bound to `match_key` without writing to any player.
+    fn drop_match_unrestored(&mut self, match_key: MatchKey) {
+        self.snapshots
+            .retain(|&(mp, seed, _), _| (mp, seed) != match_key);
+        self.last_counted_tick.remove(&match_key);
+        self.warned_duplicates
+            .retain(|&(mp, seed, _)| (mp, seed) != match_key);
+        self.logged_observe
+            .retain(|&(mp, seed, _)| (mp, seed) != match_key);
+        self.last_seen.remove(&match_key);
+        self.sync_flag();
+    }
+
+    fn match_owns_snapshots(&self, match_key: MatchKey) -> bool {
+        let (mp, seed) = match_key;
+        self.snapshots
+            .range((mp, seed, 0)..=(mp, seed, usize::MAX))
+            .next()
+            .is_some()
+    }
+
+    /// Stamps `match_key` with this visit while it owns snapshots, so `last_seen` holds
+    /// exactly the keys that own snapshots and stays bounded by `MAX_SNAPSHOTS`.
+    fn stamp_visit(&mut self, match_key: MatchKey, stamp: u64) {
+        if self.match_owns_snapshots(match_key) {
+            self.last_seen.insert(match_key, stamp);
+        } else {
+            self.last_seen.remove(&match_key);
+        }
+    }
+
+    /// Over `MAX_SNAPSHOTS`, drops whole matches, least recently seen first, until at or under
+    /// the cap. `keep_match` is never evicted. Evicted snapshots are dropped, never restored:
+    /// their player pointers may be stale.
+    fn evict_least_recently_seen(&mut self, keep_match: MatchKey) {
+        if self.snapshots.len() <= MAX_SNAPSHOTS {
+            return;
+        }
+        let mut per_match = BTreeMap::<MatchKey, usize>::new();
+        for &(mp, seed, _) in self.snapshots.keys() {
+            *per_match.entry((mp, seed)).or_insert(0) += 1;
+        }
+        let mut by_age: Vec<(u64, MatchKey, usize)> = per_match
+            .into_iter()
+            .filter(|&(k, _)| k != keep_match)
+            .map(|(k, n)| (self.last_seen.get(&k).copied().unwrap_or(0), k, n))
+            .collect();
+        by_age.sort_unstable();
+        let mut remaining = self.snapshots.len();
+        let mut evicted = BTreeSet::<MatchKey>::new();
+        for (_, k, n) in by_age {
+            if remaining <= MAX_SNAPSHOTS {
+                break;
+            }
+            remaining -= n;
+            evicted.insert(k);
+        }
+        self.snapshots
+            .retain(|&(mp, seed, _), _| !evicted.contains(&(mp, seed)));
+        for k in &evicted {
+            self.last_seen.remove(k);
+        }
+    }
+
+    fn prune_if_oversized(&mut self, keep_match: MatchKey) {
+        self.evict_least_recently_seen(keep_match);
         if self.last_counted_tick.len() > 32 {
             self.last_counted_tick.retain(|&k, _| k == keep_match);
         }
@@ -474,6 +566,15 @@ unsafe fn apply_hero_mode_to_match_inner(
 
     let match_seed =
         unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
+    if match_seed == SHADOW_SIM_MATCH_SEED {
+        // Shadow-simulator clone: no snapshot, no write; drop (never restore) anything left
+        // for this key, because the clone's player pointers may already belong to others.
+        store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drop_match_unrestored((base, match_seed));
+        return Vec::new();
+    }
     let match_clock =
         unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_CLOCK_OFFSET) as *const i32) };
     let match_tick =
@@ -561,6 +662,8 @@ unsafe fn apply_hero_mode_to_match_inner(
 
     let match_key: MatchKey = (base, match_seed);
     let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.visit_counter += 1;
+    let visit_stamp = guard.visit_counter;
     let is_new_tick = guard.last_counted_tick.get(&match_key).copied() != Some(match_tick);
     if is_new_tick {
         guard.last_counted_tick.insert(match_key, match_tick);
@@ -571,6 +674,9 @@ unsafe fn apply_hero_mode_to_match_inner(
     for sp in &scanned {
         let snap_key: PlayerSnapshotKey = (base, match_seed, sp.player_ptr as usize);
         let uid_key: UidLogKey = (base, match_seed, sp.uid);
+        // A snapshot left at this pointer by another UID is not this player's baseline: drop it
+        // before any check below can skip the player.
+        guard.drop_snapshot_of_other_uid(snap_key, sp.uid);
         let is_active = matches!(sp.status, 1 | 4 | 7);
         let resolved_opt = if restore_only {
             None
@@ -731,6 +837,7 @@ unsafe fn apply_hero_mode_to_match_inner(
         };
 
         let snapshot = guard.snapshots.entry(snap_key).or_insert(HeroSnapshot {
+            uid: sp.uid,
             orig_raw_flair: cur_raw_flair,
             orig_ppm: cur_ppm,
             orig_flair_rolled: cur_flair_rolled,
@@ -844,6 +951,7 @@ unsafe fn apply_hero_mode_to_match_inner(
         guard.last_counted_tick.remove(&match_key);
     }
 
+    guard.stamp_visit(match_key, visit_stamp);
     guard.prune_if_oversized(match_key);
     handled_heroes
 }
@@ -1089,6 +1197,7 @@ mod tests {
     #[test]
     fn off_ball_crowd_pressure_never_triggers_zone_and_gk_requires_opt_in() {
         let mut snap = HeroSnapshot {
+            uid: 9999,
             orig_raw_flair: 30,
             orig_ppm: 0,
             orig_flair_rolled: 10,
@@ -1250,5 +1359,874 @@ mod tests {
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 14);
         assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 11);
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 55555);
+    }
+
+    fn hero_on_cfg(uids: &[u32]) -> HeroConfig {
+        let mut cfg = HeroConfig {
+            mode: HeroMode::On,
+            ..HeroConfig::default()
+        };
+        for &uid in uids {
+            cfg.players
+                .push(HeroPlayerEntry::new(uid, HeroPresetKind::Showman));
+        }
+        cfg
+    }
+
+    fn set_tick(m: &mut [u8], tick: i32) {
+        m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&tick.to_le_bytes());
+    }
+
+    fn match_has_snapshots(match_key: MatchKey) -> bool {
+        let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .snapshots
+            .keys()
+            .any(|&(mp, seed, _)| (mp, seed) == match_key)
+    }
+
+    /// The global store's snapshot at `key`, if any.
+    fn snapshot_at(key: PlayerSnapshotKey) -> Option<HeroSnapshot> {
+        store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshots
+            .get(&key)
+            .copied()
+    }
+
+    /// Snapshot key of the first player of a match built by `make_team_and_match`.
+    fn first_player_key(m: &[u8], seed: u32, players: &[Vec<u8>]) -> PlayerSnapshotKey {
+        (m.as_ptr() as usize, seed, players[0].as_ptr() as usize)
+    }
+
+    #[test]
+    fn reused_player_buffer_with_non_hero_uid_is_never_written_from_stale_snapshot() {
+        // Hero A sits at buffer P and gets a snapshot (orig raw_flair 40, PMoo).
+        let mut players = vec![make_hero_player(
+            2001000001,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            700,
+        )];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0001, 1, 100);
+        let cfg = hero_on_cfg(&[2001000001]);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        let p_key = first_player_key(&m, 0x0B50_0001, &players);
+        assert_eq!(
+            snapshot_at(p_key).map(|s| s.uid),
+            Some(2001000001),
+            "A's snapshot must exist at P before P is reused"
+        );
+
+        // The pool hands P to non-hero B (raw_flair 70, PMBM) without any restore in between.
+        let reused = make_hero_player(2001000002, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 10, 4, 3, 701);
+        let p_before = players[0].as_ptr();
+        players[0].copy_from_slice(&reused);
+        assert_eq!(players[0].as_ptr(), p_before);
+
+        set_tick(&mut m, 2);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 70);
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMBM);
+        assert!(players[0] == reused, "B's buffer must stay byte-for-byte untouched");
+        assert!(!match_has_snapshots((m.as_ptr() as usize, 0x0B50_0001)));
+    }
+
+    #[test]
+    fn reused_player_buffer_with_other_hero_uid_captures_its_own_vanilla_baseline() {
+        // Hero A (raw_flair 40, PMoo) is boosted at buffer P.
+        let mut players = vec![make_hero_player(
+            2001000011,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            710,
+        )];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0002, 1, 100);
+        let mut cfg = hero_on_cfg(&[2001000011, 2001000012]);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+
+        // P is reused by hero C (raw_flair 70, PMBM, rolled 20/7/5 unlike A's 10/4/3); C is
+        // boosted, then Hero Mode goes off.
+        let reused = make_hero_player(2001000012, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 20, 7, 5, 711);
+        players[0].copy_from_slice(&reused);
+        set_tick(&mut m, 2);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET) & HERO_PPM_PMOO, 0);
+        // C itself is lifted to the Showman floor from its own vanilla baseline.
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "hero C must be boosted");
+        let c_snap = snapshot_at(first_player_key(&m, 0x0B50_0002, &players))
+            .expect("hero C must own the snapshot at P");
+        assert_eq!(c_snap.uid, 2001000012);
+        assert_eq!(c_snap.orig_raw_flair, 70);
+        assert_eq!(c_snap.orig_ppm, HERO_PPM_PMBM);
+
+        cfg.mode = HeroMode::Off;
+        set_tick(&mut m, 3);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 70);
+        assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMBM);
+        assert!(players[0] == reused, "C's buffer must be restored byte-for-byte");
+    }
+
+    /// Restores `PAGE_READWRITE` on one page when dropped, so a failed assert cannot leave a
+    /// read-only page inside a heap allocation.
+    #[cfg(windows)]
+    struct ReadOnlyPage(usize);
+
+    #[cfg(windows)]
+    impl ReadOnlyPage {
+        fn protect(addr: usize) -> Self {
+            let mut old = 0u32;
+            let ok = unsafe {
+                win32::VirtualProtect(addr as *mut _, 0x1000, win32::PAGE_READONLY, &mut old)
+            };
+            assert!(ok != 0, "VirtualProtect(PAGE_READONLY) failed");
+            Self(addr)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for ReadOnlyPage {
+        fn drop(&mut self) {
+            let mut old = 0u32;
+            let ok = unsafe {
+                win32::VirtualProtect(self.0 as *mut _, 0x1000, win32::PAGE_READWRITE, &mut old)
+            };
+            assert!(ok != 0, "VirtualProtect(PAGE_READWRITE) failed");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reused_player_buffer_with_other_hero_failing_apply_checks_drops_stale_snapshot() {
+        const SEED: u32 = 0x0B50_000A;
+        const LEN: usize = 0x2400;
+        // P is page-aligned inside a larger buffer, so the page holding PPM can be made
+        // read-only while UID (page 0) and status (page 2) stay readable.
+        let mut backing = vec![0u8; LEN + 0x1000];
+        let p = (backing.as_mut_ptr() as usize + 0xFFF) & !0xFFF;
+        let player = unsafe { std::slice::from_raw_parts_mut(p as *mut u8, LEN) };
+
+        // Hero A (raw_flair 40, PMoo) is boosted at P and owns the snapshot there.
+        let a = make_hero_player(2001000071, 1, 1, 20, 40, HERO_PPM_PMOO, 80, 10, 4, 3, 780);
+        player.copy_from_slice(&a);
+        let mut placeholder = vec![a];
+        let (mut home, _away, mut m) = make_team_and_match(&mut placeholder, 0, 0, SEED, 1, 100);
+        home[TEAM_PLAYERS_OFFSET..TEAM_PLAYERS_OFFSET + std::mem::size_of::<usize>()]
+            .copy_from_slice(&p.to_ne_bytes());
+        let p_key: PlayerSnapshotKey = (m.as_ptr() as usize, SEED, p);
+        let cfg = hero_on_cfg(&[2001000071, 2001000072]);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        let a_boosted = player[MP_FLAIR_SIGNED_OFFSET] as i8;
+        let a_snap_uid = snapshot_at(p_key).map(|s| s.uid);
+
+        // The pool hands P to active configured hero B, but B's PPM page is read-only, so the
+        // apply checks skip B before any write.
+        let reused = make_hero_player(2001000072, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 20, 7, 5, 781);
+        player.copy_from_slice(&reused);
+        let (checks_fail, handled, snap_after, untouched) = {
+            let _ro = ReadOnlyPage::protect(p + 0x1000);
+            let checks_fail = range_readable(p + MP_UID_OFFSET, 4)
+                && range_readable(p + MP_STATUS_OFFSET, 1)
+                && !range_writable(p + MP_PPM_OFFSET, 8);
+            set_tick(&mut m, 2);
+            let handled = unsafe {
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            };
+            (checks_fail, handled, snapshot_at(p_key), player[..] == reused[..])
+        };
+
+        // Cleanup: the finished match drops whatever is left for this key.
+        m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+        set_tick(&mut m, 3);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        let leftover = snapshot_at(p_key);
+        drop(backing);
+
+        assert_eq!(a_boosted, 98, "hero A must be boosted at P");
+        assert_eq!(a_snap_uid, Some(2001000071), "A's snapshot must exist at P before reuse");
+        assert!(checks_fail, "UID and status readable, PPM not writable");
+        assert!(handled.is_empty(), "B fails the apply checks, so it is not handled");
+        assert!(untouched, "B's buffer must stay byte-for-byte untouched");
+        assert_eq!(
+            snap_after.map(|s| s.uid),
+            None,
+            "A's snapshot must be dropped as soon as P holds UID B"
+        );
+        assert_eq!(leftover, None);
+    }
+
+    #[test]
+    fn reused_player_buffer_with_other_uid_goalkeeper_is_never_written_from_stale_snapshot() {
+        // Outfield hero A (raw_flair 40, PMoo) is boosted at buffer P.
+        let mut players = vec![make_hero_player(
+            2001000051,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            760,
+        )];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0007, 1, 100);
+        // G is a configured hero too, but a goalkeeper without the `gk` opt-in.
+        let cfg = hero_on_cfg(&[2001000051, 2001000052]);
+        assert!(!cfg.resolve_player(2001000052).unwrap().allow_gk);
+        let _ = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        let p_key = first_player_key(&m, 0x0B50_0007, &players);
+        assert_eq!(snapshot_at(p_key).map(|s| s.uid), Some(2001000051));
+
+        // The pool hands P to goalkeeper G (GK position 20, raw_flair 70, PMBM). G takes the
+        // goalkeeper branch, which must not write A's baseline onto G.
+        let reused = make_hero_player(2001000052, 1, 20, 1, 70, HERO_PPM_PMBM, 80, 10, 4, 3, 761);
+        players[0].copy_from_slice(&reused);
+        set_tick(&mut m, 2);
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert!(handled.is_empty(), "a goalkeeper without opt-in is not handled");
+        assert!(players[0] == reused, "G's buffer must stay byte-for-byte untouched");
+        assert!(!match_has_snapshots((m.as_ptr() as usize, 0x0B50_0007)));
+    }
+
+    fn synthetic_snapshot(uid: u32, orig_raw_flair: i8) -> HeroSnapshot {
+        HeroSnapshot {
+            uid,
+            orig_raw_flair,
+            orig_ppm: 0,
+            orig_flair_rolled: 1,
+            orig_drib_rolled: 1,
+            orig_ft_rolled: 1,
+            orig_salt: 1,
+            last_refresh_tick: 480,
+            salt_modified: true,
+        }
+    }
+
+    #[test]
+    fn shadow_simulator_seed_never_writes_and_drops_its_snapshots_unrestored() {
+        const SHADOW_SEED: u32 = 0x020f_933b;
+        assert_eq!(SHADOW_SIM_MATCH_SEED, SHADOW_SEED);
+        let mut players = vec![make_hero_player(
+            2001000021,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            720,
+        )];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, SHADOW_SEED, 1, 100);
+        let vanilla = players[0].clone();
+        let match_key: MatchKey = (m.as_ptr() as usize, SHADOW_SEED);
+        let mut cfg = hero_on_cfg(&[2001000021]);
+
+        // 1. Mode on with a configured hero present: no write, no snapshot, not handled.
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert!(handled.is_empty());
+        assert!(players[0] == vanilla, "shadow-sim hero must stay untouched");
+        assert!(!match_has_snapshots(match_key));
+
+        // 2. A snapshot already bound to this shadow key (leaked by an earlier run) is dropped,
+        //    never restored: mode on, mode off, and mode off with the finished bit. Mode on with
+        //    the finished bit and `restore_match_if_needed` have their own tests below, so each
+        //    path fails on its own. `drop_match_unrestored` itself is covered on a local store.
+        let p_key: PlayerSnapshotKey = (match_key.0, match_key.1, players[0].as_ptr() as usize);
+        for (step, (mode, finished)) in [
+            (HeroMode::On, false),
+            (HeroMode::Off, false),
+            (HeroMode::Off, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            plant_leaked_shadow_snapshot(p_key, 2001000021);
+            cfg.mode = mode;
+            m[MATCH_FINISHED_OFFSET] = if finished { MATCH_FINISHED_MASK } else { 0 };
+            set_tick(&mut m, 2 + step as i32);
+            let _ = unsafe {
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            };
+            assert!(players[0] == vanilla, "step {step}: leaked snapshot must not be written");
+            assert!(
+                shadow_key_is_clean(match_key),
+                "step {step}: snapshot and stamp must be dropped"
+            );
+        }
+    }
+
+    /// Plants a snapshot (vanilla raw_flair 5) for `uid` at a shadow-simulator key, as if an
+    /// earlier run leaked it. The key gets the newest possible stamp, so a parallel test's
+    /// prune evicts it last and never before the visit under test (that would let the
+    /// "dropped" check pass without a drop).
+    fn plant_leaked_shadow_snapshot(p_key: PlayerSnapshotKey, uid: u32) {
+        let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        guard.snapshots.insert(p_key, synthetic_snapshot(uid, 5));
+        guard.last_seen.insert((p_key.0, p_key.1), u64::MAX);
+        guard.sync_flag();
+    }
+
+    /// The match key owns no snapshot and has no stamp in the global store.
+    fn shadow_key_is_clean(match_key: MatchKey) -> bool {
+        let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        !guard.match_owns_snapshots(match_key) && !guard.last_seen.contains_key(&match_key)
+    }
+
+    #[test]
+    fn shadow_simulator_seed_finished_with_mode_on_never_writes_and_drops_its_snapshots() {
+        let mut players = vec![make_hero_player(
+            2001000022,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            721,
+        )];
+        let (_home, _away, mut m) =
+            make_team_and_match(&mut players, 0, 0, SHADOW_SIM_MATCH_SEED, 2, 100);
+        let vanilla = players[0].clone();
+        let match_key: MatchKey = (m.as_ptr() as usize, SHADOW_SIM_MATCH_SEED);
+        let cfg = hero_on_cfg(&[2001000022]);
+        let p_key = first_player_key(&m, SHADOW_SIM_MATCH_SEED, &players);
+        plant_leaked_shadow_snapshot(p_key, 2001000022);
+
+        m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert!(handled.is_empty());
+        assert!(players[0] == vanilla, "leaked snapshot must not be written");
+        assert!(shadow_key_is_clean(match_key), "snapshot and stamp must be dropped");
+    }
+
+    #[test]
+    fn shadow_simulator_seed_restore_match_if_needed_never_writes_and_drops_its_snapshots() {
+        let mut players = vec![make_hero_player(
+            2001000023,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            722,
+        )];
+        let (_home, _away, mut m) =
+            make_team_and_match(&mut players, 0, 0, SHADOW_SIM_MATCH_SEED, 2, 100);
+        let vanilla = players[0].clone();
+        let match_key: MatchKey = (m.as_ptr() as usize, SHADOW_SIM_MATCH_SEED);
+        let p_key = first_player_key(&m, SHADOW_SIM_MATCH_SEED, &players);
+        plant_leaked_shadow_snapshot(p_key, 2001000023);
+
+        let restored = unsafe { restore_match_if_needed(m.as_mut_ptr(), None) };
+        assert_eq!(restored, 0);
+        assert!(players[0] == vanilla, "leaked snapshot must not be written");
+        assert!(shadow_key_is_clean(match_key), "snapshot and stamp must be dropped");
+    }
+
+    /// Inserts `count` snapshots bound to `match_key` into a local store.
+    fn fill_match(s: &mut HeroRuntimeStore, match_key: MatchKey, count: usize) {
+        for i in 0..count {
+            s.snapshots
+                .insert((match_key.0, match_key.1, 0x20_0000 + i), synthetic_snapshot(1, 1));
+        }
+    }
+
+    fn owned_match_keys(s: &HeroRuntimeStore) -> BTreeSet<MatchKey> {
+        s.snapshots.keys().map(|&(mp, seed, _)| (mp, seed)).collect()
+    }
+
+    // The tests below use a local `HeroRuntimeStore`, not `HERO_STORE`, so parallel tests cannot
+    // change their contents. `prune_if_oversized` and `drop_match_unrestored` still write the
+    // process-wide `HAS_ACTIVE_SNAPSHOTS` flag, so every local store stays non-empty when those
+    // return: a spurious `false` would make a parallel global-store test skip its restore.
+
+    /// Six matches of 52 snapshots (312) over the cap of 256. The `BTreeMap` key order is
+    /// k6 < k5 < ... < k1, the reverse of the stamp order, so a key-order tiebreak cannot pass.
+    fn six_full_matches() -> (HeroRuntimeStore, [MatchKey; 6]) {
+        let keys: [MatchKey; 6] = std::array::from_fn(|i| (0xA000 - 0x100 * i, 0x0C00_0000));
+        let mut s = HeroRuntimeStore::default();
+        for &k in &keys {
+            fill_match(&mut s, k, 52);
+        }
+        assert_eq!(s.snapshots.len(), 312);
+        (s, keys)
+    }
+
+    #[test]
+    fn eviction_drops_least_recently_seen_and_keeps_restamped_match() {
+        let (mut s, [k1, k2, k3, k4, k5, k6]) = six_full_matches();
+        for (stamp, &k) in [k1, k2, k3, k4, k5, k6].iter().enumerate() {
+            s.stamp_visit(k, stamp as u64 + 1);
+        }
+        s.stamp_visit(k1, 7); // k1 is seen again: now the most recent but k6 is current.
+
+        s.prune_if_oversized(k6);
+
+        assert!(s.snapshots.len() <= MAX_SNAPSHOTS, "len {}", s.snapshots.len());
+        // 312 - 52 = 260 is still over the cap, so the two oldest go: k2 then k3.
+        let expected: BTreeSet<MatchKey> = [k1, k4, k5, k6].into_iter().collect();
+        assert_eq!(owned_match_keys(&s), expected);
+        assert_eq!(s.snapshots.len(), 4 * 52);
+        assert_eq!(s.last_seen.keys().copied().collect::<BTreeSet<_>>(), expected);
+        assert_eq!(s.last_seen.get(&k1), Some(&7));
+    }
+
+    #[test]
+    fn eviction_never_drops_current_match_even_when_its_stamp_is_oldest() {
+        let (mut s, [k1, k2, k3, k4, k5, k6]) = six_full_matches();
+        // The current match k6 was stamped first, so it is the least recently seen.
+        for (stamp, &k) in [k6, k1, k2, k3, k4, k5].iter().enumerate() {
+            s.stamp_visit(k, stamp as u64 + 1);
+        }
+
+        s.prune_if_oversized(k6);
+
+        assert!(s.snapshots.len() <= MAX_SNAPSHOTS, "len {}", s.snapshots.len());
+        let expected: BTreeSet<MatchKey> = [k3, k4, k5, k6].into_iter().collect();
+        assert_eq!(owned_match_keys(&s), expected);
+        assert_eq!(s.last_seen.keys().copied().collect::<BTreeSet<_>>(), expected);
+    }
+
+    #[test]
+    fn drop_match_unrestored_forgets_only_that_match() {
+        let target: MatchKey = (0xB000, SHADOW_SIM_MATCH_SEED);
+        let other: MatchKey = (0xC000, 0x0C00_0001);
+        let mut s = HeroRuntimeStore::default();
+        for &(mp, seed) in &[target, other] {
+            fill_match(&mut s, (mp, seed), 3);
+            s.last_counted_tick.insert((mp, seed), 9);
+            s.warned_duplicates.insert((mp, seed, 77));
+            s.logged_observe.insert((mp, seed, 77));
+            s.stamp_visit((mp, seed), 5);
+        }
+
+        s.drop_match_unrestored(target);
+
+        let (tm, ts) = target;
+        let (om, os) = other;
+        assert!(!s.match_owns_snapshots(target));
+        assert!(!s.last_counted_tick.contains_key(&target));
+        assert!(!s.warned_duplicates.contains(&(tm, ts, 77)));
+        assert!(!s.logged_observe.contains(&(tm, ts, 77)));
+        assert!(!s.last_seen.contains_key(&target));
+        assert_eq!(owned_match_keys(&s), [other].into_iter().collect());
+        assert_eq!(s.snapshots.len(), 3);
+        assert_eq!(s.last_counted_tick.get(&other), Some(&9));
+        assert!(s.warned_duplicates.contains(&(om, os, 77)));
+        assert!(s.logged_observe.contains(&(om, os, 77)));
+        assert_eq!(s.last_seen.get(&other), Some(&5));
+    }
+
+    /// Injects `count` snapshots, one per synthetic match key, that no visit ever stamped.
+    /// These match and player addresses are never dereferenced.
+    fn inject_unseen_snapshots(seed: u32, count: usize) -> Vec<PlayerSnapshotKey> {
+        let keys: Vec<PlayerSnapshotKey> = (0..count)
+            .map(|i| (0xDEAD_0000_0000usize + i, seed, 0x10_0000usize + i))
+            .collect();
+        let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        for &k in &keys {
+            guard.snapshots.insert(k, synthetic_snapshot(1, 1));
+        }
+        guard.sync_flag();
+        keys
+    }
+
+    fn remove_injected(keys: &[PlayerSnapshotKey]) {
+        let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        for k in keys {
+            guard.snapshots.remove(k);
+        }
+        guard.sync_flag();
+    }
+
+    /// How many of `keys` the store still holds. Only eviction removes injected keys before
+    /// `remove_injected`, so a count below `keys.len()` means eviction dropped some.
+    fn count_present(guard: &HeroRuntimeStore, keys: &[PlayerSnapshotKey]) -> usize {
+        keys.iter().filter(|k| guard.snapshots.contains_key(k)).count()
+    }
+
+    // Cap checks on the global store: after a visit's prune the whole store is at or under
+    // `MAX_SNAPSHOTS`, so this test's own keys are too. Parallel tests can only add their own
+    // keys or evict this test's keys afterwards, so "own keys <= MAX_SNAPSHOTS" still holds
+    // when it is read, and a no-op eviction leaves every injected key in place.
+
+    #[test]
+    fn eviction_over_cap_keeps_recently_seen_live_match_baseline() {
+        // Live match L: hero vanilla raw_flair 40 boosted to the Showman floor 98.
+        let mut l_players = vec![make_hero_player(
+            2001000031,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            730,
+        )];
+        let (_lh, _la, mut l_m) = make_team_and_match(&mut l_players, 0, 0, 0x0B50_0004, 1, 100);
+        let mut cfg = hero_on_cfg(&[2001000031]);
+        let _ = unsafe {
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+
+        let l_key = first_player_key(&l_m, 0x0B50_0004, &l_players);
+
+        // Never-stamped snapshots for other match keys (older than every visited match) push
+        // the store over the cap by a margin: L plus these alone are cap + 9.
+        let injected = inject_unseen_snapshots(0x0B5E_0004, MAX_SNAPSHOTS + 8);
+
+        // A visit to another match X triggers the prune (X's player is not a hero).
+        let mut x_players = vec![make_hero_player(2001000032, 1, 1, 20, 40, 0, 80, 10, 4, 3, 731)];
+        let (_xh, _xa, mut x_m) = make_team_and_match(&mut x_players, 0, 0, 0x0B50_0005, 1, 100);
+        let _ = unsafe {
+            apply_hero_mode_to_match(x_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        let (injected_left, l_uid) = {
+            let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+            (count_present(&guard, &injected), guard.snapshots.get(&l_key).map(|s| s.uid))
+        };
+
+        // L's next tick, then Hero Mode off: L's hero must return to its true vanilla 40.
+        set_tick(&mut l_m, 2);
+        let _ = unsafe {
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        cfg.mode = HeroMode::Off;
+        set_tick(&mut l_m, 3);
+        let _ = unsafe {
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        remove_injected(&injected);
+        assert!(
+            injected_left < injected.len(),
+            "eviction must drop never-stamped keys ({injected_left} of {} left)",
+            injected.len()
+        );
+        // Own keys after the prune are L plus the injected keys left.
+        assert!(
+            injected_left < MAX_SNAPSHOTS,
+            "own keys after the prune: 1 + {injected_left} > cap"
+        );
+        assert_eq!(l_uid, Some(2001000031), "L's baseline must survive the prune");
+        assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
+        assert_eq!(read_u64(&l_players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
+    }
+
+    #[test]
+    fn eviction_idle_match_is_not_dead_while_other_matches_run_many_visits() {
+        // Live match L is visited once and goes idle; stale keys (never stamped, so older
+        // than every visited match) are injected after that visit.
+        let mut l_players = vec![make_hero_player(
+            2001000041,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            740,
+        )];
+        let (_lh, _la, mut l_m) = make_team_and_match(&mut l_players, 0, 0, 0x0B50_0006, 1, 100);
+        let cfg = hero_on_cfg(&[2001000041, 2001000042]);
+        let _ = unsafe {
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        let l_key = first_player_key(&l_m, 0x0B50_0006, &l_players);
+        const INJECTED: usize = 250;
+        let injected = inject_unseen_snapshots(0x0B5E_0006, INJECTED);
+
+        // While L is idle, one new live match with a hero joins per round and every live one is
+        // visited again, so each competitor is stamped after L and L ages by thousands of
+        // visits. Each new hero snapshot pushes this test's own keys (L + 250 injected + one per
+        // competitor, 351 at the end) over the cap again: 95 rounds overflow in isolation. L
+        // survives only because the never-stamped keys are older and go first; the control
+        // case `eviction_drops_idle_match_once_no_older_key_is_left` pins what happens once
+        // they run out. Failures are collected so the store is cleaned before any assert.
+        const ROUNDS: usize = 100;
+        // (players, home team, away team, match, seed): the buffers must outlive every visit.
+        type FakeMatch = (Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>, u32);
+        let mut others: Vec<FakeMatch> = Vec::with_capacity(ROUNDS);
+        let mut failures = Vec::<String>::new();
+        let mut injected_left = INJECTED;
+        for round in 0..ROUNDS {
+            let seed = 0x0B50_0100 + round as u32;
+            let mut ps = vec![make_hero_player(
+                2001000042,
+                1,
+                1,
+                20,
+                40,
+                0,
+                80,
+                10,
+                4,
+                3,
+                750 + round as i32,
+            )];
+            let (h, a, m) = make_team_and_match(&mut ps, 0, 0, seed, 1, 100);
+            others.push((ps, h, a, m, seed));
+            for (_ps, _h, _a, m, _seed) in others.iter_mut() {
+                set_tick(m, 1 + round as i32);
+                let _ = unsafe {
+                    apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                };
+            }
+
+            let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+            injected_left = count_present(&guard, &injected);
+            let own_keys = 1 + injected_left + others.len();
+            let l_alive = guard.snapshots.get(&l_key).map(|s| s.uid) == Some(2001000041);
+            let others_alive = others
+                .iter()
+                .all(|(_, _, _, m, seed)| guard.match_owns_snapshots((m.as_ptr() as usize, *seed)));
+            if own_keys > MAX_SNAPSHOTS || !l_alive || !others_alive {
+                failures.push(format!(
+                    "round {round}: own keys {own_keys}, L alive {l_alive}, \
+                     competitors alive {others_alive}"
+                ));
+            }
+        }
+
+        // L wakes up and its match finishes: the hero must return to its true vanilla 40.
+        set_tick(&mut l_m, 2);
+        l_m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+        let _ = unsafe {
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+        };
+        for (_ps, _h, _a, m, _seed) in others.iter_mut() {
+            m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+            let _ = unsafe {
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            };
+        }
+        remove_injected(&injected);
+        assert!(failures.is_empty(), "{failures:#?}");
+        // L and every competitor stayed, so all evicted own keys were never-stamped ones.
+        assert!(
+            INJECTED - injected_left >= 1 + INJECTED + ROUNDS - MAX_SNAPSHOTS,
+            "only {} never-stamped keys evicted",
+            INJECTED - injected_left
+        );
+        assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
+        assert_eq!(read_u64(&l_players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
+    }
+
+    // The hook's stamps are read under one lock and the over-cap step runs on a local copy of
+    // A's and B's entries: overflowing the global store would also evict parallel tests' live
+    // matches stamped before B, and their restore checks would fail.
+    #[test]
+    fn hook_visits_a_b_a_stamp_b_older_so_eviction_drops_b_before_a() {
+        let mut x_players = vec![make_hero_player(
+            2001000061,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            770,
+        )];
+        let mut y_players = vec![make_hero_player(
+            2001000062,
+            1,
+            1,
+            20,
+            40,
+            HERO_PPM_PMOO,
+            80,
+            10,
+            4,
+            3,
+            771,
+        )];
+        let (_xh, _xa, mut x_m) = make_team_and_match(&mut x_players, 0, 0, 0x0B50_0008, 1, 100);
+        let (_yh, _ya, mut y_m) = make_team_and_match(&mut y_players, 0, 0, 0x0B50_0009, 1, 100);
+        let x_key: MatchKey = (x_m.as_ptr() as usize, 0x0B50_0008);
+        let y_key: MatchKey = (y_m.as_ptr() as usize, 0x0B50_0009);
+        let x_pkey = first_player_key(&x_m, 0x0B50_0008, &x_players);
+        let y_pkey = first_player_key(&y_m, 0x0B50_0009, &y_players);
+        // A is the lower match key, so if both stamps were equal the key-order tiebreak would
+        // evict A first and the eviction check fails on its own.
+        let (a_m, a_key, a_pkey, b_m, b_key, b_pkey) = if x_key < y_key {
+            (&mut x_m, x_key, x_pkey, &mut y_m, y_key, y_pkey)
+        } else {
+            (&mut y_m, y_key, y_pkey, &mut x_m, x_key, x_pkey)
+        };
+        let cfg = hero_on_cfg(&[2001000061, 2001000062]);
+        let visit = |m: &mut Vec<u8>, tick: i32| {
+            set_tick(m, tick);
+            let _ = unsafe {
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            };
+        };
+        let stamp_of = |k: MatchKey| {
+            let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+            guard.last_seen.get(&k).copied()
+        };
+
+        visit(a_m, 1);
+        let a_first = stamp_of(a_key);
+        visit(b_m, 1);
+        visit(a_m, 2);
+        let (a_stamp, b_stamp, survivors) = {
+            let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+            let a_stamp = guard.last_seen.get(&a_key).copied();
+            let b_stamp = guard.last_seen.get(&b_key).copied();
+            // Over-cap step: A and B with their hook stamps plus a newest kept match of
+            // cap - 1 snapshots, so exactly one of A and B must go.
+            let mut local = HeroRuntimeStore::default();
+            for (pkey, mkey, stamp) in [(a_pkey, a_key, a_stamp), (b_pkey, b_key, b_stamp)] {
+                if let (Some(snap), Some(stamp)) = (guard.snapshots.get(&pkey), stamp) {
+                    local.snapshots.insert(pkey, *snap);
+                    local.last_seen.insert(mkey, stamp);
+                }
+            }
+            drop(guard);
+            let keep: MatchKey = (0xF000, 0x0C00_0001);
+            fill_match(&mut local, keep, MAX_SNAPSHOTS - 1);
+            local.last_seen.insert(keep, u64::MAX);
+            let before = owned_match_keys(&local);
+            local.evict_least_recently_seen(keep);
+            (a_stamp, b_stamp, (before, owned_match_keys(&local)))
+        };
+
+        // Cleanup: both matches finish and restore their heroes.
+        for m in [a_m, b_m] {
+            m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+            visit(m, 3);
+        }
+
+        let (Some(a_first), Some(a_stamp), Some(b_stamp)) = (a_first, a_stamp, b_stamp) else {
+            panic!("A and B must both be stamped: {a_first:?} {a_stamp:?} {b_stamp:?}");
+        };
+        assert!(
+            0 < a_first && a_first < b_stamp && b_stamp < a_stamp,
+            "stamps must follow the visit order A, B, A: {a_first} {b_stamp} {a_stamp}"
+        );
+        let (before, after) = survivors;
+        assert!(
+            before.contains(&a_key) && before.contains(&b_key),
+            "A and B must both own snapshots before the over-cap step"
+        );
+        assert!(after.contains(&a_key), "the re-visited match A must survive");
+        assert!(!after.contains(&b_key), "B, seen before A's last visit, must go first");
+        assert_eq!(x_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
+        assert_eq!(y_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
+    }
+
+    #[test]
+    fn eviction_drops_idle_match_once_no_older_key_is_left() {
+        // Known limitation, pinned on a local store: an idle match L survives an overflow only
+        // while an older key (never stamped, or stamped before L) can go first. Once L is the
+        // least recently seen key and not the current one, the next overflow evicts it.
+        let seed = 0x0C00_0002;
+        let stale: MatchKey = (0xE200_0000, seed); // never stamped: counts as the oldest
+        let older: MatchKey = (0xE100_0000, seed); // stamped just before L
+        let l: MatchKey = (0xE000_0000, seed);
+        let mut s = HeroRuntimeStore::default();
+        for &k in &[stale, older, l] {
+            fill_match(&mut s, k, 1);
+        }
+        s.stamp_visit(older, 1);
+        s.stamp_visit(l, 2);
+        // Newer matches, one snapshot each and stamped after L, fill the store to the cap.
+        // Their keys sort below L's, so a key-order tiebreak would pick them, not L.
+        let mut newer: Vec<MatchKey> = (0..MAX_SNAPSHOTS - 3)
+            .map(|i| (0x1000 + 0x100 * i, seed))
+            .collect();
+        for (i, &k) in newer.iter().enumerate() {
+            fill_match(&mut s, k, 1);
+            s.stamp_visit(k, 3 + i as u64);
+        }
+        assert_eq!(s.snapshots.len(), MAX_SNAPSHOTS);
+
+        // Each step: a new current match joins with one snapshot, one over the cap.
+        let mut stamp = 3 + newer.len() as u64;
+        let mut overflow = |s: &mut HeroRuntimeStore, newer: &mut Vec<MatchKey>| {
+            let current: MatchKey = (0xF000_0000 + 0x100 * newer.len(), seed);
+            fill_match(s, current, 1);
+            s.stamp_visit(current, stamp);
+            stamp += 1;
+            s.prune_if_oversized(current);
+            newer.push(current);
+            assert_eq!(s.snapshots.len(), MAX_SNAPSHOTS);
+            assert!(newer.iter().all(|&k| s.match_owns_snapshots(k)));
+        };
+
+        overflow(&mut s, &mut newer);
+        assert!(!s.match_owns_snapshots(stale), "the never-stamped key goes first");
+        assert!(s.match_owns_snapshots(older) && s.match_owns_snapshots(l));
+
+        overflow(&mut s, &mut newer);
+        assert!(!s.match_owns_snapshots(older), "then the key stamped before L");
+        assert!(s.match_owns_snapshots(l));
+
+        overflow(&mut s, &mut newer);
+        assert!(!s.match_owns_snapshots(l), "then the idle L, now the least recently seen");
+        assert!(!s.last_seen.contains_key(&l));
     }
 }
