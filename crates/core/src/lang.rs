@@ -93,4 +93,12 @@ pub(crate) mod test_support {
             }
         }
     }
+
+    /// Asserts a zh-TW text writes every game term in Traditional characters (none of
+    /// [`crate::vocab::ZH_TW_FORBIDDEN_SIMPLIFIED`]).
+    pub(crate) fn assert_traditional_zh_tw(label: &str, text: &str) {
+        for form in crate::vocab::ZH_TW_FORBIDDEN_SIMPLIFIED {
+            assert!(!text.contains(form), "[{label}] zh-TW text contains Simplified {form}: {text}");
+        }
+    }
 }

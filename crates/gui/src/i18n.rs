@@ -1548,7 +1548,10 @@ mod tests {
                     assert!(text.contains(vocab::star_flair_feature_name(lang)), "{lang:?} {mode:?}: {text}");
                     assert!(!text.contains(mode.as_str()), "{lang:?} {mode:?} shows the keyword: {text}");
                     assert!(!text.contains("plan_"), "{lang:?} {mode:?}: {text}");
-                    for old in ["球星 Flair", "스타 Flair", "スター Flair"] {
+                    for old in [
+                        "球星 Flair", "스타 Flair", "スター Flair",
+                        "明星才华", "明星才華", "Star Flair", "스타 천재성", "スター直観力",
+                    ] {
                         assert!(!text.contains(old), "{lang:?} {mode:?} still says {old}: {text}");
                     }
                     if let Some(name) = vocab::star_flair_mode_name(mode, lang) {
@@ -1558,6 +1561,89 @@ mod tests {
                         assert!(!has_cjk_or_fullwidth(text), "{lang:?} {mode:?}: {text}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Every zh-TW text the GUI can enumerate writes the game terms in Traditional characters.
+    #[test]
+    fn zh_tw_copy_writes_game_terms_in_traditional_characters() {
+        use crate::engine::ENGINE_ATTRS;
+        use crate::engine_i18n::{ENGINE_PAIRINGS, GLOSSARY};
+        use crate::model::StarFlairMode;
+        let lang = Lang::ZhTw;
+        let mut texts: Vec<(String, String)> = Vec::new();
+        let mut add = |label: String, text: &str| texts.push((label, text.to_string()));
+        for a in KNOWN_ATTRS {
+            add(format!("attr {}", a.id), &attr_name(a.id, lang));
+            let (h, d) = attr_copy(a.id, lang);
+            add(format!("attr_copy {} headline", a.id), h);
+            add(format!("attr_copy {} desc", a.id), d);
+        }
+        for sc in SCENARIOS {
+            add("scenario".into(), sc.title(lang));
+        }
+        for p in [BuiltinPreset::Balanced, BuiltinPreset::Gentle50, BuiltinPreset::VanillaPace, BuiltinPreset::VanillaOff] {
+            add(format!("{p:?} label"), preset_label(p, lang));
+            add(format!("{p:?} desc"), preset_desc(p, lang));
+        }
+        let (a, b, c) = curve_legend(lang);
+        for t in [a, b, c] {
+            add("curve_legend".into(), t);
+        }
+        for scope in [MatchScope::All, MatchScope::WatchedOnly] {
+            add(format!("{scope:?} pill"), match_scope_pill_label(scope, lang));
+            add(format!("{scope:?} badge"), match_scope_short_badge(scope, lang));
+            add(format!("{scope:?} desc"), match_scope_desc(scope, lang));
+            add(format!("{scope:?} toast"), match_scope_toast(scope, lang));
+        }
+        for mode in [
+            StarFlairMode::Off,
+            StarFlairMode::PlanA,
+            StarFlairMode::PlanBAuto,
+            StarFlairMode::PlanB2Pressing,
+            StarFlairMode::PlanB1Commentary,
+        ] {
+            add(format!("{mode:?} with_mode"), &star_flair_with_mode(mode, lang));
+            add(format!("{mode:?} note"), &star_flair_stays_on_note(mode, lang));
+        }
+        for at in [
+            HookRefusal::ExportProfileCfg,
+            HookRefusal::ExportLevers,
+            HookRefusal::DeployLocked,
+            HookRefusal::DeployUnbundled,
+            HookRefusal::DeployOldSource,
+        ] {
+            let both = [HookFeature::MatchScope, HookFeature::StarFlair];
+            add(format!("{at:?}"), &incompatible_hook_message(lang, at, &both));
+        }
+        for e in ENGINE_ATTRS {
+            add(format!("engine attr {} role", e.id), e.role(lang));
+        }
+        for g in GLOSSARY {
+            for t in [g.title_for(lang), g.short_for(lang), g.tip_for(lang), g.dict_for(lang)] {
+                add(format!("glossary {}", g.key), t);
+            }
+        }
+        for p in ENGINE_PAIRINGS {
+            let label = format!("pairing {}", p.id);
+            for t in [p.title.get(lang), p.tag.get(lang), p.desc.get(lang)] {
+                add(label.clone(), t);
+            }
+            for f in p.formulas.get(lang) {
+                add(label.clone(), f);
+            }
+            if let Some(w) = p.weight {
+                add(label.clone(), w.label.get(lang));
+                for part in w.parts {
+                    add(label.clone(), part.label.get(lang));
+                }
+            }
+        }
+        assert!(texts.len() > 300, "the walk covers the enumerable copy ({} texts)", texts.len());
+        for (label, text) in &texts {
+            for form in vocab::ZH_TW_FORBIDDEN_SIMPLIFIED {
+                assert!(!text.contains(form), "[{label}] zh-TW text contains Simplified {form}: {text}");
             }
         }
     }

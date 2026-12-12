@@ -483,12 +483,13 @@ impl StarFlairConfig {
                 });
             }
             if (t.ppm_mask & !ALLOWED_STAR_PPM_MASK) != 0 {
+                let traits = crate::vocab::game_term(crate::vocab::GameTerm::PlayerTraits, lang);
                 errors.push(match lang {
-                    Lang::ZhTw => format!("{head}ppm_mask {:#x} 含有不支援的球员习惯位元", t.ppm_mask),
-                    Lang::ZhCn => format!("{head}ppm_mask {:#x} 含有不支持的球员习惯位", t.ppm_mask),
+                    Lang::ZhTw => format!("{head}ppm_mask {:#x} 含有不支援的{traits}位元", t.ppm_mask),
+                    Lang::ZhCn => format!("{head}ppm_mask {:#x} 含有不支持的{traits}位", t.ppm_mask),
                     Lang::En => format!("{head}ppm_mask {:#x} contains unsupported player-trait bit(s)", t.ppm_mask),
-                    Lang::Ko => format!("{head}ppm_mask {:#x}에 지원되지 않는 선수 특성 비트가 포함되어 있습니다", t.ppm_mask),
-                    Lang::Ja => format!("{head}ppm_mask {:#x} に未対応の選手の特徴ビットが含まれています", t.ppm_mask),
+                    Lang::Ko => format!("{head}ppm_mask {:#x}에 지원되지 않는 {traits} 비트가 포함되어 있습니다", t.ppm_mask),
+                    Lang::Ja => format!("{head}ppm_mask {:#x} に未対応の{traits}ビットが含まれています", t.ppm_mask),
                 });
             }
             if self.is_enabled() && (t.ppm_mask & PPM_BIT_PMRO) != 0 {
@@ -496,7 +497,7 @@ impl StarFlairConfig {
                 let traits = crate::vocab::game_term(crate::vocab::GameTerm::PlayerTraits, lang);
                 let drib = crate::vocab::game_term(crate::vocab::GameTerm::Dribbling, lang);
                 warnings.push(match lang {
-                    Lang::ZhTw => format!("{head}附加了「{carry}」，這個{traits}會大幅影響 AI 的{drib}與传球決策"),
+                    Lang::ZhTw => format!("{head}附加了「{carry}」，這個{traits}會大幅影響 AI 的{drib}與傳球決策"),
                     Lang::ZhCn => format!("{head}附加了「{carry}」，这个{traits}会大幅影响 AI 的{drib}与传球决策"),
                     Lang::En => format!("{head}grants {carry}; this player trait strongly affects AI dribbling and passing decisions"),
                     Lang::Ko => format!("{head}'{carry}' 특성이 추가됩니다. 이 {traits}은 AI의 드리블·패스 판단에 크게 영향을 줍니다"),
@@ -622,37 +623,37 @@ mod tests {
                 "min_ca",
                 t1(|t| t.min_ca = 201),
                 false,
-                "Star Flair 1-Star: min_ca=201 is outside valid range (0–200)",
+                "Star Boost 1-Star: min_ca=201 is outside valid range (0–200)",
             ),
             (
                 "min_reputation",
                 t1(|t| t.min_reputation = 10_001),
                 false,
-                "Star Flair 1-Star: min_reputation=10001 is outside valid range (0–10000)",
+                "Star Boost 1-Star: min_reputation=10001 is outside valid range (0–10000)",
             ),
             (
                 "raw_range",
                 t1(|t| t.flair_floor = 101),
                 false,
-                "Star Flair 1-Star: raw Flair/Technique/floor must be in 0–100",
+                "Star Boost 1-Star: raw Flair/Technique/floor must be in 0–100",
             ),
             (
                 "plan_b_eff_flair",
                 t1(|t| t.plan_b_eff_flair = 101),
                 false,
-                "Star Flair 1-Star: plan_b_eff_flair=101 exceeds safe range (0–100; Flair_rolled >= 120 overflows 0x184778350)",
+                "Star Boost 1-Star: plan_b_eff_flair=101 exceeds safe range (0–100; Flair_rolled >= 120 overflows 0x184778350)",
             ),
             (
                 "ppm_mask",
                 t1(|t| t.ppm_mask = 1 << 1),
                 false,
-                "Star Flair 1-Star: ppm_mask 0x2 contains unsupported player-trait bit(s)",
+                "Star Boost 1-Star: ppm_mask 0x2 contains unsupported player-trait bit(s)",
             ),
             (
                 "pmro_warning",
                 pmro,
                 true,
-                "Star Flair 2-Star: grants Runs With Ball Often; this player trait strongly affects AI dribbling and passing decisions",
+                "Star Boost 2-Star: grants Runs With Ball Often; this player trait strongly affects AI dribbling and passing decisions",
             ),
         ]
     }
@@ -682,6 +683,24 @@ mod tests {
                 "[{label}] English text changed"
             );
         }
+    }
+
+    #[test]
+    fn zh_tw_diagnostics_write_game_terms_in_traditional_characters() {
+        use crate::lang::test_support::assert_traditional_zh_tw;
+        for (label, cfg, _, _) in single_diagnostic_cases() {
+            let (_, msg) = single_diagnostic(label, &cfg, Lang::ZhTw);
+            assert_traditional_zh_tw(label, &msg);
+        }
+        let pinned = |label: &str| {
+            let (_, cfg, _, _) = single_diagnostic_cases().into_iter().find(|c| c.0 == label).unwrap();
+            single_diagnostic(label, &cfg, Lang::ZhTw).1
+        };
+        assert_eq!(pinned("ppm_mask"), "明星加成 一星：ppm_mask 0x2 含有不支援的球員習慣位元");
+        assert_eq!(
+            pinned("pmro_warning"),
+            "明星加成 二星：附加了「經常帶球」，這個球員習慣會大幅影響 AI 的盤帶與傳球決策"
+        );
     }
 
     #[test]

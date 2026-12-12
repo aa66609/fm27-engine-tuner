@@ -1,13 +1,13 @@
 //! Decided product vocabulary shared by the core messages and the desktop GUI.
 //!
-//! One place for every user-facing product name (Star Flair, its modes and tiers, Hero Mode
+//! One place for every user-facing product name (Star Boost, its modes and tiers, Hero Mode
 //! states and presets, player traits, mechanics, scope, deploy and plugin wording). Config
 //! keywords (`plan_a`, `steady`, `PMtt`, ...) are identifiers and never come from here; this
 //! module only names them for people.
 //!
 //! Game terms follow each language's own Football Manager 27 edition (string table of the
-//! game's language data). FM has no Traditional Chinese edition, so `zh-TW` uses the
-//! Simplified Chinese game terms by product rule.
+//! game's language data). FM has no Traditional Chinese edition, so `zh-TW` writes the
+//! Simplified Chinese game terms in Traditional characters (才华 → 才華, 球员习惯 → 球員習慣).
 
 use crate::hero_mode::{
     HERO_PPM_PMBM, HERO_PPM_PMOK, HERO_PPM_PMOO, HERO_PPM_PMPO, HERO_PPM_PMRO, HERO_PPM_PMTT,
@@ -34,17 +34,18 @@ fn pick(
     }
 }
 
-/// Feature name of the Star tiers (`star_flair_*` in `levers.cfg`).
+/// Feature name of the Star tiers, "Star Boost" (`star_flair_*` in `levers.cfg`). Not the
+/// Flair attribute, which keeps its game name ([`GameTerm::Flair`]).
 pub fn star_flair_feature_name(lang: Lang) -> &'static str {
-    pick(lang, "明星才华", "明星才华", "Star Flair", "스타 천재성", "スター直観力")
+    pick(lang, "明星加成", "明星加成", "Star Boost", "스타 부스트", "スターブースト")
 }
 
-/// The Star Flair modes the interface offers, in display order.
+/// The Star Boost modes the interface offers, in display order.
 /// `plan_b2` and `plan_b1` are config-only (diagnostics) and never shown.
 pub const STAR_FLAIR_UI_MODES: [StarFlairMode; 3] =
     [StarFlairMode::Off, StarFlairMode::PlanA, StarFlairMode::PlanBAuto];
 
-/// Display name of a Star Flair mode; `None` for the config-only modes.
+/// Display name of a Star Boost mode; `None` for the config-only modes.
 pub fn star_flair_mode_name(mode: StarFlairMode, lang: Lang) -> Option<&'static str> {
     match mode {
         StarFlairMode::Off => Some(pick(lang, "關閉", "关闭", "Off", "끄기", "オフ")),
@@ -135,14 +136,14 @@ impl PlayerTrait {
 
 /// Player-trait name as the game shows it in each language.
 pub fn player_trait_name(t: PlayerTrait, lang: Lang) -> &'static str {
-    // zh-TW repeats the Simplified game term (no Traditional Chinese FM edition).
+    // zh-TW: the Simplified game term written in Traditional characters.
     match t {
-        PlayerTrait::TriesTricks => pick(lang, "尝试花哨动作", "尝试花哨动作", "Tries Tricks", "현란한 개인기를 자주 시도", "トリックプレイを試みる"),
-        PlayerTrait::UsesOutsideOfFoot => pick(lang, "用外脚背", "用外脚背", "Uses Outside Of Foot", "아웃프론트킥 선호", "アウトサイドキックを使う"),
-        PlayerTrait::AttemptsOverheadKicks => pick(lang, "尝试倒勾球", "尝试倒勾球", "Attempts Overhead Kicks", "오버헤드킥을 시도", "オーバーヘッドキックを試みる"),
-        PlayerTrait::KnocksBallPastOpponent => pick(lang, "趟球变向加速过人", "趟球变向加速过人", "Knocks Ball Past Opponent", "공을 차놓고 상대를 제치는 것을 선호", "ボールを相手裏に蹴り出して抜く"),
-        PlayerTrait::LikesToBeatOpponentRepeatedly => pick(lang, "喜欢连续过多人", "喜欢连续过多人", "Likes To Beat Opponent Repeatedly", "상대를 여러 차례 속이는 것을 선호", "積極的に勝負を仕掛ける"),
-        PlayerTrait::RunsWithBallOften => pick(lang, "经常带球", "经常带球", "Runs With Ball Often", "공을 자주 드리블", "ドリブル多め"),
+        PlayerTrait::TriesTricks => pick(lang, "嘗試花哨動作", "尝试花哨动作", "Tries Tricks", "현란한 개인기를 자주 시도", "トリックプレイを試みる"),
+        PlayerTrait::UsesOutsideOfFoot => pick(lang, "用外腳背", "用外脚背", "Uses Outside Of Foot", "아웃프론트킥 선호", "アウトサイドキックを使う"),
+        PlayerTrait::AttemptsOverheadKicks => pick(lang, "嘗試倒勾球", "尝试倒勾球", "Attempts Overhead Kicks", "오버헤드킥을 시도", "オーバーヘッドキックを試みる"),
+        PlayerTrait::KnocksBallPastOpponent => pick(lang, "趟球變向加速過人", "趟球变向加速过人", "Knocks Ball Past Opponent", "공을 차놓고 상대를 제치는 것을 선호", "ボールを相手裏に蹴り出して抜く"),
+        PlayerTrait::LikesToBeatOpponentRepeatedly => pick(lang, "喜歡連續過多人", "喜欢连续过多人", "Likes To Beat Opponent Repeatedly", "상대를 여러 차례 속이는 것을 선호", "積極的に勝負を仕掛ける"),
+        PlayerTrait::RunsWithBallOften => pick(lang, "經常帶球", "经常带球", "Runs With Ball Often", "공을 자주 드리블", "ドリブル多め"),
     }
 }
 
@@ -179,10 +180,10 @@ impl Mechanic {
 
 pub fn mechanic_name(m: Mechanic, lang: Lang) -> &'static str {
     match m {
-        Mechanic::LiveFlair => pick(lang, "才华臨場值", "才华临场值", "Live Flair", "경기 중 천재성", "試合中直観力"),
-        Mechanic::BaseFlair => pick(lang, "基礎才华", "基础才华", "Base Flair", "기본 천재성", "基礎直観力"),
-        Mechanic::BaseFlairFloor => pick(lang, "基礎才华下限", "基础才华下限", "Base Flair Floor", "기본 천재성 하한", "基礎直観力下限"),
-        Mechanic::LiveFlairTarget => pick(lang, "場上才华目標", "场上才华目标", "Live Flair Target", "경기 중 천재성 목표", "試合中直観力目標"),
+        Mechanic::LiveFlair => pick(lang, "才華臨場值", "才华临场值", "Live Flair", "경기 중 천재성", "試合中直観力"),
+        Mechanic::BaseFlair => pick(lang, "基礎才華", "基础才华", "Base Flair", "기본 천재성", "基礎直観力"),
+        Mechanic::BaseFlairFloor => pick(lang, "基礎才華下限", "基础才华下限", "Base Flair Floor", "기본 천재성 하한", "基礎直観力下限"),
+        Mechanic::LiveFlairTarget => pick(lang, "場上才華目標", "场上才华目标", "Live Flair Target", "경기 중 천재성 목표", "試合中直観力目標"),
         Mechanic::RareBoost => pick(lang, "稀有花式突破", "稀有花式突破", "Rare Boost", "희귀 기술 부스트", "レア技ブースト"),
         Mechanic::RareRate => pick(lang, "稀有升級率", "稀有升级率", "Rare Rate", "희귀 승격률", "レア技昇格率"),
         Mechanic::ClutchBoost => pick(lang, "關鍵爆發", "关键爆发", "Clutch Boost", "클러치 발동", "クラッチ発動"),
@@ -285,8 +286,8 @@ impl GameTerm {
 pub fn game_term(t: GameTerm, lang: Lang) -> &'static str {
     let attr = |id: i32| {
         let m = crate::attr_meta(id).expect("known attribute");
-        // zh-TW repeats the Simplified game term (no Traditional Chinese FM edition).
-        pick(lang, m.zh_cn, m.zh_cn, m.en, m.ko, m.ja)
+        // zh-TW: the attribute list's Traditional name.
+        pick(lang, m.zh_tw, m.zh_cn, m.en, m.ko, m.ja)
     };
     match t {
         GameTerm::Flair => attr(41),
@@ -295,17 +296,24 @@ pub fn game_term(t: GameTerm, lang: Lang) -> &'static str {
         GameTerm::Technique => attr(38),
         GameTerm::Decisions => attr(33),
         GameTerm::Composure => attr(67),
-        GameTerm::PlayerTraits => pick(lang, "球员习惯", "球员习惯", "Player Traits", "선수 특성", "選手の特徴"),
-        GameTerm::CurrentAbility => pick(lang, "当前能力", "当前能力", "Current Ability", "현재 능력", "現在の能力"),
-        GameTerm::PotentialAbility => pick(lang, "潜在能力", "潜在能力", "Potential Ability", "잠재 능력", "潜在能力"),
-        GameTerm::CurrentReputation => pick(lang, "当前声望", "当前声望", "Current Reputation", "현재 명성", "現在の評価"),
+        GameTerm::PlayerTraits => pick(lang, "球員習慣", "球员习惯", "Player Traits", "선수 특성", "選手の特徴"),
+        GameTerm::CurrentAbility => pick(lang, "當前能力", "当前能力", "Current Ability", "현재 능력", "現在の能力"),
+        GameTerm::PotentialAbility => pick(lang, "潛在能力", "潜在能力", "Potential Ability", "잠재 능력", "潜在能力"),
+        GameTerm::CurrentReputation => pick(lang, "當前聲望", "当前声望", "Current Reputation", "현재 명성", "現在の評価"),
     }
 }
+
+/// Simplified spellings of game terms that `zh-TW` text never uses: zh-TW writes them in
+/// Traditional characters (才華, 盤帶, 技術, 決斷, 鎮定, 球員習慣, 當前, 聲望, 嘗試, 腳背,
+/// 變向, 過人, 經常, 帶球). The tests of the core and the GUI check zh-TW text against it.
+pub const ZH_TW_FORBIDDEN_SIMPLIFIED: [&str; 14] = [
+    "才华", "盘带", "技术", "决断", "镇定", "球员习惯", "当前", "声望", "尝试", "脚背", "变向", "过人", "经常", "带球",
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::test_support::assert_localized;
+    use crate::lang::test_support::{assert_localized, assert_traditional_zh_tw};
 
     /// CJK ideographs, kana, CJK punctuation or fullwidth forms: none may appear in En / Ko.
     fn has_cjk_or_fullwidth(s: &str) -> bool {
@@ -437,42 +445,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_feature_is_named_star_boost_in_five_languages() {
+        for (lang, name) in [
+            (Lang::ZhTw, "明星加成"),
+            (Lang::ZhCn, "明星加成"),
+            (Lang::En, "Star Boost"),
+            (Lang::Ja, "スターブースト"),
+            (Lang::Ko, "스타 부스트"),
+        ] {
+            assert_eq!(star_flair_feature_name(lang), name, "{lang:?}");
+        }
+    }
+
+    /// Every user-facing text of this module in one language, labelled by key.
+    fn every_vocabulary_text(lang: Lang) -> Vec<(String, &'static str)> {
+        let mut out = vec![("star_flair".to_string(), star_flair_feature_name(lang))];
+        for mode in STAR_FLAIR_UI_MODES {
+            out.push((mode.as_str().to_string(), star_flair_mode_name(mode, lang).expect("UI mode name")));
+        }
+        for tier in [StarTier::T1, StarTier::T2, StarTier::T3] {
+            out.push((format!("{tier:?} name"), star_tier_name(tier, lang).expect("tier name")));
+            out.push((format!("{tier:?} label"), star_tier_label(tier, lang).expect("tier label")));
+        }
+        for mode in [HeroMode::Off, HeroMode::Observe, HeroMode::On] {
+            out.push((mode.as_str().to_string(), hero_mode_name(mode, lang)));
+        }
+        for preset in [HeroPresetKind::Steady, HeroPresetKind::Showman, HeroPresetKind::Overload] {
+            out.push((preset.as_str().to_string(), hero_preset_name(preset, lang)));
+        }
+        for t in PlayerTrait::ALL {
+            out.push((format!("{t:?}"), player_trait_name(t, lang)));
+        }
+        for m in Mechanic::ALL {
+            out.push((format!("{m:?}"), mechanic_name(m, lang)));
+        }
+        for t in ClutchTrigger::ALL {
+            out.push((format!("{t:?}"), clutch_trigger_name(t, lang)));
+        }
+        out.push(("player_id".to_string(), player_id_label(lang)));
+        out.push(("scope_label".to_string(), scope_label(lang)));
+        for scope in [MatchScope::All, MatchScope::WatchedOnly] {
+            out.push((scope.as_str().to_string(), match_scope_name(scope, lang)));
+        }
+        out.push(("scope_not_limited".to_string(), scope_not_limited(lang)));
+        out.push(("deploy_action".to_string(), deploy_action(lang)));
+        out.push(("engine_plugin".to_string(), engine_plugin_name(lang)));
+        for t in GameTerm::ALL {
+            out.push((format!("{t:?}"), game_term(t, lang)));
+        }
+        out
+    }
+
+    #[test]
+    fn zh_tw_vocabulary_writes_every_game_term_in_traditional_characters() {
+        let texts = every_vocabulary_text(Lang::ZhTw);
+        assert!(texts.len() > 40, "the walk covers the whole vocabulary");
+        for (label, text) in texts {
+            assert_traditional_zh_tw(&label, text);
+        }
+    }
+
     /// The game terms as they appear in FM27's own language data (string IDs in the comments
     /// are the keys of the game's English / Simplified Chinese / Japanese / Korean tables).
     #[test]
     fn game_terms_match_the_game_language_data() {
         #[rustfmt::skip]
-        let expected: [(GameTerm, &str, &str, &str, &str); 10] = [
-            (GameTerm::Flair,             "才华",     "Flair",              "천재성",     "直観力"),       // 0x100379e4
-            (GameTerm::Dribbling,         "盘带",     "Dribbling",          "드리블",     "ドリブル"),     // 0x100379dd
-            (GameTerm::FirstTouch,        "停球",     "First Touch",        "퍼스트 터치", "ファーストタッチ"), // 0x10037a36
-            (GameTerm::Technique,         "技术",     "Technique",          "개인기",     "テクニック"),   // 0x10037a40
-            (GameTerm::Decisions,         "决断",     "Decisions",          "판단력",     "判断力"),       // 0x100379d9
-            (GameTerm::Composure,         "镇定",     "Composure",          "침착성",     "冷静さ"),       // 0x10037a4a
-            (GameTerm::PlayerTraits,      "球员习惯", "Player Traits",      "선수 특성",   "選手の特徴"),   // 0x100a7eb1
-            (GameTerm::CurrentAbility,    "当前能力", "Current Ability",    "현재 능력",   "現在の能力"),   // 0x100479ab
-            (GameTerm::PotentialAbility,  "潜在能力", "Potential Ability",  "잠재 능력",   "潜在能力"),     // 0x100479ac
-            (GameTerm::CurrentReputation, "当前声望", "Current Reputation", "현재 명성",   "現在の評価"),   // 0x100479ad
+        // zh-TW: the Simplified game term written in Traditional characters.
+        let expected: [(GameTerm, &str, &str, &str, &str, &str); 10] = [
+            (GameTerm::Flair,             "才華",     "才华",     "Flair",              "천재성",     "直観力"),       // 0x100379e4
+            (GameTerm::Dribbling,         "盤帶",     "盘带",     "Dribbling",          "드리블",     "ドリブル"),     // 0x100379dd
+            (GameTerm::FirstTouch,        "停球",     "停球",     "First Touch",        "퍼스트 터치", "ファーストタッチ"), // 0x10037a36
+            (GameTerm::Technique,         "技術",     "技术",     "Technique",          "개인기",     "テクニック"),   // 0x10037a40
+            (GameTerm::Decisions,         "決斷",     "决断",     "Decisions",          "판단력",     "判断力"),       // 0x100379d9
+            (GameTerm::Composure,         "鎮定",     "镇定",     "Composure",          "침착성",     "冷静さ"),       // 0x10037a4a
+            (GameTerm::PlayerTraits,      "球員習慣", "球员习惯", "Player Traits",      "선수 특성",   "選手の特徴"),   // 0x100a7eb1
+            (GameTerm::CurrentAbility,    "當前能力", "当前能力", "Current Ability",    "현재 능력",   "現在の能力"),   // 0x100479ab
+            (GameTerm::PotentialAbility,  "潛在能力", "潜在能力", "Potential Ability",  "잠재 능력",   "潜在能力"),     // 0x100479ac
+            (GameTerm::CurrentReputation, "當前聲望", "当前声望", "Current Reputation", "현재 명성",   "現在の評価"),   // 0x100479ad
         ];
-        for (t, cn, en, ko, ja) in expected {
+        for (t, tw, cn, en, ko, ja) in expected {
             assert_eq!(game_term(t, Lang::ZhCn), cn, "{t:?}");
-            assert_eq!(game_term(t, Lang::ZhTw), cn, "{t:?}: zh-TW uses the Simplified game term");
+            assert_eq!(game_term(t, Lang::ZhTw), tw, "{t:?}: zh-TW writes the game term in Traditional");
             assert_eq!(game_term(t, Lang::En), en, "{t:?}");
             assert_eq!(game_term(t, Lang::Ko), ko, "{t:?}");
             assert_eq!(game_term(t, Lang::Ja), ja, "{t:?}");
         }
         #[rustfmt::skip]
-        let traits: [(PlayerTrait, &str, &str, &str, &str); 6] = [
-            (PlayerTrait::TriesTricks,                   "尝试花哨动作",     "Tries Tricks",                      "현란한 개인기를 자주 시도",          "トリックプレイを試みる"),         // 0x10037b1c
-            (PlayerTrait::UsesOutsideOfFoot,             "用外脚背",         "Uses Outside Of Foot",              "아웃프론트킥 선호",                 "アウトサイドキックを使う"),       // 0x10037b07
-            (PlayerTrait::AttemptsOverheadKicks,         "尝试倒勾球",       "Attempts Overhead Kicks",           "오버헤드킥을 시도",                 "オーバーヘッドキックを試みる"),   // 0x10037b10
-            (PlayerTrait::KnocksBallPastOpponent,        "趟球变向加速过人", "Knocks Ball Past Opponent",         "공을 차놓고 상대를 제치는 것을 선호", "ボールを相手裏に蹴り出して抜く"), // 0x10037b14
-            (PlayerTrait::LikesToBeatOpponentRepeatedly, "喜欢连续过多人",   "Likes To Beat Opponent Repeatedly", "상대를 여러 차례 속이는 것을 선호",   "積極的に勝負を仕掛ける"),         // 0x10083d9c
-            (PlayerTrait::RunsWithBallOften,             "经常带球",         "Runs With Ball Often",              "공을 자주 드리블",                  "ドリブル多め"),                   // 0x10048659
+        let traits: [(PlayerTrait, &str, &str, &str, &str, &str); 6] = [
+            (PlayerTrait::TriesTricks,                   "嘗試花哨動作",     "尝试花哨动作",     "Tries Tricks",                      "현란한 개인기를 자주 시도",          "トリックプレイを試みる"),         // 0x10037b1c
+            (PlayerTrait::UsesOutsideOfFoot,             "用外腳背",         "用外脚背",         "Uses Outside Of Foot",              "아웃프론트킥 선호",                 "アウトサイドキックを使う"),       // 0x10037b07
+            (PlayerTrait::AttemptsOverheadKicks,         "嘗試倒勾球",       "尝试倒勾球",       "Attempts Overhead Kicks",           "오버헤드킥을 시도",                 "オーバーヘッドキックを試みる"),   // 0x10037b10
+            (PlayerTrait::KnocksBallPastOpponent,        "趟球變向加速過人", "趟球变向加速过人", "Knocks Ball Past Opponent",         "공을 차놓고 상대를 제치는 것을 선호", "ボールを相手裏に蹴り出して抜く"), // 0x10037b14
+            (PlayerTrait::LikesToBeatOpponentRepeatedly, "喜歡連續過多人",   "喜欢连续过多人",   "Likes To Beat Opponent Repeatedly", "상대를 여러 차례 속이는 것을 선호",   "積極的に勝負を仕掛ける"),         // 0x10083d9c
+            (PlayerTrait::RunsWithBallOften,             "經常帶球",         "经常带球",         "Runs With Ball Often",              "공을 자주 드리블",                  "ドリブル多め"),                   // 0x10048659
         ];
-        for (t, cn, en, ko, ja) in traits {
+        for (t, tw, cn, en, ko, ja) in traits {
             assert_eq!(player_trait_name(t, Lang::ZhCn), cn, "{t:?}");
-            assert_eq!(player_trait_name(t, Lang::ZhTw), cn, "{t:?}: zh-TW uses the Simplified game term");
+            assert_eq!(player_trait_name(t, Lang::ZhTw), tw, "{t:?}: zh-TW writes the game term in Traditional");
             assert_eq!(player_trait_name(t, Lang::En), en, "{t:?}");
             assert_eq!(player_trait_name(t, Lang::Ko), ko, "{t:?}");
             assert_eq!(player_trait_name(t, Lang::Ja), ja, "{t:?}");
@@ -486,7 +556,7 @@ mod tests {
             (GameTerm::Decisions, 33),
             (GameTerm::Composure, 67),
         ] {
-            for lang in [Lang::ZhCn, Lang::En, Lang::Ko, Lang::Ja] {
+            for lang in Lang::ALL {
                 assert_eq!(game_term(t, lang), crate::attr_name(id, lang), "{t:?} {lang:?}");
             }
         }

@@ -1789,6 +1789,21 @@ mod tests {
     }
 
     #[test]
+    fn zh_tw_messages_write_game_terms_in_traditional_characters() {
+        use crate::lang::test_support::assert_traditional_zh_tw;
+        for (label, cfg, _, _) in validate_cases() {
+            let (_, msg) = single_validate_diagnostic(label, &cfg, Lang::ZhTw);
+            assert_traditional_zh_tw(label, &msg);
+        }
+        for (text, _, _) in parse_error_cases() {
+            let errs = HeroConfig::parse_strict_lang(&text, Lang::ZhTw).expect_err("must fail");
+            for e in errs {
+                assert_traditional_zh_tw(&text, &e.message);
+            }
+        }
+    }
+
+    #[test]
     fn player_diagnostics_name_the_player_id_and_the_trait_never_the_codes() {
         use crate::vocab::{PlayerTrait, player_id_label, player_trait_name};
         for (label, cfg, _, _) in validate_cases() {
