@@ -910,11 +910,11 @@ impl HeroFileError {
                 Lang::Ja => "heroes.cfg は読み込み後に別のプログラムによって変更されました。今回は書き込んでいません。再読み込みしてから保存してください。".to_string(),
             },
             Self::ChangedDuringWrite => match lang {
-                Lang::ZhTw => "heroes.cfg 在寫入期間被其他程式（例如文字編輯器）修改，這次沒有寫入。請再試一次。".to_string(),
-                Lang::ZhCn => "heroes.cfg 在写入期间被其他程序（例如文本编辑器）修改，本次没有写入。请再试一次。".to_string(),
-                Lang::En => "heroes.cfg was modified by another program (a text editor, for example) during the write; nothing was written. Try again.".to_string(),
-                Lang::Ko => "기록하는 동안 다른 프로그램(예: 텍스트 편집기)이 heroes.cfg를 수정했습니다. 이번에는 기록하지 않았습니다. 다시 시도하세요.".to_string(),
-                Lang::Ja => "書き込み中に heroes.cfg が別のプログラム（テキストエディターなど）によって変更されました。今回は書き込んでいません。もう一度やり直してください。".to_string(),
+                Lang::ZhTw => "heroes.cfg 在寫入期間被其他程式（例如文字編輯器）修改，這次沒有寫入。請重新讀取後再操作一次。".to_string(),
+                Lang::ZhCn => "heroes.cfg 在写入期间被其他程序（例如文本编辑器）修改，本次没有写入。请重新读取后再操作一次。".to_string(),
+                Lang::En => "heroes.cfg was modified by another program (a text editor, for example) during the write; nothing was written. Reload the file before repeating the action.".to_string(),
+                Lang::Ko => "기록하는 동안 다른 프로그램(예: 텍스트 편집기)이 heroes.cfg를 수정했습니다. 이번에는 기록하지 않았습니다. 파일을 다시 불러온 후 작업을 다시 하세요.".to_string(),
+                Lang::Ja => "書き込み中に heroes.cfg が別のプログラム（テキストエディターなど）によって変更されました。今回は書き込んでいません。ファイルを再読み込みしてから、もう一度操作してください。".to_string(),
             },
             Self::Io(io) => io.message(lang),
         }

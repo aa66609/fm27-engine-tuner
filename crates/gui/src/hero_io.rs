@@ -1,0 +1,170 @@
+use crate::app::{EditState, TunerApp};
+use crate::hero_file_view::{Completion, ReadJob, WriteJob};
+use gpui::{Bounds, Context, Pixels};
+use std::cell::Cell;
+use std::time::SystemTime;
+
+fn close_hero_editor(editing: &mut Option<EditState>, bounds: &Cell<Option<Bounds<Pixels>>>) {
+    if editing.take_if(|edit| edit.target.is_hero()).is_some() {
+        bounds.set(None);
+    }
+}
+
+impl TunerApp {
+    fn hero_completed(&mut self, completion: Completion, cx: &mut Context<Self>) {
+        match completion {
+            Completion::Ignored => {}
+            Completion::Done => cx.notify(),
+            Completion::Read(read) => self.read_heroes(read, cx),
+        }
+    }
+
+    pub(crate) fn reload_heroes(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = self.ws.hero.begin_reload() {
+            self.read_heroes(job, cx);
+        }
+    }
+
+    pub(crate) fn read_heroes(&mut self, job: ReadJob, cx: &mut Context<Self>) {
+        close_hero_editor(&mut self.editing, &self.active_edit_bounds);
+        let lang = self.lang;
+        let task = cx.background_executor().spawn(async move {
+            let load = job.run(lang);
+            (job, load, SystemTime::now())
+        });
+        cx.spawn(async move |this, cx| {
+            let (job, load, at) = task.await;
+            this.update(cx, |app, cx| {
+                let result = app.ws.hero.finish_read(&job, load, at);
+                app.hero_completed(result, cx);
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn run_hero_op(&mut self, job: WriteJob, cx: &mut Context<Self>) {
+        close_hero_editor(&mut self.editing, &self.active_edit_bounds);
+        let lang = self.lang;
+        let task = cx.background_executor().spawn(async move {
+            let result = job.run(lang);
+            (job, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (job, result) = task.await;
+            this.update(cx, |app, cx| {
+                let completion = app.ws.hero.finish_write(&job, result);
+                app.hero_completed(completion, cx);
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::EditTarget;
+    use crate::hero_desk::HeroDesk;
+    use crate::hero_file_view::Load;
+    use fm27_tuner_core::{HeroConfig, HeroFileState, Lang};
+    use std::path::Path;
+
+    #[test]
+    fn starting_work_closes_even_an_empty_note_editor_for_a_disappearing_player() {
+        let mut desk = HeroDesk::for_game_dir(Some(Path::new("A")));
+        let read = desk.begin_reload().unwrap();
+        let cfg = HeroConfig::parse_strict("hero_player 7 steady # old").unwrap();
+        desk.finish_read(
+            &read,
+            Load::Snapshot(HeroFileState::Valid(cfg), "A"),
+            SystemTime::UNIX_EPOCH,
+        );
+        let unchanged = EditState::new(EditTarget::HeroNote(7), desk.note_seed(7));
+        unchanged.target.sync_hero(&mut desk, &unchanged.buffer);
+        assert!(!desk.roster.has_pending_input());
+        EditTarget::HeroNote(7).sync_hero(&mut desk, "");
+        assert!(desk.roster.has_pending_input());
+        let mut editing = Some(EditState::new(EditTarget::HeroNote(7), String::new()));
+        let read = desk.begin_reload().unwrap();
+        close_hero_editor(&mut editing, &Cell::new(None));
+        desk.finish_read(
+            &read,
+            Load::Snapshot(HeroFileState::Valid(HeroConfig::default()), "B"),
+            SystemTime::UNIX_EPOCH,
+        );
+        assert!(editing.is_none());
+        assert!(!desk.roster.has_pending_input());
+    }
+
+    #[test]
+    fn hero_inputs_and_editors_lock_for_every_phase_and_resume_afterwards() {
+        use fm27_tuner_core::{HeroBackup, HeroFileOutcome, HeroMode};
+
+        let mut desk = HeroDesk::for_game_dir(Some(Path::new("A")));
+        let load = || {
+            Load::Snapshot(
+                HeroFileState::Valid(HeroConfig::parse_strict("hero_player 7 steady # old").unwrap()),
+                "A",
+            )
+        };
+        let read = desk.begin_reload().unwrap();
+        desk.finish_read(&read, load(), SystemTime::UNIX_EPOCH);
+        let targets = [
+            EditTarget::HeroUid,
+            EditTarget::HeroAddNote,
+            EditTarget::HeroNote(7),
+        ];
+        let check_locked = |desk: &mut HeroDesk<&str>| {
+            assert!(desk.input_locked());
+            for target in targets {
+                assert!(!target.can_begin(desk));
+                let mut editing = Some(EditState::new(target, "before".into()));
+                let bounds = Cell::new(Some(Bounds::default()));
+                close_hero_editor(&mut editing, &bounds);
+                assert!(editing.is_none());
+                assert!(bounds.get().is_none());
+                target.sync_hero(desk, "ignored");
+            }
+            assert_eq!(desk.roster.uid_input, "before");
+            assert_eq!(desk.roster.note_input, "before");
+            assert_eq!(desk.note_seed(7), "before");
+            assert!(EditTarget::ProfileName.can_begin(desk));
+            let mut editing = Some(EditState::new(EditTarget::ProfileName, "profile".into()));
+            let bounds = Cell::new(Some(Bounds::default()));
+            close_hero_editor(&mut editing, &bounds);
+            assert!(bounds.get().is_some());
+            assert_eq!(editing.unwrap().buffer, "profile");
+        };
+        for target in targets {
+            assert!(target.can_begin(&desk));
+            target.sync_hero(&mut desk, "before");
+        }
+        let write = desk.plan_set_mode(HeroMode::Observe).unwrap();
+        check_locked(&mut desk);
+        let outcome = HeroFileOutcome {
+            config: write.prepare(Lang::En).unwrap(),
+            changed: true,
+            created: false,
+            backup: HeroBackup::Created,
+        };
+        let Completion::Read(read) = desk.finish_write(&write, Ok(outcome)) else {
+            panic!()
+        };
+        check_locked(&mut desk);
+        desk.finish_read(&read, load(), SystemTime::UNIX_EPOCH);
+        assert!(!desk.input_locked());
+        let read = desk.begin_reload().unwrap();
+        check_locked(&mut desk);
+        desk.finish_read(&read, load(), SystemTime::UNIX_EPOCH);
+        assert!(!desk.input_locked());
+        for target in targets {
+            assert!(target.can_begin(&desk));
+            target.sync_hero(&mut desk, "after");
+        }
+        assert_eq!(desk.roster.uid_input, "after");
+        assert_eq!(desk.roster.note_input, "after");
+        assert_eq!(desk.note_seed(7), "after");
+    }
+}

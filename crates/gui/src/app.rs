@@ -5,6 +5,8 @@ use crate::engine::{
     engine_effective_raw, eval_engine, gap_slider_range, glossary_short_label, heat_log_max,
     is_speed_attr, trace_attr,
 };
+use crate::hero_desk::HeroDesk;
+use crate::hero_text::{self, HeroText};
 use crate::i18n::{
     HookRefusal, Lang, attr_name, category_name, incompatible_hook_message,
     match_scope_pill_label, match_scope_toast, pick, preset_desc,
@@ -79,6 +81,34 @@ pub enum EditTarget {
     ImportSaveName,
     AddMixSearch,
     StarCell(CellRef),
+    HeroUid,
+    HeroAddNote,
+    HeroNote(u32),
+}
+
+impl EditTarget {
+    pub(crate) fn is_hero(self) -> bool {
+        matches!(self, Self::HeroUid | Self::HeroAddNote | Self::HeroNote(_))
+    }
+
+    pub(crate) fn can_begin<F: Clone>(self, desk: &HeroDesk<F>) -> bool {
+        !self.is_hero() || !desk.input_locked()
+    }
+
+    pub(crate) fn sync_hero<F: Clone>(self, desk: &mut HeroDesk<F>, text: &str) {
+        if desk.input_locked() {
+            return;
+        }
+        match self {
+            Self::HeroUid => text.clone_into(&mut desk.roster.uid_input),
+            Self::HeroAddNote => text.clone_into(&mut desk.roster.note_input),
+            Self::HeroNote(uid) if desk.note_is_redundant(uid, text) => {
+                desk.roster.row_note.take_if(|(id, _)| *id == uid);
+            }
+            Self::HeroNote(uid) => desk.roster.row_note = Some((uid, text.to_owned())),
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +213,7 @@ impl EditState {
         };
 
         let max_len = match self.target {
+            EditTarget::HeroAddNote | EditTarget::HeroNote(_) => Some(fm27_tuner_core::MAX_HERO_NOTE_CHARS),
             EditTarget::ProfileName | EditTarget::ImportSaveName => Some(MAX_PROFILE_NAME_CHARS),
             EditTarget::ProfileNote => Some(MAX_PROFILE_NOTE_CHARS),
             _ => None,
@@ -193,6 +224,10 @@ impl EditState {
         let mut inserted = String::new();
         let mut inserted_chars = 0usize;
         for ch in new_text.chars() {
+            if self.target == EditTarget::HeroUid && (ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')) {
+                inserted.push(char::REPLACEMENT_CHARACTER);
+                continue;
+            }
             if ch == '\r' {
                 continue;
             }
@@ -537,8 +572,11 @@ impl TunerApp {
         let init_scale = compute_scale(init_w, init_h, ui_zoom, auto_scale, None, true);
         window.set_rem_size(px(init_scale.rem_px));
 
-        Self {
-            ws: Workspaces::default(),
+        let mut app = Self {
+            ws: Workspaces {
+                hero: HeroDesk::for_game_dir(fm27_info.as_ref().map(|info| info.path.as_path())),
+                ..Workspaces::default()
+            },
             focus_handle,
             lang_pref: settings.lang_pref,
             lang: startup_lang,
@@ -599,7 +637,9 @@ impl TunerApp {
             help_slider_bounds: Rc::new(Cell::new(None)),
             mix_slider_bounds: Vec::new(),
             active_edit_bounds: Rc::new(Cell::new(None)),
-        }
+        };
+        app.reload_heroes(cx);
+        app
     }
 
     pub(crate) fn t(
@@ -742,6 +782,9 @@ impl TunerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !target.can_begin(&self.ws.hero) {
+            return;
+        }
         self.commit_active_edit_buffer();
         let init = match target {
             EditTarget::SearchAttr => self.search_query.clone(),
@@ -751,6 +794,9 @@ impl TunerApp {
             EditTarget::ImportSaveName => self.import_save_name.clone(),
             EditTarget::AddMixSearch => self.add_mix_query.clone(),
             EditTarget::StarCell(cell) => self.star_edit_seed(cell),
+            EditTarget::HeroUid => self.ws.hero.roster.uid_input.clone(),
+            EditTarget::HeroAddNote => self.ws.hero.roster.note_input.clone(),
+            EditTarget::HeroNote(uid) => self.ws.hero.note_seed(uid),
         };
         self.editing = Some(EditState::new(target, init));
         window.focus(&self.focus_handle);
@@ -782,6 +828,9 @@ impl TunerApp {
             }
             EditTarget::AddMixSearch => self.add_mix_query = buf.to_string(),
             EditTarget::StarCell(cell) => self.sync_star_draft(cell, buf),
+            EditTarget::HeroUid | EditTarget::HeroAddNote | EditTarget::HeroNote(_) => {
+                target.sync_hero(&mut self.ws.hero, buf)
+            }
         }
     }
 
@@ -990,7 +1039,11 @@ impl TunerApp {
     ) {
         let new_lang = pref.resolve();
         self.lang_pref = pref;
+        let previous = self.lang;
         self.lang = new_lang;
+        if let Some(read) = self.ws.hero.language_changed(previous, new_lang) {
+            self.read_heroes(read, cx);
+        }
         self.modal = None;
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         window.set_window_title(window_title_for_lang(new_lang));
@@ -1644,6 +1697,10 @@ impl TunerApp {
 
     pub(crate) fn action_browse_fm27_folder(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
+        self.pick_fm27_folder(cx);
+    }
+
+    fn pick_fm27_folder(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = rfd::FileDialog::new()
             .set_title(self.t(
                 "選擇 Football Manager 27 安裝資料夾",
@@ -1656,7 +1713,20 @@ impl TunerApp {
         else {
             return;
         };
-        let norm = normalize_fm27_dir(&folder);
+        self.set_manual_folder(normalize_fm27_dir(&folder), false, cx);
+    }
+
+    pub(crate) fn confirm_hero_folder(&mut self, discard: bool, cx: &mut Context<Self>) {
+        if let Some(folder) = self.ws.hero.take_folder() && discard {
+            self.set_manual_folder(folder, true, cx);
+        }
+        if let Some(read) = self.ws.hero.pending_language_read() {
+            self.read_heroes(read, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_manual_folder(&mut self, norm: PathBuf, confirmed: bool, cx: &mut Context<Self>) {
         if !is_valid_fm27_dir(&norm) {
             let msg = self.t(
                 "所選資料夾不是有效的 FM27 遊戲安裝目錄（找不到 fm.exe，且不可選擇 Pre-Game Editor 或文件資料夾）",
@@ -1669,47 +1739,27 @@ impl TunerApp {
             cx.notify();
             return;
         }
+        if !self.ws.hero.change_folder(&norm, confirmed) {
+            if self.ws.hero.busy().is_some() {
+                self.set_toast(ToastKind::Warning, hero_text::text(HeroText::FolderBusy, self.lang), None);
+            }
+            cx.notify();
+            return;
+        }
         let info = inspect_fm27_dir(&norm, Fm27DetectSource::Manual);
         self.sync_deployed_cfg_from_info(&info);
         self.fm27_info = Some(info);
+        self.reload_heroes(cx);
         cx.notify();
     }
 
     pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
         let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
-        let (game_dir, detect_src) = if let Some(ref info) = self.fm27_info {
-            (info.path.clone(), info.source)
-        } else {
-            let Some(folder) = rfd::FileDialog::new()
-                .set_title(self.t(
-                    "選擇 Football Manager 27 安裝資料夾",
-                    "选择 Football Manager 27 安装文件夹",
-                    "Select Football Manager 27 Install Folder",
-                    "Football Manager 27 설치 폴더 선택",
-                    "Football Manager 27 インストールフォルダを選択",
-                ))
-                .pick_folder()
-            else {
-                return;
-            };
-            let norm = normalize_fm27_dir(&folder);
-            if !is_valid_fm27_dir(&norm) {
-                let msg = self.t(
-                    "所選資料夾不是有效的 FM27 遊戲安裝目錄（找不到 fm.exe，且不可選擇 Pre-Game Editor 或文件資料夾）",
-                    "所选文件夹不是有效的 FM27 游戏安装目录（找不到 fm.exe，且不可选择 Pre-Game Editor 或文档文件夹）",
-                    "Selected folder is not a valid FM27 game installation (fm.exe not found; Pre-Game Editor and Documents folders are excluded)",
-                    "선택한 폴더는 유효한 FM27 설치 경로가 아닙니다 (fm.exe 없음, Pre-Game Editor 및 문서 폴더 제외)",
-                    "選択したフォルダは有効な FM27 インストール先ではありません（fm.exe が見つかりません。Editor やドキュメントフォルダは対象外）",
-                );
-                self.set_toast(ToastKind::Error, msg, None);
-                cx.notify();
-                return;
-            }
-            let info = inspect_fm27_dir(&norm, Fm27DetectSource::Manual);
-            self.sync_deployed_cfg_from_info(&info);
-            self.fm27_info = Some(info);
-            (norm, Fm27DetectSource::Manual)
-        };
+        if self.fm27_info.is_none() {
+            self.pick_fm27_folder(cx);
+        }
+        let Some(info) = &self.fm27_info else { return };
+        let (game_dir, detect_src) = (info.path.clone(), info.source);
         if !is_valid_fm27_dir(&game_dir) {
             let msg = self.t(
                 "目標資料夾不是有效的 FM27 遊戲安裝目錄（找不到 fm.exe），請重新指定遊戲安裝路徑",
@@ -4668,6 +4718,36 @@ impl Render for TunerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hero_uid_paste_never_joins_numbers_or_trims_controls() {
+        use crate::hero_roster::UidCheck;
+        let desk = HeroDesk::default();
+        for s in ["12\n34", "12\r34", "12\r\n34", "1\0２", "\t42", "42\n", "42\u{2028}", "\u{2029}42"] {
+            let mut ed = EditState::new(EditTarget::HeroUid, String::new());
+            ed.replace_range(None, s, false, None);
+            assert_eq!(desk.uid_check(&ed.buffer), UidCheck::NotNumber, "{s:?}");
+        }
+        for s in ["42", " ４２ "] {
+            let mut ed = EditState::new(EditTarget::HeroUid, String::new());
+            ed.replace_range(None, s, false, None);
+            assert_eq!(desk.uid_check(&ed.buffer), UidCheck::Ok(42));
+        }
+        for (target, expected) in [(EditTarget::HeroAddNote, "12\t34"), (EditTarget::ImportPaste, "12\n\t34")] {
+            let mut ed = EditState::new(target, String::new());
+            ed.replace_range(None, "12\r\n\t\x0034", false, None);
+            assert_eq!(ed.buffer, expected);
+        }
+    }
+
+    #[test]
+    fn hero_note_edits_count_characters_for_new_and_existing_players() {
+        for target in [EditTarget::HeroAddNote, EditTarget::HeroNote(7)] {
+            let mut ed = EditState::new(target, "字".repeat(79));
+            ed.replace_range(None, "😀x", false, None);
+            assert_eq!(ed.buffer, format!("{}😀", "字".repeat(79)));
+        }
+    }
 
     #[test]
     fn ime_composition_replaces_marked_range_for_cjk_and_handles_cancel_and_surrogates() {
