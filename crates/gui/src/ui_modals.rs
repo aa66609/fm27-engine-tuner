@@ -1,5 +1,6 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
 use crate::copy_app;
+use crate::{star_text::{star_change_count, star_diff_label}, ws::setting_change_count};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
     Lang, attr_name, format_plain_diff, match_scope_desc, match_scope_pill_label,
@@ -555,7 +556,7 @@ impl TunerApp {
                 .when_some(self.import_preview.clone(), |d, prev| {
                     let diffs = prev.config.plain_diffs_from(&self.config);
                     let scope_changed = prev.config.scope != self.config.scope;
-                    let total_diffs = diffs.len() + prev.config.setting_diff_count(&self.config);
+                    let total_diffs = diffs.len() + setting_change_count(&prev.config, &self.config);
                     let prev_warnings = prev.config.validate_lang(self.lang).warnings;
                     let diff_summary = if total_diffs == 0 {
                         self.t("與目前工作台設定完全相同。", "与当前工作台设置完全相同。", "Identical to your current workbench.", "현재 설정과 완전히 동일합니다.", "現在の設定と完全に同一です。").to_string()
@@ -566,9 +567,7 @@ impl TunerApp {
                             let scope_val = match_scope_pill_label(prev.config.scope, self.lang);
                             sample.push(format!("{scope_hdr} {scope_val}"));
                         }
-                        if prev.config.star_flair_differs(&self.config) {
-                            sample.push(crate::i18n::star_flair_with_mode(prev.config.star_flair.mode, self.lang));
-                        }
+                        sample.extend(star_diff_label(&self.config.star_flair, &prev.config.star_flair, self.lang));
                         let remaining = 4usize.saturating_sub(sample.len());
                         sample.extend(diffs.iter().take(remaining).map(|df| {
                             let nm = attr_name(df.id, self.lang);
@@ -879,7 +878,7 @@ impl TunerApp {
         let ch_n = parsed.active_channel_count();
         let r_n = parsed.active_rule_count();
         let base_diffs = parsed.plain_diffs_from(&self.balanced_baseline).len()
-            + parsed.setting_diff_count(&self.balanced_baseline);
+            + setting_change_count(&parsed, &self.balanced_baseline);
         let is_active = self.active_profile_id.as_deref() == Some(p.id.as_str());
         let is_edited = is_active
             && (self.config.modified_channel_count(&self.baseline_config) > 0
@@ -1402,17 +1401,14 @@ impl TunerApp {
                                         .text_size(u(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(c(tok::INK))
-                                        .child(fm27_tuner_core::vocab::star_flair_feature_name(self.lang)),
+                                        .child(star_diff_label(&self.baseline_config.star_flair, &self.config.star_flair, self.lang).unwrap()),
                                 )
                                 .child(
                                     div()
                                         .text_size(u(11.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(tok::PRIMARY))
-                                        .child(
-                                            fm27_tuner_core::vocab::star_flair_mode_name(self.config.star_flair.mode, self.lang)
-                                                .unwrap_or_default(),
-                                        ),
+                                        .child(star_change_count(&self.baseline_config.star_flair, &self.config.star_flair).to_string()),
                                 ),
                         )
                     })

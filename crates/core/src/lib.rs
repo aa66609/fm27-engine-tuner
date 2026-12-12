@@ -5,6 +5,7 @@ pub mod lang;
 pub mod presets;
 pub mod preview;
 pub mod star_flair;
+pub mod star_flair_msg;
 pub mod vocab;
 
 pub use attrs::{
@@ -41,6 +42,7 @@ pub use star_flair::{
     StarTier, StarTierRule, check_star_eligibility,
 };
 
+use star_flair_msg::StarParseError;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1434,17 +1436,12 @@ impl LeverConfig {
                 }
                 "star_flair_mode" => {
                     if parts.len() != 2 {
-                        errors.push(format!(
-                            "Line {line_no}: expected `star_flair_mode <off|plan_a|plan_b_auto|plan_b2|plan_b1>`."
-                        ));
+                        errors.push(StarParseError::BadModeArity.message(line_no, lang));
                         continue;
                     }
                     match StarFlairMode::parse_token(parts[1]) {
                         Some(mode) => star_flair.mode = mode,
-                        None => errors.push(format!(
-                            "Line {line_no}: unknown star_flair_mode \"{}\" (allowed: off, plan_a, plan_b_auto, plan_b2, plan_b1).",
-                            parts[1]
-                        )),
+                        None => errors.push(StarParseError::UnknownMode(parts[1].into()).message(line_no, lang)),
                     }
                 }
                 "star_flair_tier" => {
@@ -1454,7 +1451,7 @@ impl LeverConfig {
                                 *slot = rule;
                             }
                         }
-                        Err(msg) => errors.push(format!("Line {line_no}: {msg}")),
+                        Err(e) => errors.push(e.message(line_no, lang)),
                     }
                 }
                 other => {

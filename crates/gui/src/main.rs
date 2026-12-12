@@ -5,17 +5,24 @@ mod copy_app;
 mod curve_canvas;
 mod engine;
 mod engine_i18n;
+pub mod export_gate;
 mod i18n;
 mod model;
 mod packager;
 mod pe_exports;
+pub mod preview_samples;
+pub mod preview_vm;
 mod profiles;
 mod settings;
+pub mod star_desk;
+pub mod star_text;
+pub mod star_text_fields;
 mod status_text;
 mod tokens;
 mod ui_dossier;
 mod ui_modals;
 mod ui_scale;
+pub mod ws;
 
 use app::TunerApp;
 use gpui::{

@@ -508,8 +508,28 @@ impl StarFlairConfig {
     }
 }
 
+/// A rejected Star Boost directive, independent of the import language and line number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StarParseError {
+    BadModeArity,
+    BadArity,
+    UnknownMode(String),
+    InvalidTier(String),
+    TierOutOfRange(u8),
+    InvalidNumber { field: &'static str, value: String },
+    MinCaOutOfRange(u16),
+    MinRepOutOfRange(u16),
+    BadComparator(String),
+    RawOutOfRange { field: &'static str, value: i64, max: i32 },
+    UnknownPpmToken(String),
+}
+
+fn parse_number<T: std::str::FromStr>(field: &'static str, value: &str) -> Result<T, StarParseError> {
+    value.parse().map_err(|_| StarParseError::InvalidNumber { field, value: value.into() })
+}
+
 /// Parses a comma-separated PPM token list (`none` or `PMtt,PMok,PMoo,PMro`).
-pub fn parse_star_ppm_tokens(raw: &str) -> Result<u64, String> {
+pub fn parse_star_ppm_tokens(raw: &str) -> Result<u64, StarParseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
         return Ok(0);
@@ -525,81 +545,61 @@ pub fn parse_star_ppm_tokens(raw: &str) -> Result<u64, String> {
             "pmok" => mask |= PPM_BIT_PMOK,
             "pmoo" => mask |= PPM_BIT_PMOO,
             "pmro" => mask |= PPM_BIT_PMRO,
-            other => return Err(format!("unknown star_flair PPM token \"{other}\" (allowed: none, PMtt, PMok, PMoo, PMro)")),
+            _ => return Err(StarParseError::UnknownPpmToken(t.into())),
         }
     }
     Ok(mask)
 }
 
+const MAX_MIN_FLAIR_RAW: i32 = crate::ENGINE_MAX_RAW;
+const MAX_MIN_TECHNIQUE_RAW: i32 = crate::ENGINE_MAX_RAW;
+const MAX_FLAIR_FLOOR: i32 = crate::ENGINE_MAX_RAW;
+
+fn parse_raw<T: std::str::FromStr + Copy + Into<i64>>(
+    field: &'static str, input: &str, max: i32,
+) -> Result<T, StarParseError> {
+    let raw: T = parse_number(field, input)?;
+    let value = raw.into();
+    if !(0..=i64::from(max)).contains(&value) {
+        return Err(StarParseError::RawOutOfRange { field, value, max });
+    }
+    Ok(raw)
+}
+
 /// Parses a `star_flair_tier` token slice (where `parts[0] == "star_flair_tier"`).
-pub fn parse_star_tier_directive(parts: &[&str]) -> Result<(u8, StarTierRule), String> {
+pub fn parse_star_tier_directive(parts: &[&str]) -> Result<(u8, StarTierRule), StarParseError> {
     if parts.len() != 10 {
-        return Err(
-            "expected `star_flair_tier <1|2|3> <min_ca> <min_rep> <and|or> <min_vflair> <min_vtech> <flair_floor> <plan_b_eff> <none|PMtt,PMok,PMoo[,PMro]>`".to_string()
-        );
+        return Err(StarParseError::BadArity);
     }
-    let tier_num = parts[1]
-        .parse::<u8>()
-        .map_err(|_| format!("tier \"{}\" must be 1, 2, or 3", parts[1]))?;
+    let tier_num = parts[1].parse::<u8>()
+        .map_err(|_| StarParseError::InvalidTier(parts[1].into()))?;
     if !(1..=3).contains(&tier_num) {
-        return Err(format!("tier {tier_num} out of range (expected 1, 2, or 3)"));
+        return Err(StarParseError::TierOutOfRange(tier_num));
     }
-    let min_ca = parts[2]
-        .parse::<u16>()
-        .map_err(|_| format!("min_ca \"{}\" is not an integer", parts[2]))?;
+    let min_ca = parse_number::<u16>("min_ca", parts[2])?;
     if min_ca > 200 {
-        return Err(format!("min_ca {min_ca} out of range (0..=200)"));
+        return Err(StarParseError::MinCaOutOfRange(min_ca));
     }
-    let min_reputation = parts[3]
-        .parse::<u16>()
-        .map_err(|_| format!("min_rep \"{}\" is not an integer", parts[3]))?;
+    let min_reputation = parse_number::<u16>("min_rep", parts[3])?;
     if min_reputation > 10_000 {
-        return Err(format!("min_rep {min_reputation} out of range (0..=10000)"));
+        return Err(StarParseError::MinRepOutOfRange(min_reputation));
     }
     let require_both_ca_rep = match parts[4].to_ascii_lowercase().as_str() {
         "and" | "both" => true,
         "or" | "either" => false,
-        other => return Err(format!("CA/Rep comparator \"{other}\" must be `and` or `or`")),
+        other => return Err(StarParseError::BadComparator(other.into())),
     };
-    let min_flair_raw = parts[5]
-        .parse::<u8>()
-        .map_err(|_| format!("min_vflair \"{}\" is not a valid u8", parts[5]))?;
-    if min_flair_raw > 100 {
-        return Err(format!("min_vflair {min_flair_raw} out of range (0..=100)"));
-    }
-    let min_technique_raw = parts[6]
-        .parse::<u8>()
-        .map_err(|_| format!("min_vtech \"{}\" is not a valid u8", parts[6]))?;
-    if min_technique_raw > 100 {
-        return Err(format!("min_vtech {min_technique_raw} out of range (0..=100)"));
-    }
-    let flair_floor = parts[7]
-        .parse::<u8>()
-        .map_err(|_| format!("flair_floor \"{}\" is not a valid u8", parts[7]))?;
-    if flair_floor > 100 {
-        return Err(format!("flair_floor {flair_floor} out of range (0..=100)"));
-    }
-    let plan_b_eff_flair = parts[8]
-        .parse::<i32>()
-        .map_err(|_| format!("plan_b_eff \"{}\" is not an integer", parts[8]))?;
-    if !(0..=MAX_SAFE_STAR_EFF_FLAIR).contains(&plan_b_eff_flair) {
-        return Err(format!(
-            "plan_b_eff {plan_b_eff_flair} out of safe range (0..={MAX_SAFE_STAR_EFF_FLAIR}; Flair_rolled >= 120 overflows 0x184778350)"
-        ));
-    }
-    let ppm_mask = parse_star_ppm_tokens(parts[9])?;
-
     Ok((
         tier_num,
         StarTierRule {
             min_ca,
             min_reputation,
             require_both_ca_rep,
-            min_flair_raw,
-            min_technique_raw,
-            flair_floor,
-            plan_b_eff_flair,
-            ppm_mask,
+            min_flair_raw: parse_raw("min_vflair", parts[5], MAX_MIN_FLAIR_RAW)?,
+            min_technique_raw: parse_raw("min_vtech", parts[6], MAX_MIN_TECHNIQUE_RAW)?,
+            flair_floor: parse_raw("flair_floor", parts[7], MAX_FLAIR_FLOOR)?,
+            plan_b_eff_flair: parse_raw("plan_b_eff", parts[8], MAX_SAFE_STAR_EFF_FLAIR)?,
+            ppm_mask: parse_star_ppm_tokens(parts[9])?,
         },
     ))
 }

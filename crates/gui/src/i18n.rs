@@ -1229,32 +1229,6 @@ pub fn match_scope_toast(scope: MatchScope, lang: Lang) -> &'static str {
     }
 }
 
-/// "<Star Flair> <mode>" for change summaries; config-only modes show the feature name alone.
-pub fn star_flair_with_mode(mode: crate::model::StarFlairMode, lang: Lang) -> String {
-    let feature = vocab::star_flair_feature_name(lang);
-    match vocab::star_flair_mode_name(mode, lang) {
-        Some(name) => format!("{feature} {name}"),
-        None => feature.to_string(),
-    }
-}
-
-/// Toast suffix when a preset leaves Star Flair on.
-pub fn star_flair_stays_on_note(mode: crate::model::StarFlairMode, lang: Lang) -> String {
-    let feature = vocab::star_flair_feature_name(lang);
-    match (vocab::star_flair_mode_name(mode, lang), lang) {
-        (Some(name), Lang::ZhTw) => format!("（{feature}仍開啟：{name}）"),
-        (Some(name), Lang::ZhCn) => format!("（{feature}仍开启：{name}）"),
-        (Some(name), Lang::En) => format!(" ({feature} stays on: {name})"),
-        (Some(name), Lang::Ko) => format!(" ({feature} 유지: {name})"),
-        (Some(name), Lang::Ja) => format!("（{feature}は有効のまま：{name}）"),
-        (None, Lang::ZhTw) => format!("（{feature}仍開啟）"),
-        (None, Lang::ZhCn) => format!("（{feature}仍开启）"),
-        (None, Lang::En) => format!(" ({feature} stays on)"),
-        (None, Lang::Ko) => format!(" ({feature} 유지)"),
-        (None, Lang::Ja) => format!("（{feature}は有効のまま）"),
-    }
-}
-
 /// Confirm button of the Apply to FM27 dialog (quoted by the refusal messages).
 pub fn apply_now_label(lang: Lang) -> &'static str {
     pick(lang, "確認套用", "确认应用", "Apply Now", "적용 실행", "反映を実行")
@@ -1529,48 +1503,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn star_flair_mode_text_shows_display_names_never_config_keywords() {
-        use crate::model::StarFlairMode;
-        use fm27_tuner_core::vocab;
-        let all = [
-            StarFlairMode::Off,
-            StarFlairMode::PlanA,
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
-        ];
-        for lang in Lang::ALL {
-            for mode in all {
-                let with_mode = star_flair_with_mode(mode, lang);
-                let note = star_flair_stays_on_note(mode, lang);
-                for text in [&with_mode, &note] {
-                    assert!(text.contains(vocab::star_flair_feature_name(lang)), "{lang:?} {mode:?}: {text}");
-                    assert!(!text.contains(mode.as_str()), "{lang:?} {mode:?} shows the keyword: {text}");
-                    assert!(!text.contains("plan_"), "{lang:?} {mode:?}: {text}");
-                    for old in [
-                        "球星 Flair", "스타 Flair", "スター Flair",
-                        "明星才华", "明星才華", "Star Flair", "스타 천재성", "スター直観力",
-                    ] {
-                        assert!(!text.contains(old), "{lang:?} {mode:?} still says {old}: {text}");
-                    }
-                    if let Some(name) = vocab::star_flair_mode_name(mode, lang) {
-                        assert!(text.contains(name), "{lang:?} {mode:?}: {text}");
-                    }
-                    if matches!(lang, Lang::En | Lang::Ko) {
-                        assert!(!has_cjk_or_fullwidth(text), "{lang:?} {mode:?}: {text}");
-                    }
-                }
-            }
-        }
-    }
-
     /// Every zh-TW text the GUI can enumerate writes the game terms in Traditional characters.
     #[test]
     fn zh_tw_copy_writes_game_terms_in_traditional_characters() {
         use crate::engine::ENGINE_ATTRS;
         use crate::engine_i18n::{ENGINE_PAIRINGS, GLOSSARY};
-        use crate::model::StarFlairMode;
         let lang = Lang::ZhTw;
         let mut texts: Vec<(String, String)> = Vec::new();
         let mut add = |label: String, text: &str| texts.push((label, text.to_string()));
@@ -1596,16 +1533,6 @@ mod tests {
             add(format!("{scope:?} badge"), match_scope_short_badge(scope, lang));
             add(format!("{scope:?} desc"), match_scope_desc(scope, lang));
             add(format!("{scope:?} toast"), match_scope_toast(scope, lang));
-        }
-        for mode in [
-            StarFlairMode::Off,
-            StarFlairMode::PlanA,
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
-        ] {
-            add(format!("{mode:?} with_mode"), &star_flair_with_mode(mode, lang));
-            add(format!("{mode:?} note"), &star_flair_stays_on_note(mode, lang));
         }
         for at in [
             HookRefusal::ExportProfileCfg,

@@ -1,4 +1,4 @@
-use crate::copy_app;
+use crate::{copy_app, export_gate, star_text, ws::{Workspaces, setting_change_count}};
 use crate::curve_canvas::{EngineCurveData, render_engine_curve};
 use crate::engine::{
     AttrFilter, GlossaryTab, attr_category_filter_matches, axis_max, curve_compact, engine_attr,
@@ -334,6 +334,7 @@ pub struct ToastState {
 }
 
 pub struct TunerApp {
+    pub(crate) ws: Workspaces,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) lang_pref: LangPref,
     pub(crate) lang: Lang,
@@ -414,6 +415,20 @@ impl Focusable for TunerApp {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Context<TunerApp>) -> Option<(LeverConfig, export_gate::GateReport)> {
+    let (cfg, report) = export_gate::prepare_output(&app.config, &mut app.ws.star, scope, app.lang);
+    if app.config.star_flair != cfg.star_flair {
+        app.push_undo();
+        app.config.star_flair = cfg.star_flair.clone();
+    }
+    if report.has_errors() {
+        app.set_toast(ToastKind::Error, report.errors[0].clone(), None);
+        cx.notify();
+        return None;
+    }
+    Some((cfg, report))
 }
 
 impl TunerApp {
@@ -515,6 +530,7 @@ impl TunerApp {
         window.set_rem_size(px(init_scale.rem_px));
 
         Self {
+            ws: Workspaces::default(),
             focus_handle,
             lang_pref: settings.lang_pref,
             lang: startup_lang,
@@ -639,6 +655,7 @@ impl TunerApp {
         let resolved =
             resolve_undo_profile_baseline(snap, &self.profiles, &self.balanced_baseline);
         self.config = resolved.config;
+        self.ws.star.clear_drafts();
         self.baseline_config = resolved.baseline_config;
         self.active_preset = resolved.active_preset;
         self.baseline_preset = resolved.baseline_preset;
@@ -1003,15 +1020,10 @@ impl TunerApp {
         self.active_profile_id = None;
         self.active_profile_name = None;
         let lbl = preset_label(preset, self.lang);
-        let note = preset_desc(preset, self.lang);
-        let msg = copy_app::preset_applied_toast(self.lang, lbl, note);
-        // The preset does not own Star Flair, so say when it stays on (e.g. after Vanilla Off).
-        let msg = if self.config.star_flair.is_enabled() {
-            let note = crate::i18n::star_flair_stays_on_note(self.config.star_flair.mode, self.lang);
-            format!("{msg}{note}")
-        } else {
-            msg
-        };
+        let mut msg = copy_app::preset_applied_toast(self.lang, lbl, preset_desc(preset, self.lang));
+        if self.config.star_flair.is_enabled() {
+            msg.push_str(&star_text::star_flair_stays_on_note(self.config.star_flair.mode, self.lang));
+        }
         self.set_toast(ToastKind::Success, msg, None);
         cx.notify();
     }
@@ -1030,6 +1042,7 @@ impl TunerApp {
 
     pub(crate) fn action_save_profile(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
+        let Some(_) = checked_output(self, None, cx) else { return };
         if let Err(msg) = self.ensure_profiles_safe_to_write() {
             self.set_toast(ToastKind::Error, msg, None);
             cx.notify();
@@ -1092,6 +1105,7 @@ impl TunerApp {
         let cfg = LeverConfig::parse(&p.cfg_text);
         self.push_undo();
         self.config = cfg.clone();
+        self.ws.star.clear_drafts();
         self.baseline_config = cfg.clone();
         self.active_profile_id = Some(p.id.clone());
         self.active_profile_name = Some(p.name.clone());
@@ -1114,6 +1128,7 @@ impl TunerApp {
     }
 
     pub(crate) fn action_update_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(_) = checked_output(self, None, cx) else { return };
         if let Err(msg) = self.ensure_profiles_safe_to_write() {
             self.set_toast(ToastKind::Error, msg, None);
             cx.notify();
@@ -1356,6 +1371,7 @@ impl TunerApp {
         };
         self.push_undo();
         self.config = prev.config.clone();
+        self.ws.star.clear_drafts();
         self.baseline_config = prev.config.clone();
         self.active_preset = None;
         self.baseline_preset = resolve_config_identity(&prev.config, &[]).0;
@@ -1522,12 +1538,7 @@ impl TunerApp {
     /* ---------- Bottom Bar Export / Deploy / Zip Actions ---------- */
 
     fn action_export_cfg(&mut self, cx: &mut Context<Self>) {
-        let rep = self.config.validate_lang(self.lang);
-        if rep.has_errors() {
-            self.set_toast(ToastKind::Error, rep.errors[0].clone(), None);
-            cx.notify();
-            return;
-        }
+        let Some((_, rep)) = checked_output(self, None, cx) else { return };
         let Some(out_path) = rfd::FileDialog::new()
             .set_title(self.t("匯出 levers.cfg 設定檔", "导出 levers.cfg 配置文件", "Export levers.cfg", "levers.cfg 내보내기", "levers.cfg を出力"))
             .set_file_name("levers.cfg")
@@ -1634,14 +1645,7 @@ impl TunerApp {
     }
 
     pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
-        let mut deploy_cfg = self.config.clone();
-        deploy_cfg.scope = pending_scope;
-        let rep = deploy_cfg.validate_lang(self.lang);
-        if rep.has_errors() {
-            self.set_toast(ToastKind::Error, rep.errors[0].clone(), None);
-            cx.notify();
-            return;
-        }
+        let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
         let (game_dir, detect_src) = if let Some(ref info) = self.fm27_info {
             (info.path.clone(), info.source)
         } else {
@@ -1764,12 +1768,7 @@ impl TunerApp {
     }
 
     fn action_export_zip(&mut self, cx: &mut Context<Self>) {
-        let rep = self.config.validate_lang(self.lang);
-        if rep.has_errors() {
-            self.set_toast(ToastKind::Error, rep.errors[0].clone(), None);
-            cx.notify();
-            return;
-        }
+        let Some((_, rep)) = checked_output(self, None, cx) else { return };
         if !self.mod_status.has_plugin_dlls() {
             let msg = self.t(
                 "此原始碼開發建置未內嵌引擎外掛 DLL，無法打包完整 Mod .zip（請先以 scripts/build-release.ps1 建置，或改用「匯出 levers.cfg」）",
@@ -2546,7 +2545,7 @@ impl TunerApp {
         };
 
         let diff_n = self.config.modified_channel_count(&self.baseline_config)
-            + self.config.setting_diff_count(&self.baseline_config);
+            + setting_change_count(&self.config, &self.baseline_config);
         let prof_n = self.profiles.len();
         let has_active_prof = self.active_profile_id.is_some();
         let watched_only = self.config.scope == MatchScope::WatchedOnly;
@@ -4343,6 +4342,7 @@ impl TunerApp {
 
         let badge_txt = fm27_badge_text(self.fm27_info.as_ref().map(|i| i.source), self.lang);
         let status_line = status_line(&StatusInputs {
+            star: &self.config.star_flair,
             lang: self.lang,
             profile_name: self.active_profile_name.as_deref(),
             profile_edited: prof_edited,

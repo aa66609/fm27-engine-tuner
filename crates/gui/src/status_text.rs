@@ -1,7 +1,8 @@
 use crate::packager::Fm27DetectSource;
-use fm27_tuner_core::{Lang, MatchScope};
+use fm27_tuner_core::{Lang, MatchScope, StarFlairConfig};
 
 pub struct StatusInputs<'a> {
+    pub star: &'a StarFlairConfig,
     pub lang: Lang,
     pub profile_name: Option<&'a str>,
     pub profile_edited: bool,
@@ -14,9 +15,7 @@ pub struct StatusInputs<'a> {
 }
 
 pub fn status_line(i: &StatusInputs) -> String {
-    let lang = i.lang;
-    let ch_n = i.channels;
-    let r_n = i.rules;
+    let (lang, ch_n, r_n) = (i.lang, i.channels, i.rules);
     let status_prefix = if let Some(nm) = i.profile_name {
         match (lang, i.profile_edited) {
             (Lang::ZhTw, true) => format!("方案「{nm}」（已修改）"),
@@ -83,18 +82,16 @@ pub fn status_line(i: &StatusInputs) -> String {
         Lang::Ko => format!("{ch_n}개 채널 · {r_n}개 규칙"),
         Lang::Ja => format!("{ch_n}ch・{r_n}ルール"),
     };
-    let mut status_line = format!("{status_prefix} · {counts}");
+    let mut parts = vec![status_prefix, counts];
     if ch_n > 0 && i.scope == MatchScope::WatchedOnly {
-        status_line.push_str(&format!(
-            " · {}",
-            match lang {
-                Lang::ZhTw => "僅觀看比賽",
-                Lang::ZhCn => "仅观看比赛",
-                Lang::En => "Watched only",
-                Lang::Ko => "관전만",
-                Lang::Ja => "観戦のみ",
-            }
-        ));
+        let scope = match lang {
+            Lang::ZhTw => "僅觀看比賽",
+            Lang::ZhCn => "仅观看比赛",
+            Lang::En => "Watched only",
+            Lang::Ko => "관전만",
+            Lang::Ja => "観戦のみ",
+        };
+        parts.push(scope.to_string());
     }
     if i.profile_name.is_some() && i.dirty {
         let unexp = match lang {
@@ -104,9 +101,10 @@ pub fn status_line(i: &StatusInputs) -> String {
             Lang::Ko => "미내보냄",
             Lang::Ja => "未出力",
         };
-        status_line.push_str(&format!(" · {unexp}"));
+        parts.push(unexp.to_string());
     }
-    status_line
+    parts.extend(crate::star_text::star_status_fragment(i.star, lang));
+    parts.join(" · ")
 }
 
 pub fn fm27_badge_text(source: Option<Fm27DetectSource>, lang: Lang) -> String {
@@ -153,9 +151,31 @@ pub fn fm27_badge_text(source: Option<Fm27DetectSource>, lang: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fm27_tuner_core::{StarFlairMode, StarTierRule};
+
+    #[test]
+    fn status_appends_custom_star_settings_after_the_scope() {
+        let mut sf = StarFlairConfig::default();
+        sf.t2.min_ca = 160;
+        let line = status_line(&StatusInputs {
+            star: &sf,
+            scope: MatchScope::WatchedOnly,
+            ..status(Lang::ZhTw)
+        });
+        assert!(line.ends_with("僅觀看比賽 · 明星加成：關閉（分檔已自訂，開啟後才生效）"), "{line}");
+        sf.mode = StarFlairMode::PlanBAuto;
+        let line = status_line(&StatusInputs { star: &sf, ..status(Lang::En) });
+        assert!(line.ends_with(" · Star Boost: Beyond Cap"), "{line}");
+    }
 
     fn status(lang: Lang) -> StatusInputs<'static> {
         StatusInputs {
+            star: &StarFlairConfig {
+                mode: StarFlairMode::Off,
+                t1: StarTierRule::DEFAULT_T1,
+                t2: StarTierRule::DEFAULT_T2,
+                t3: StarTierRule::DEFAULT_T3,
+            },
             lang,
             profile_name: None,
             profile_edited: false,
