@@ -2,13 +2,16 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use fm27_tuner_core::{BuiltinPreset, HeroConfig, HeroMode, LeverConfig, MatchScope};
+use fm27_tuner_core::{BuiltinPreset, LeverConfig, MatchScope};
 
 use crate::logger::{self, Logger};
+
+mod hero_reload;
+pub use hero_reload::{HeroLoadSummary, HotHeroConfig, HotHeroStatus, parse_hero_strict};
 
 /// Default minimum interval between filesystem `mtime` checks (1000 ms).
 pub const DEFAULT_RELOAD_INTERVAL: Duration = Duration::from_millis(1000);
@@ -104,7 +107,6 @@ impl HotConfig {
     }
 
     fn get_active_inner(&self, custom_logger: Option<&Logger>) -> Arc<LeverConfig> {
-        // Fast path: shared read lock with zero filesystem I/O while within throttle window.
         {
             let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
             if guard.last_check.elapsed() < self.check_interval {
@@ -112,7 +114,6 @@ impl HotConfig {
             }
         }
 
-        // Slow path: acquire write lock, re-check elapsed time, then inspect mtime/len.
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         if guard.last_check.elapsed() < self.check_interval {
             return Arc::clone(&guard.active);
@@ -122,7 +123,6 @@ impl HotConfig {
         let meta = match fs::metadata(&guard.cfg_path) {
             Ok(m) => m,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                // Deleting levers.cfg explicitly turns the mod off (vanilla passthrough).
                 let had_file = guard.last_mtime.is_some()
                     || guard.last_len.is_some()
                     || !guard.active.is_empty()
@@ -142,7 +142,6 @@ impl HotConfig {
                 return Arc::clone(&guard.active);
             }
             Err(e) => {
-                // Transient non-NotFound I/O error: keep previous valid config intact.
                 emit_warn(
                     custom_logger,
                     &format!(
@@ -163,7 +162,6 @@ impl HotConfig {
         let text = match fs::read_to_string(&guard.cfg_path) {
             Ok(t) => t,
             Err(e) => {
-                // Keep old mtime/len so transient write locks retry on the next check interval.
                 emit_warn(
                     custom_logger,
                     &format!(
@@ -175,7 +173,6 @@ impl HotConfig {
             }
         };
 
-        // Record observed file version so broken files don't spam warnings every second until edited.
         guard.last_mtime = new_mtime;
         guard.last_len = new_len;
 
@@ -237,255 +234,16 @@ pub fn parse_strict_allow_empty(text: &str) -> Result<LeverConfig, String> {
     })
 }
 
-/// Summary returned when loading sibling `heroes.cfg` at startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeroLoadSummary {
-    pub file_present: bool,
-    pub mode: HeroMode,
-    pub player_count: usize,
-    pub had_parse_error: bool,
-}
-
-struct HotHeroState {
-    hero_path: PathBuf,
-    last_mtime: Option<SystemTime>,
-    last_len: Option<u64>,
-    last_check: Instant,
-    active: Arc<HeroConfig>,
-}
-
-/// Independent thread-safe `mtime` hot-reload holder for sibling `heroes.cfg`.
-///
-/// Never blocks or invalidates `levers.cfg`:
-/// - Missing `heroes.cfg` cleanly resolves to [`HeroMode::Off`].
-/// - Syntax errors log a warning and fall back to [`HeroMode::Off`] (initial load)
-///   or preserve the previous valid [`HeroConfig`] (hot-reload).
-pub struct HotHeroConfig {
-    state: RwLock<HotHeroState>,
-    check_interval: Duration,
-}
-
-impl HotHeroConfig {
-    /// Derives sibling `heroes.cfg` in the exact same directory as `levers.cfg`.
-    pub fn sibling_path_for(levers_cfg_path: &Path) -> PathBuf {
-        levers_cfg_path.with_file_name("heroes.cfg")
-    }
-
-    pub fn load_for_levers_path(levers_cfg_path: &Path) -> (Self, HeroLoadSummary) {
-        Self::load_initial_with_interval(
-            Self::sibling_path_for(levers_cfg_path),
-            DEFAULT_RELOAD_INTERVAL,
-            None,
-        )
-    }
-
-    pub fn load_initial_with_interval(
-        hero_path: PathBuf,
-        check_interval: Duration,
-        custom_logger: Option<&Logger>,
-    ) -> (Self, HeroLoadSummary) {
-        let mut had_parse_error = false;
-        let (file_present, last_mtime, last_len, cfg) = match fs::metadata(&hero_path) {
-            Ok(meta) => {
-                let mtime = meta.modified().ok();
-                let len = Some(meta.len());
-                match fs::read_to_string(&hero_path) {
-                    Ok(text) => match parse_hero_strict(&text) {
-                        Ok(parsed) => (true, mtime, len, parsed),
-                        Err(reason) => {
-                            had_parse_error = true;
-                            emit_warn(
-                                custom_logger,
-                                &format!(
-                                    "Ignored invalid heroes.cfg at {} (Hero Mode disabled; levers.cfg unaffected): {reason}",
-                                    hero_path.display()
-                                ),
-                            );
-                            (true, mtime, len, HeroConfig::default())
-                        }
-                    },
-                    Err(e) => {
-                        had_parse_error = true;
-                        emit_warn(
-                            custom_logger,
-                            &format!(
-                                "Could not read heroes.cfg at {} (Hero Mode disabled): {e}",
-                                hero_path.display()
-                            ),
-                        );
-                        (true, None, None, HeroConfig::default())
-                    }
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => (false, None, None, HeroConfig::default()),
-            Err(e) => {
-                had_parse_error = true;
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Could not stat heroes.cfg at {} (Hero Mode disabled): {e}",
-                        hero_path.display()
-                    ),
-                );
-                (false, None, None, HeroConfig::default())
-            }
-        };
-
-        let summary = HeroLoadSummary {
-            file_present,
-            mode: cfg.mode,
-            player_count: cfg.players.len(),
-            had_parse_error,
-        };
-
-        let hot = Self {
-            state: RwLock::new(HotHeroState {
-                hero_path,
-                last_mtime,
-                last_len,
-                last_check: Instant::now(),
-                active: Arc::new(cfg),
-            }),
-            check_interval,
-        };
-        (hot, summary)
-    }
-
-    pub fn get_active(&self) -> Arc<HeroConfig> {
-        self.get_active_inner(None)
-    }
-
-    pub fn get_active_with_logger(&self, custom_logger: &Logger) -> Arc<HeroConfig> {
-        self.get_active_inner(Some(custom_logger))
-    }
-
-    fn get_active_inner(&self, custom_logger: Option<&Logger>) -> Arc<HeroConfig> {
-        {
-            let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if guard.last_check.elapsed() < self.check_interval {
-                return Arc::clone(&guard.active);
-            }
-        }
-
-        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if guard.last_check.elapsed() < self.check_interval {
-            return Arc::clone(&guard.active);
-        }
-        guard.last_check = Instant::now();
-
-        let meta = match fs::metadata(&guard.hero_path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let had_file = guard.last_mtime.is_some()
-                    || guard.last_len.is_some()
-                    || guard.active.mode.is_active();
-                if had_file {
-                    guard.last_mtime = None;
-                    guard.last_len = None;
-                    guard.active = Arc::new(HeroConfig::default());
-                    emit_info(
-                        custom_logger,
-                        &format!(
-                            "Hot-reload detected deleted {} — Hero Mode switched to off (restoring active heroes)",
-                            guard.hero_path.display()
-                        ),
-                    );
-                }
-                return Arc::clone(&guard.active);
-            }
-            Err(e) => {
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Hot-reload could not stat {} (keeping previous Hero config): {e}",
-                        guard.hero_path.display()
-                    ),
-                );
-                return Arc::clone(&guard.active);
-            }
-        };
-
-        let new_mtime = meta.modified().ok();
-        let new_len = Some(meta.len());
-        if new_mtime == guard.last_mtime && new_len == guard.last_len {
-            return Arc::clone(&guard.active);
-        }
-
-        let text = match fs::read_to_string(&guard.hero_path) {
-            Ok(t) => t,
-            Err(e) => {
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Hot-reload could not read {} (keeping previous Hero config): {e}",
-                        guard.hero_path.display()
-                    ),
-                );
-                return Arc::clone(&guard.active);
-            }
-        };
-
-        guard.last_mtime = new_mtime;
-        guard.last_len = new_len;
-
-        match parse_hero_strict(&text) {
-            Ok(new_cfg) => {
-                let mode_str = new_cfg.mode.as_str();
-                let count = new_cfg.players.len();
-                guard.active = Arc::new(new_cfg);
-                emit_info(
-                    custom_logger,
-                    &format!("Hot-reloaded heroes.cfg (mode={mode_str}, players={count})"),
-                );
-            }
-            Err(reason) => {
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Hot-reload ignored invalid heroes.cfg (keeping previous Hero config): {reason}"
-                    ),
-                );
-            }
-        }
-
-        Arc::clone(&guard.active)
-    }
-
-    pub fn hero_path(&self) -> PathBuf {
-        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-        guard.hero_path.clone()
-    }
-}
-
-pub fn parse_hero_strict(text: &str) -> Result<HeroConfig, String> {
-    HeroConfig::parse_strict(text).map_err(|errs| {
-        if errs.len() == 1 {
-            format!("parse error: {}", errs[0])
-        } else {
-            format!("{} parse errors (first: {})", errs.len(), errs[0])
-        }
-    })
-}
-
 fn emit_info(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.info(msg);
-    } else {
-        logger::info(msg);
-    }
+    if let Some(l) = custom_logger { l.info(msg); } else { logger::info(msg); }
 }
 
 fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.warn(msg);
-    } else {
-        logger::warn(msg);
-    }
+    if let Some(l) = custom_logger { l.warn(msg); } else { logger::warn(msg); }
 }
 
 #[cfg(test)]
 pub(crate) fn write_file_and_bump_mtime(path: &std::path::Path, content: &str) {
-    // Sleep slightly past Windows coarse 15.6ms filetime granularity so mtime reliably advances.
     std::thread::sleep(Duration::from_millis(35));
     fs::write(path, content).expect("failed to write test levers.cfg");
 }
@@ -493,6 +251,7 @@ pub(crate) fn write_file_and_bump_mtime(path: &std::path::Path, content: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fm27_tuner_core::HeroMode;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -149,28 +149,32 @@ pub fn players_skipped_scope() -> u64 {
     PLAYERS_SKIPPED_SCOPE.load(Ordering::Relaxed)
 }
 
+pub fn is_disabled() -> bool { DISABLED.load(Ordering::Acquire) }
+
+pub fn hooks_installed() -> (bool, bool, bool) {
+    (
+        ORIG_VTABLE20.load(Ordering::Acquire) != 0,
+        ORIG_PRESSING_VT1.load(Ordering::Acquire) != 0,
+        ORIG_COMMENTARY_VT4.load(Ordering::Acquire) != 0,
+    )
+}
+
+pub fn active_levers_config() -> Option<Arc<LeverConfig>> {
+    HOT_CONFIG.get().map(HotConfig::get_active)
+}
+
+pub fn hot_hero_config() -> Option<&'static HotHeroConfig> { HOT_HERO_CONFIG.get() }
+
 fn emit_info(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.info(msg);
-    } else {
-        logger::info(msg);
-    }
+    if let Some(l) = custom_logger { l.info(msg); } else { logger::info(msg); }
 }
 
 fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.warn(msg);
-    } else {
-        logger::warn(msg);
-    }
+    if let Some(l) = custom_logger { l.warn(msg); } else { logger::warn(msg); }
 }
 
 fn emit_error(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.error(msg);
-    } else {
-        logger::error(msg);
-    }
+    if let Some(l) = custom_logger { l.error(msg); } else { logger::error(msg); }
 }
 
 /// Evaluates `MatchScope` for the `levers.cfg` mix/remap of one `vtable[20]` call, without
@@ -546,8 +550,6 @@ unsafe fn install_vtable_slot_hook(
         ));
     }
 
-    orig_storage.store(orig_fn, Ordering::Release);
-
     let slot_ptr = slot_addr as *mut c_void;
     let mut old_protect: u32 = 0;
     let ok = unsafe {
@@ -563,6 +565,8 @@ unsafe fn install_vtable_slot_hook(
             "VirtualProtect(PAGE_READWRITE) failed for {label} at {slot_addr:#x}"
         ));
     }
+
+    orig_storage.store(orig_fn, Ordering::Release);
 
     let prev = unsafe {
         let atomic_slot = &*(slot_addr as *const AtomicUsize);

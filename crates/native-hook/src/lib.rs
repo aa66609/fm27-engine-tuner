@@ -13,12 +13,15 @@ pub mod hero_runtime;
 pub mod hook;
 pub mod hot_reload;
 pub mod logger;
+pub mod panel_api;
+pub mod panel_codec;
+pub mod panel_json;
 pub mod rtti;
 pub mod star_gate;
 pub mod win32;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use hot_reload::{HotConfig, HotHeroConfig};
 
@@ -29,6 +32,15 @@ pub const HOOK_START_THREAD_SPAWN_FAILED: i32 = 2;
 pub const HOOK_START_ALREADY_STARTED: i32 = 3;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
+static START_STATUS: AtomicI32 = AtomicI32::new(-1);
+
+pub(crate) fn is_hook_started() -> bool {
+    STARTED.load(Ordering::Acquire)
+}
+
+pub(crate) fn hook_start_status() -> i32 {
+    START_STATUS.load(Ordering::Acquire)
+}
 
 fn decode_utf8_path(ptr: *const u8, len: usize) -> Result<PathBuf, &'static str> {
     if ptr.is_null() || len == 0 {
@@ -79,15 +91,18 @@ pub unsafe extern "C" fn fm27_hook_start(
             Ok(p) => p,
             Err(reason) => {
                 logger::error(&format!("Cannot start hook: invalid config path ({reason})"));
+                START_STATUS.store(HOOK_START_INVALID_OR_EMPTY_CONFIG, Ordering::Release);
                 STARTED.store(false, Ordering::Release);
                 return HOOK_START_INVALID_OR_EMPTY_CONFIG;
             }
         };
+        panel_api::remember_fallback_hero_path(&cfg_path);
 
         let (hot_cfg, summary) = match HotConfig::load_initial(cfg_path.clone()) {
             Ok(loaded) => loaded,
             Err(reason) => {
                 logger::warn(&format!("Hook inactive — {reason}"));
+                START_STATUS.store(HOOK_START_INVALID_OR_EMPTY_CONFIG, Ordering::Release);
                 STARTED.store(false, Ordering::Release);
                 return HOOK_START_INVALID_OR_EMPTY_CONFIG;
             }
@@ -144,9 +159,13 @@ pub unsafe extern "C" fn fm27_hook_start(
             .spawn(worker_main);
 
         match spawn_res {
-            Ok(_handle) => HOOK_START_OK,
+            Ok(_handle) => {
+                START_STATUS.store(HOOK_START_OK, Ordering::Release);
+                HOOK_START_OK
+            }
             Err(e) => {
                 logger::error(&format!("Failed to spawn fm27-tuner-hook worker thread: {e}"));
+                START_STATUS.store(HOOK_START_THREAD_SPAWN_FAILED, Ordering::Release);
                 STARTED.store(false, Ordering::Release);
                 HOOK_START_THREAD_SPAWN_FAILED
             }

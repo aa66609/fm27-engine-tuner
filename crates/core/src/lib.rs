@@ -2,6 +2,7 @@ pub mod attrs;
 pub mod hero_file;
 pub mod hero_mode;
 pub mod lang;
+pub mod panel_i18n;
 pub mod presets;
 pub mod preview;
 pub mod star_flair;
