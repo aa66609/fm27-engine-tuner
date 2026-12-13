@@ -36,7 +36,7 @@ impl TempFixture {
                 "fm27_hook_start",
                 "fm27_hook_players_skipped_scope",
                 "fm27_hook_star_players_gated",
-                "fm27_hook_plan_b_boosts",
+                "fm27_hook_live_flair_boosts",
                 "fm27_hook_hero_boosts",
             ]),
         )
@@ -189,7 +189,7 @@ fn d5_incompatible_supplied_hook_refuses_before_modifying_either_dll() {
 
     let mut cfg = LeverConfig::balanced();
     cfg.scope = MatchScope::WatchedOnly;
-    cfg.star_flair.mode = StarFlairMode::PlanA;
+    cfg.star_flair.mode = StarFlairMode::VanillaCap;
     let out = deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game).unwrap();
 
     assert!(!out.hook_missing_features.is_empty());

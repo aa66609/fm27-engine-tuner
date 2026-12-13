@@ -291,8 +291,6 @@ fn resolve_config_identity(
         }
     }
     for preset in presets {
-        // Attribute rules decide the preset, except that a config with Star Flair on is never
-        // "Vanilla Off" (that preset means the mod does nothing).
         if preset == BuiltinPreset::VanillaOff && !mod_is_off(cfg) {
             continue;
         }
@@ -387,7 +385,6 @@ pub struct TunerApp {
     pub(crate) active_preset: Option<BuiltinPreset>,
     pub(crate) baseline_preset: Option<BuiltinPreset>,
 
-    // Saved personal profiles & importer
     pub(crate) profiles_path: PathBuf,
     pub(crate) profiles: Vec<SavedProfile>,
     pub(crate) profiles_unbacked_error: bool,
@@ -403,12 +400,10 @@ pub struct TunerApp {
     pub(crate) import_preview: Option<ParsedImport>,
     pub(crate) import_error: Option<ImportError>,
 
-    // History
     pub(crate) undo_stack: Vec<UndoSnapshot>,
     pub(crate) redo_stack: Vec<UndoSnapshot>,
     pub(crate) has_deployed_or_exported: bool,
 
-    // Selection & view states
     pub(crate) selected_id: i32,
     pub(crate) filter: AttrFilter,
     pub(crate) search_query: String,
@@ -418,13 +413,11 @@ pub struct TunerApp {
     pub(crate) add_mix_query: String,
     pub(crate) fm27_info: Option<Fm27InstallInfo>,
 
-    // Scroll handles
     pub(crate) rail_scroll: ScrollHandle,
     pub(crate) dossier_scroll: ScrollHandle,
     pub(crate) mix_scroll: ScrollHandle,
     pub(crate) modal_scroll: ScrollHandle,
 
-    // Interactive state
     pub(crate) active_drag: Option<ActiveDrag>,
     pub(crate) drag_snapshot_pushed: bool,
     pub(crate) editing: Option<EditState>,
@@ -434,7 +427,6 @@ pub struct TunerApp {
     pub(crate) window_size: (f32, f32),
     pub(crate) toast: Option<ToastState>,
 
-    // UI zoom & window-adaptive scaling
     pub(crate) ui_zoom: f32,
     pub(crate) auto_scale: bool,
     pub(crate) last_rem_px: Option<f32>,
@@ -443,7 +435,6 @@ pub struct TunerApp {
     pub(crate) settings_save_gen: u64,
     scroll_zoom_accum: f32,
 
-    // Slider & active text-input bounds
     pub(crate) probe_slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) gap_slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) help_slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -619,7 +610,7 @@ impl TunerApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             has_deployed_or_exported,
-            selected_id: 38, // 技術 (#38) — mirrors approved v2-split default
+            selected_id: 38,
             filter: AttrFilter::Core,
             search_query: String::new(),
             probe_fm: 18,
@@ -671,7 +662,6 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         self.selected_id = id;
         self.hover_tip = None;
-        // Reset unified right-column scroll to top when switching attributes (matches v2-split)
         self.dossier_scroll.set_offset(point(px(0.), px(0.)));
         if let Some(idx) = self.visible_attr_ids().iter().position(|&x| x == id) {
             self.rail_scroll.scroll_to_item(idx);
@@ -922,7 +912,6 @@ impl TunerApp {
                 }
                 return;
             }
-            // Printable characters flow cleanly via Windows WM_CHAR / IME -> EntityInputHandler
             return;
         }
 
@@ -2132,7 +2121,6 @@ impl TunerApp {
         if !(ev.modifiers.control || ev.modifiers.platform) {
             return;
         }
-        // Consume Ctrl+ScrollWheel in capture phase so scrollable panes never scroll while zooming.
         cx.stop_propagation();
         match advance_scroll_zoom_accum(
             &mut self.scroll_zoom_accum,
@@ -2173,7 +2161,6 @@ impl TunerApp {
                     cx.notify();
                 }),
             )
-            // Track
             .child(
                 div()
                     .w_full()
@@ -2188,7 +2175,6 @@ impl TunerApp {
                             .bg(c(tok::PRIMARY)),
                     ),
             )
-            // Thumb
             .child(
                 div()
                     .absolute()
@@ -2201,7 +2187,6 @@ impl TunerApp {
                     .border_2()
                     .border_color(c(tok::PRIMARY)),
             )
-            // Invisible bounds tracker
             .child(
                 div().absolute().inset_0().child(
                     canvas(
@@ -2260,7 +2245,6 @@ impl TunerApp {
             .min_h_0()
             .overflow_hidden()
             .child(self.render_rail_head(cx))
-            // 7 Filter pills
             .child(
                 div()
                     .flex_none()
@@ -2302,7 +2286,6 @@ impl TunerApp {
                             .child(f.label(self.lang))
                     })),
             )
-            // Search input
             .child(
                 div()
                     .flex_none()
@@ -2317,7 +2300,6 @@ impl TunerApp {
                         cx,
                     )),
             )
-            // List count bar
             .child(
                 div()
                     .flex_none()
@@ -2335,7 +2317,6 @@ impl TunerApp {
                     )
                     .child(div().text_color(c(tok::MUTED)).child(list_count)),
             )
-            // Scrollable attribute rows + subtle interactive vertical scrollbar
             .child(
                 div()
                     .relative()
@@ -2379,7 +2360,6 @@ impl TunerApp {
                         cx,
                     )),
             )
-            // Rail footer legend
             .child(
                 div()
                     .flex_none()
@@ -2510,7 +2490,6 @@ impl TunerApp {
                             .child(badge_txt),
                     ),
             )
-            // 2-tone heat bar
             .child(
                 div()
                     .w_full()
@@ -2602,7 +2581,6 @@ impl TunerApp {
             .gap(u(10.))
             .min_h_0()
             .overflow_hidden()
-            // Topbar: 4 preset pills + 我的方案 / ? 解說字典 / 修改摘要
             .child(
                 div()
                     .flex_none()
@@ -2773,7 +2751,6 @@ impl TunerApp {
                             .child(self.render_summary_pill(cx)),
                     ),
             )
-            // Attribute Title Header
             .child(
                 div()
                     .flex_none()
@@ -2887,11 +2864,8 @@ impl TunerApp {
                             ),
                     ),
             )
-            // Card A: 原版 VS 改後 · 換算過程 (4-step pipeline + 試算球員分數 slider)
             .child(self.render_pipeline_card(cx))
-            // Card B: 四檔球員對照 (體感 / 引擎真實值 / 曲線)
             .child(self.render_comparator_section(cx))
-            // Bottom 2-column controls: Gap Slider + Mix Control
             .child(self.render_controls_row(cx))
             .into_any_element()
     }
@@ -3029,7 +3003,6 @@ impl TunerApp {
             .flex()
             .flex_col()
             .gap(u(6.))
-            // Card header + probe slider
             .child(
                 div()
                     .flex()
@@ -3078,7 +3051,6 @@ impl TunerApp {
                             ),
                     ),
             )
-            // Column headers
             .child(
                 div()
                     .flex()
@@ -3110,7 +3082,6 @@ impl TunerApp {
                         cx,
                     )),
             )
-            // Row 1: Modded
             .child(
                 div()
                     .flex()
@@ -3158,7 +3129,6 @@ impl TunerApp {
                     ))
                     .child(self.render_pipe_cell(t.m_out.to_string(), false, false, true)),
             )
-            // Row 2: Vanilla
             .child(
                 div()
                     .flex()
@@ -3197,7 +3167,6 @@ impl TunerApp {
                     ))
                     .child(self.render_pipe_cell(t.v_out.to_string(), true, false, true)),
             )
-            // Takeaway caption
             .child(self.render_rich_line("pipe-cap", &cap, tok::MUTED, 11.5, cx))
             .into_any_element()
     }
@@ -3332,7 +3301,6 @@ impl TunerApp {
                 .h(u(154.))
                 .flex()
                 .flex_col()
-                // Axis row
                 .child(
                     div()
                         .h(u(18.))
@@ -3405,7 +3373,6 @@ impl TunerApp {
                         )
                         .child(div().w(u(148.)).flex_none()),
                 )
-                // 4 tier rows
                 .children(tiers.into_iter().enumerate().map(|(idx, (fm, lbl))| {
                     let (v_num, m_num, is_capped) = if engine_mode {
                         let tr = trace_attr(&self.config, id, fm);
@@ -3521,7 +3488,6 @@ impl TunerApp {
                                 .flex_col()
                                 .justify_center()
                                 .gap(u(3.))
-                                // Anchor guide
                                 .child(
                                     div()
                                         .absolute()
@@ -3726,13 +3692,11 @@ impl TunerApp {
         let f8 = engine_effective_raw(id, self.config.eval_channel_curve(id, 40.0)) as f64 / 5.0;
         let extreme_val = if is_speed_attr(id) { g_lo } else { g_hi };
 
-        // Ensure mix slider bounds vector matches current channel's mix count
         let mixes = self.config.channel(id).mixes;
         while self.mix_slider_bounds.len() < mixes.len() {
             self.mix_slider_bounds.push(Rc::new(Cell::new(None)));
         }
 
-        // Left: Gap slider column
         let left_ctl = div()
             .flex_1()
             .min_w_0()
@@ -3826,7 +3790,6 @@ impl TunerApp {
                 self.gap_slider_bounds.clone(),
                 cx,
             ))
-            // Quick snap buttons
             .child(
                 div()
                     .flex()
@@ -3893,7 +3856,6 @@ impl TunerApp {
                 )
             });
 
-        // Right: Mix control column
         let right_ctl = if mixes.is_empty() {
             let feeds = self.config.feeds_channels(id);
             let no_feeds = feeds.is_empty();
@@ -4310,7 +4272,6 @@ impl TunerApp {
             .items_center()
             .justify_between()
             .gap(u(12.))
-            // Left: FM27 badge + status
             .child(
                 div()
                     .flex_1()
@@ -4367,7 +4328,6 @@ impl TunerApp {
                             .child(status_line),
                     ),
             )
-            // Right: 匯入設定 | 匯出 levers.cfg | 部署至 FM27 | 輸出 Mod (.zip) | Aa 100%
             .child(
                 div()
                     .flex()
@@ -4699,8 +4659,6 @@ impl Render for TunerApp {
             .on_mouse_move(cx.listener(Self::handle_root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
-            // Capture-phase Ctrl+ScrollWheel interceptor: runs before Bubble-phase
-            // `overflow_y_scroll()` panes so Ctrl+Wheel zooms without scrolling panels.
             .child(
                 canvas(
                     |_, _, _| (),
@@ -4719,7 +4677,6 @@ impl Render for TunerApp {
                 .absolute()
                 .size_0(),
             )
-            // Upper 3-column workspace (Col 1 Rail | Col 2 Workbench | Col 3 Unified-Scroll Dossier)
             .child(
                 div()
                     .flex_1()
@@ -4729,9 +4686,7 @@ impl Render for TunerApp {
                     .overflow_hidden()
                     .children(self.render_workspace_columns(cx)),
             )
-            // Full-width Bottom Bar (52px)
             .child(self.render_bottom_bar(cx))
-            // Floating Popovers, Tooltips & Toast
             .children(self.render_overlays(cx))
     }
 }
@@ -4772,7 +4727,6 @@ mod tests {
 
     #[test]
     fn ime_composition_replaces_marked_range_for_cjk_and_handles_cancel_and_surrogates() {
-        // 1. Japanese composition sequence (WM_IME_COMPOSITION GCS_COMPSTR + GCS_CURSORPOS -> GCS_RESULTSTR)
         let mut ja = EditState::new(EditTarget::ProfileName, String::new());
         ja.replace_range(None, "に", true, Some(1..1));
         assert_eq!(ja.buffer, "に");
@@ -4787,7 +4741,6 @@ mod tests {
         assert_eq!(ja.marked_range_utf16(), None);
         assert_eq!(ja.selected_range_utf16(), 2..2);
 
-        // 2. Korean Hangul syllable composition with existing prefix + intra-marked cursor tracking
         let mut ko = EditState::new(EditTarget::SearchAttr, "FM ".to_string());
         ko.replace_range(None, "ㅅ", true, Some(1..1));
         assert_eq!(ko.selected_range_utf16(), 4..4);
@@ -4799,7 +4752,6 @@ mod tests {
         assert_eq!(ko.marked_range_utf16(), None);
         assert_eq!(ko.selected_range_utf16(), 5..5);
 
-        // 3. Composition cancel (empty commit text) removes pre-edit while keeping prefix
         let mut zh = EditState::new(EditTarget::ProfileName, "高控".to_string());
         zh.replace_range(None, "ㄑㄧㄡˊ", true, Some(2..2));
         assert_eq!(zh.buffer, "高控ㄑㄧㄡˊ");
@@ -4809,16 +4761,13 @@ mod tests {
         assert_eq!(zh.marked_range_utf16(), None);
         assert_eq!(zh.selected_range_utf16(), 2..2);
 
-        // 4. Explicit UTF-16 range replacement across non-BMP emoji (2 UTF-16 code units)
         let mut em = EditState::new(EditTarget::SearchAttr, "a⚽😀b".to_string());
-        // UTF-16 offsets: 'a'=0..1, '⚽'=1..2, '😀'=2..4, 'b'=4..5
         em.replace_range(Some(2..4), "X", false, None);
         assert_eq!(em.buffer, "a⚽Xb");
     }
 
     #[test]
     fn resolve_config_identity_and_undo_profile_baseline_tracking() {
-        // 1. Preset identity ignores `# header_note` (empty imported levers.cfg == VanillaOff)
         let empty_disk = LeverConfig::parse_strict("").unwrap();
         let (p_empty, pid_e, pname_e) = resolve_config_identity(&empty_disk, &[]);
         assert_eq!(p_empty, Some(BuiltinPreset::VanillaOff));
@@ -4843,7 +4792,6 @@ mod tests {
         assert_eq!(pid2.as_deref(), Some("p-1"));
         assert_eq!(pname2.as_deref(), Some("CustomPass"));
 
-        // 2. Undo after profile Update resolves live updated baseline from library
         let mut v2 = v1.clone();
         v2.set_gap_a(22, 3.0, -30, &LeverConfig::balanced());
         let saved_v2 = SavedProfile {
@@ -4865,13 +4813,11 @@ mod tests {
             "undo after profile update must keep diff against updated saved profile"
         );
 
-        // 3. Undo after profile Delete clears dangling active_profile_id cleanly
         let resolved_del = resolve_undo_profile_baseline(snap, &[], &LeverConfig::balanced());
         assert!(resolved_del.active_profile_id.is_none());
         assert!(resolved_del.active_profile_name.is_none());
         assert_eq!(resolved_del.baseline_preset, Some(BuiltinPreset::Balanced));
 
-        // 4. Replacing import preview after committing stale ImportSaveName edit yields new name
         let mut editing = Some(EditState::new(EditTarget::ImportSaveName, "AlphaEdited".to_string()));
         let mut import_save_name = "Alpha".to_string();
         assert_eq!(import_save_name, "Alpha");
@@ -4890,26 +4836,20 @@ mod tests {
 
     #[test]
     fn star_only_config_is_not_mod_off_and_keeps_its_preset_identity() {
-        let star_only = LeverConfig::parse_strict("star_flair_mode plan_a\n").unwrap();
+        let star_only = LeverConfig::parse_strict("star_flair_mode vanilla_cap\n").unwrap();
         assert!(!mod_is_off(&star_only), "Star Flair alone is an active mod");
         assert!(mod_is_off(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
-        // Mode off with a custom tier line does nothing in game.
         let tier_only =
             LeverConfig::parse_strict("star_flair_tier 2 150 7000 and 80 79 86 62 PMtt\n").unwrap();
         assert!(mod_is_off(&tier_only));
         assert!(!mod_is_off(&LeverConfig::balanced()));
 
-        // A preset owns only the attribute rules: Balanced rules + Star is still Balanced,
-        // just like Balanced rules + `scope watched_only`.
         let mut bal_star = LeverConfig::balanced();
-        bal_star.star_flair.mode = crate::model::StarFlairMode::PlanBAuto;
+        bal_star.star_flair.mode = crate::model::StarFlairMode::BeyondCap;
         assert_eq!(resolve_config_identity(&bal_star, &[]).0, Some(BuiltinPreset::Balanced));
-        // A Star-only config has no attribute rules but is not "Vanilla Off".
         assert_eq!(resolve_config_identity(&star_only, &[]).0, None);
-        // Scope-only (no rules) is still Vanilla Off: scope gates only mix/remap.
         let scope_only = LeverConfig::parse_strict("scope watched_only\n").unwrap();
         assert_eq!(resolve_config_identity(&scope_only, &[]).0, Some(BuiltinPreset::VanillaOff));
-        // ...and an exact saved profile still wins over the preset.
         let saved = SavedProfile {
             id: "p-star".to_string(),
             name: "BalStar".to_string(),
@@ -4923,19 +4863,16 @@ mod tests {
 
     #[test]
     fn resolve_config_identity_handles_match_scope_presets_profiles_and_dirty_state() {
-        // 1. Balanced + WatchedOnly without a matching profile still highlights Balanced preset
         let mut bal_watched = LeverConfig::balanced();
         bal_watched.scope = MatchScope::WatchedOnly;
         let (p1, pid1, _) = resolve_config_identity(&bal_watched, &[]);
         assert_eq!(p1, Some(BuiltinPreset::Balanced));
         assert!(pid1.is_none());
 
-        // 2. Dirty detection distinguishes scope changes even when rules are identical
         let bal_all = LeverConfig::balanced();
         assert!(bal_watched.has_same_rules(&bal_all));
         assert!(!bal_watched.has_same_config(&bal_all));
 
-        // 3. Saved profile with Balanced + WatchedOnly matches exactly when present
         let saved_bal_watched = SavedProfile {
             id: "p-bw".to_string(),
             name: "WatchedBal".to_string(),
@@ -4948,12 +4885,10 @@ mod tests {
         assert_eq!(pid2.as_deref(), Some("p-bw"));
         assert_eq!(pname2.as_deref(), Some("WatchedBal"));
 
-        // 4. Balanced + All still resolves to BuiltinPreset::Balanced even with WatchedBal saved
         let (p3, pid3, _) = resolve_config_identity(&bal_all, &[saved_bal_watched]);
         assert_eq!(p3, Some(BuiltinPreset::Balanced));
         assert!(pid3.is_none());
 
-        // 5. Custom config with All does NOT falsely match a WatchedOnly profile with same rules
         let mut custom_all = LeverConfig::balanced();
         custom_all.set_gap_a(22, 2.75, -30, &LeverConfig::balanced());
         let mut custom_watched = custom_all.clone();
@@ -4974,7 +4909,6 @@ mod tests {
     #[test]
     fn scroll_zoom_accumulator_respects_deadzone_scale_and_direction_flip() {
         let mut accum = 0.0_f32;
-        // At scale=1.0, threshold = 40px: small pixel ticks accumulate before firing once
         assert_eq!(
             advance_scroll_zoom_accum(&mut accum, ScrollDelta::Pixels(point(px(0.), px(15.))), 1.0),
             ScrollZoomStep::None
@@ -4989,7 +4923,6 @@ mod tests {
         );
         assert_eq!(accum, 0.0);
 
-        // Direction flip resets stale positive accumulator cleanly
         assert_eq!(
             advance_scroll_zoom_accum(&mut accum, ScrollDelta::Pixels(point(px(0.), px(30.))), 1.0),
             ScrollZoomStep::None
@@ -5003,7 +4936,6 @@ mod tests {
             ScrollZoomStep::Out
         );
 
-        // Threshold scales with active UI scale (1.5 -> 60px)
         assert_eq!(
             advance_scroll_zoom_accum(&mut accum, ScrollDelta::Pixels(point(px(0.), px(45.))), 1.5),
             ScrollZoomStep::None
@@ -5013,7 +4945,6 @@ mod tests {
             ScrollZoomStep::In
         );
 
-        // Standard discrete wheel detent (3.0 lines) fires immediately once; fractional touchpad lines accumulate
         assert_eq!(
             advance_scroll_zoom_accum(&mut accum, ScrollDelta::Lines(point(0.0, 3.0)), 1.0),
             ScrollZoomStep::In

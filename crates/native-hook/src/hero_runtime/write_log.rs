@@ -1,4 +1,4 @@
-use crate::flair_boost::plan_b::PlanBSource;
+use crate::flair_boost::match_layout::MatchTickSource;
 
 #[derive(Default)]
 pub(super) struct WriteLog {
@@ -7,10 +7,10 @@ pub(super) struct WriteLog {
 }
 
 impl WriteLog {
-    pub(super) fn record(&mut self, source: PlanBSource) -> bool {
+    pub(super) fn record(&mut self, source: MatchTickSource) -> bool {
         let count = match source {
-            PlanBSource::B1Commentary => &mut self.commentary,
-            PlanBSource::B2Pressing => &mut self.pressing,
+            MatchTickSource::Commentary => &mut self.commentary,
+            MatchTickSource::Pressing => &mut self.pressing,
         };
         *count += 1;
         *count == 1 || count.is_multiple_of(200)

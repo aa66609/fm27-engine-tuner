@@ -1,8 +1,8 @@
 //! Atomic single-slot vtable return wrappers with 69-byte layout sanity guard and zero
 //! hand-written assembly (full MSVC `.pdata` SEH unwind tables):
-//! - Plan A + `levers.cfg`: `GAME_MATCH_BUILDER::vtable[20]` (`0x184596750`, 10-arg Win64 ABI)
-//! - Plan B-2 (primary universal): `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`, 4-reg Win64 ABI)
-//! - Plan B-1 (watched fallback): `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`, 2-reg Win64 ABI)
+//! - Pre-match remap + Star Gate: `GAME_MATCH_BUILDER::vtable[20]` (`0x184596750`, 10-arg Win64 ABI)
+//! - In-match primary universal hook: `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`, 4-reg Win64 ABI)
+//! - In-match watched fallback hook: `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`, 2-reg Win64 ABI)
 
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 
 use fm27_tuner_core::{HeroConfig, LeverConfig, MatchScope};
 
-use crate::flair_boost::{self, PRESSING_MANAGER_MATCH_PTR_OFFSET, PlanBSource};
+use crate::flair_boost::{self, PRESSING_MANAGER_MATCH_PTR_OFFSET, MatchTickSource};
 use crate::hero_runtime;
 use crate::hot_reload::{HotConfig, HotHeroConfig};
 use crate::logger::{self, Logger};
@@ -74,7 +74,7 @@ static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
 static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
 
 /// Result of evaluating whether a `vtable[20]` call is in scope for the `levers.cfg` mix/remap.
-/// `scope` decides nothing else: Plan A, Plan B and Hero Mode act on every match (Hero Mode
+/// `scope` decides nothing else: pre-match Star Gate, in-match Star Boost and Hero Mode act on every match (Hero Mode
 /// excepts the shadow-simulator clones, `match_seed` `0x020F933B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeCheck {
@@ -104,7 +104,7 @@ pub enum LayoutCheck {
 pub enum ProcessOutcome {
     Disabled,
     /// `scope watched_only` kept the `levers.cfg` mix/remap off this call (counted). On the live
-    /// `vtable[20]` path the layout guard has still passed and Plan A has still run.
+    /// `vtable[20]` path the layout guard has still passed and pre-match Star Gate has still run.
     SkippedByScope {
         total_skipped: u64,
     },
@@ -401,7 +401,7 @@ pub struct Vtable20State<'a> {
 /// AND Hero Mode not active. Hero Mode is active only with `hero_mode on` / `observe` AND at least
 /// one configured player; `on` / `observe` with an empty list counts as not active, so such a
 /// call is a passthrough too. `scope` plays no part. While Hero Mode is active the call still runs
-/// the 69-byte layout guard, because the Plan B / Hero hooks have no layout check of their own
+/// the 69-byte layout guard, because the in-match Star Boost / Hero hooks have no layout check of their own
 /// and rely on `DISABLED` latching here after a game update shifts the layout. A hero hot-added
 /// mid-match after a passthrough build is written without this guard having run for that match
 /// (as after switching Hero Mode on mid-match); the hero writes still check every range with
@@ -413,14 +413,14 @@ pub fn vtable20_is_passthrough(cfg: &LeverConfig, hero_mode_active: impl FnOnce(
 
 /// Everything the `vtable[20]` hook does to one player's `playing_data` after the original
 /// returns: whole-tuner-off passthrough -> 69-byte layout guard -> `levers.cfg` mix/remap (the
-/// only step `MatchScope` can skip) -> Plan A Star Flair Gate. One `cfg` snapshot decides all of
+/// only step `MatchScope` can skip) -> pre-match Star Gate. One `cfg` snapshot decides all of
 /// them.
 ///
 /// A call whose remap is skipped by `scope watched_only` returns right there, without reading
 /// `playing_data`, when nothing else would act on it (Star ladder off, Hero Mode not active):
 /// such background / non-match buffers can never trip `DISABLED`, exactly as on `main`. With the
 /// Star ladder on or Hero Mode active (on / observe with at least one configured player) the
-/// skipped call still runs the layout guard (which latches `DISABLED` on a mismatch) and Plan A,
+/// skipped call still runs the layout guard (which latches `DISABLED` on a mismatch) and pre-match Star Gate,
 /// on the raw attributes.
 ///
 /// Returns `None` when `playing_data` is null/implausible or not accessible.
@@ -444,10 +444,6 @@ pub unsafe fn apply_vtable20_post_call(
         return None;
     }
 
-    // True zero-overhead passthrough when the whole tuner is off (no levers.cfg rule, Hero Mode
-    // not active): never query vtable[1], never inflate skip counters/logs, never read
-    // playing_data or latch DISABLED.
-    // Hero Mode is asked at most once per call, and only when the answer matters.
     let mut hero_query = Some(hero_mode_active);
     let mut hero_answer: Option<bool> = None;
     let mut hero_active = || {
@@ -458,9 +454,6 @@ pub unsafe fn apply_vtable20_post_call(
         return Some(ProcessOutcome::NoActiveRules);
     }
 
-    // `scope` gates the mix/remap only, so it is evaluated only when there is a mix/remap rule
-    // to gate (no vtable[1] query, skip count or warning for a Star-only / Hero-only setup). The
-    // verdict needs just `a10` and vtable[1], and is counted here, before playing_data is read.
     let scope_skip_total = if cfg.active_channel_count() > 0
         && check_match_scope(
             cfg.scope,
@@ -476,8 +469,6 @@ pub unsafe fn apply_vtable20_post_call(
         None
     };
 
-    // Remap skipped and nothing else to do for this player: leave the buffer unread (main's
-    // guarantee that a scope-skipped buffer can never trip DISABLED).
     if let Some(total_skipped) = scope_skip_total
         && !cfg.star_flair.is_enabled()
         && !hero_active()
@@ -498,8 +489,6 @@ pub unsafe fn apply_vtable20_post_call(
     }
     let vanilla_snapshot = buf;
 
-    // The layout guard runs even when `scope` skipped the remap: Plan A below, and the Plan B /
-    // Hero hooks in every match, rely on `DISABLED` latching here.
     if let Some(stop) = guard_attr_block_layout(&buf, state.disabled, custom_logger) {
         return Some(stop);
     }
@@ -527,14 +516,9 @@ pub unsafe fn apply_vtable20_post_call(
         }
     };
 
-    // Plan A Star Flair Gate, on every block with a valid layout (remapped, without remap rules,
-    // or with the remap skipped by `scope`): evaluates strictly on pre-remap `vanilla_snapshot` so
-    // `levers.cfg` Technique/Flair remaps never corrupt eligibility; writes signed i8
-    // Flair floor (`<= 100`) and match-scoped PPM bits onto `playing_data`. It reuses the SAME
-    // `cfg` snapshot as the remap above, never a second (possibly hot-reloaded) read.
     if !state.disabled.load(Ordering::Acquire) && cfg.star_flair.is_enabled() {
         unsafe {
-            let _ = star_gate::apply_plan_a_star_gate_to_playing_data(
+            let _ = star_gate::apply_prematch_star_gate_to_playing_data(
                 playing_data,
                 &vanilla_snapshot,
                 &cfg.star_flair,
@@ -562,7 +546,6 @@ unsafe fn install_vtable_slot_hook(
         ));
     }
 
-    // Store original target with Release ordering BEFORE exposing the wrapper.
     orig_storage.store(orig_fn, Ordering::Release);
 
     let slot_ptr = slot_addr as *mut c_void;
@@ -629,7 +612,7 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
     }
 }
 
-/// Atomically patches ONLY `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (Plan B-2 primary).
+/// Atomically patches ONLY `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (in-match pressing hook primary).
 ///
 /// # Safety
 /// `slot_addr` must be the valid 8-byte aligned address of `vtable[1]`, and `orig_fn` its original target.
@@ -646,7 +629,7 @@ pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) ->
     }
 }
 
-/// Atomically patches ONLY `COMMENTARY_SYSTEM::vtable[4]` (Plan B-1 watched-match fallback).
+/// Atomically patches ONLY `COMMENTARY_SYSTEM::vtable[4]` (in-match commentary hook watched-match fallback).
 ///
 /// # Safety
 /// `slot_addr` must be the valid 8-byte aligned address of `vtable[4]`, and `orig_fn` its original target.
@@ -691,7 +674,6 @@ unsafe extern "system" fn vtable20_wrapper(
         orig(this, playing_data, a3, a4, a5, a6, a7, a8, a9, a10);
     }
 
-    // Never allow a Rust panic to unwind across the C++ / MSVC vtable boundary.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         post_vtable20_return(this, playing_data, a10);
     }));
@@ -732,7 +714,6 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
         return;
     };
 
-    // Fetch active config FIRST so hot-reload keeps working even when Mod Off or all calls skip.
     let cfg = hot_config.get_active();
 
     let state = Vtable20State {
@@ -757,14 +738,14 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
 
 /// `true` while sibling `heroes.cfg` asks Hero Mode to act (`on` or `observe`) on at least one
 /// configured player. Its only caller is the `vtable[20]` passthrough / layout-guard decision;
-/// hero restores never depend on it (the Plan B hooks run them from `has_active_snapshots`).
+/// hero restores never depend on it (the in-match Star Boost hooks run them from `has_active_snapshots`).
 fn hero_mode_is_active() -> bool {
     HOT_HERO_CONFIG
         .get()
         .is_some_and(|h| h.get_active().is_runtime_active())
 }
 
-/// Compiler-emitted 4-register Win64 return wrapper for Plan B-2
+/// Compiler-emitted 4-register Win64 return wrapper for in-match pressing hook
 /// `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`).
 unsafe extern "system" fn vtable_pressing1_wrapper(
     this: *mut u8,
@@ -799,7 +780,6 @@ fn post_pressing_vtable1_return(this: *mut u8) {
     }
     let match_ptr = unsafe { std::ptr::read_unaligned(match_ptr_slot as *const usize) as *mut u8 };
 
-    // If DISABLED latched mid-match, restore any previously boosted heroes before returning!
     if DISABLED.load(Ordering::Acquire) {
         if hero_runtime::has_active_snapshots() {
             unsafe {
@@ -809,10 +789,10 @@ fn post_pressing_vtable1_return(this: *mut u8) {
         return;
     }
 
-    run_plan_b_post_call(match_ptr, PlanBSource::B2Pressing);
+    run_in_match_post_call(match_ptr, MatchTickSource::Pressing);
 }
 
-/// Compiler-emitted 2-register Win64 return wrapper for Plan B-1
+/// Compiler-emitted 2-register Win64 return wrapper for in-match commentary hook
 /// `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`).
 unsafe extern "system" fn vtable_commentary4_wrapper(
     listener: *mut c_void,
@@ -838,7 +818,6 @@ fn post_commentary_vtable4_return(match_ptr: *mut u8) {
         return;
     }
 
-    // If DISABLED latched mid-match, restore any previously boosted heroes before returning!
     if DISABLED.load(Ordering::Acquire) {
         if hero_runtime::has_active_snapshots() {
             unsafe {
@@ -848,15 +827,15 @@ fn post_commentary_vtable4_return(match_ptr: *mut u8) {
         return;
     }
 
-    run_plan_b_post_call(match_ptr, PlanBSource::B1Commentary);
+    run_in_match_post_call(match_ptr, MatchTickSource::Commentary);
 }
 
-/// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_plan_b_post_call`].
-fn run_plan_b_post_call(match_ptr: *mut u8, source: PlanBSource) {
+/// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call`].
+fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
     let hero_cfg = HOT_HERO_CONFIG.get().map(|h| h.get_active());
     let star_cfg = HOT_CONFIG.get().map(|h| h.get_active());
     unsafe {
-        apply_plan_b_post_call(
+        apply_in_match_post_call(
             match_ptr,
             source,
             star_cfg.as_deref(),
@@ -866,20 +845,20 @@ fn run_plan_b_post_call(match_ptr: *mut u8, source: PlanBSource) {
     }
 }
 
-/// Shared post-call body of both Plan B hook points: Hero Mode -> Plan B Star Tiers (skipping
+/// Shared post-call body of both in-match Star Boost hook points: Hero Mode -> in-match Star Boost (skipping
 /// the players Hero Mode already handles).
 ///
-/// `levers.cfg` `scope` is not consulted: it gates the `vtable[20]` mix/remap only, and Plan B
+/// `levers.cfg` `scope` is not consulted: it gates the `vtable[20]` mix/remap only, and in-match Star Boost
 /// and Hero Mode act on every match (Hero Mode excepts the shadow-simulator clones,
-/// `match_seed` `0x020F933B`). Plan B and Hero Mode also act on the `MATCH` of replay and
+/// `match_seed` `0x020F933B`). in-match Star Boost and Hero Mode also act on the `MATCH` of replay and
 /// highlight viewers.
 ///
 /// # Safety
 /// `match_ptr` must be the `MATCH*` seen by the hook (or null/implausible). Every access is
 /// `VirtualQuery`-guarded inside `hero_runtime` / `flair_boost`.
-pub unsafe fn apply_plan_b_post_call(
+pub unsafe fn apply_in_match_post_call(
     match_ptr: *mut u8,
-    source: PlanBSource,
+    source: MatchTickSource,
     levers: Option<&LeverConfig>,
     heroes: Option<&Arc<HeroConfig>>,
     custom_logger: Option<&Logger>,
@@ -888,12 +867,11 @@ pub unsafe fn apply_plan_b_post_call(
         return;
     }
 
-    // The snapshot check keeps restores running after the last hero is removed from the config.
     let run_hero =
         heroes.is_some_and(|h| h.is_runtime_active()) || hero_runtime::has_active_snapshots();
     let run_star = levers.is_some_and(|c| match source {
-        PlanBSource::B2Pressing => c.star_flair.mode.uses_plan_b2(),
-        PlanBSource::B1Commentary => c.star_flair.mode.uses_plan_b1(),
+        MatchTickSource::Pressing => c.star_flair.mode.uses_pressing_hook(),
+        MatchTickSource::Commentary => c.star_flair.mode.uses_commentary_hook(),
     });
 
     if !run_hero && !run_star {
@@ -901,7 +879,7 @@ pub unsafe fn apply_plan_b_post_call(
     }
 
     let handled_heroes = if run_hero {
-        unsafe { hero_runtime::apply_plan_b_heroes(match_ptr, heroes, source, custom_logger) }
+        unsafe { hero_runtime::apply_in_match_heroes(match_ptr, heroes, source, custom_logger) }
     } else {
         Vec::new()
     };
@@ -909,7 +887,7 @@ pub unsafe fn apply_plan_b_post_call(
     if run_star {
         if let Some(cfg) = levers {
             unsafe {
-                let _ = flair_boost::apply_plan_b_to_match_excluding(
+                let _ = flair_boost::apply_live_flair_to_match_excluding(
                     match_ptr,
                     &cfg.star_flair,
                     source,
@@ -961,16 +939,15 @@ mod tests {
 
         let mut player = [60u8; 69];
         for i in 0..15 {
-            player[i] = (i as u8) + 1; // valid positions 1..=15 (all <= 20)
+            player[i] = (i as u8) + 1;
         }
-        player[22] = 80; // Passing raw 80 -> round(2.25*80 - 75) = 105
-        player[49] = 100; // Acceleration raw 100 -> round(0.85*100 + 9) = 94
+        player[22] = 80;
+        player[49] = 100;
 
         let outcome = process_attr_block(&mut player, &disabled, &hot, &counter, Some(&log));
         assert_eq!(outcome, ProcessOutcome::Remapped { total_players: 1 });
         assert!(!disabled.load(Ordering::Acquire));
         assert_eq!(counter.load(Ordering::Relaxed), 1);
-        // Locked position slots untouched
         for i in 0..15 {
             assert_eq!(player[i], (i as u8) + 1);
         }
@@ -995,7 +972,6 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 0);
         assert_eq!(zero_buf, [0u8; 69]);
 
-        // Subsequent valid player must STILL be remapped!
         let mut valid = [60u8; 69];
         for i in 0..15 {
             valid[i] = 10;
@@ -1014,7 +990,6 @@ mod tests {
         let disabled = AtomicBool::new(false);
         let counter = AtomicU64::new(0);
 
-        // Case A: position slot #3 > 20 triggers permanent disable
         let mut bad_pos = [60u8; 69];
         for i in 0..15 {
             bad_pos[i] = 10;
@@ -1034,7 +1009,6 @@ mod tests {
         assert_eq!(bad_pos, snapshot, "corrupted buffer must not be modified");
         assert_eq!(counter.load(Ordering::Relaxed), 0);
 
-        // Subsequent valid player is permanently bypassed once DISABLED is latched
         let mut valid = [60u8; 69];
         for i in 0..15 {
             valid[i] = 10;
@@ -1050,7 +1024,6 @@ mod tests {
             "expected layout mismatch error in log, got:\n{log_txt}"
         );
 
-        // Case B: attribute slot #22 > 100 also triggers mismatch
         let mut bad_attr = [60u8; 69];
         for i in 0..15 {
             bad_attr[i] = 20;
@@ -1110,7 +1083,6 @@ mod tests {
             warned_missing_vt1: &warn_missing,
             warned_invalid_vt1: &warn_invalid,
         };
-        // The production path, with the config read the way `post_vtable20_return` reads it.
         let run = |pd: &mut Vec<u8>, a10: u8, query_vt1: &mut dyn FnMut() -> Option<u8>| unsafe {
             apply_vtable20_post_call(
                 pd.as_mut_ptr(),
@@ -1132,15 +1104,12 @@ mod tests {
             playing_data_with_block(p)
         };
 
-        // 1. Background Full Detail / mode 4..5 (a10=0, vt1=0) -> skipped, untouched!
         let mut bg = make_player();
         let out_bg = run(&mut bg, 0, &mut || Some(0));
         assert_eq!(out_bg, Some(ProcessOutcome::SkippedByScope { total_skipped: 1 }));
         assert_eq!(bg[ATTR_BLOCK_OFFSET + 22], 80);
         assert_eq!(remapped.load(Ordering::Relaxed), 0);
 
-        // 2. Non-match mode 1..3 (a10=1) -> skipped WITHOUT even invoking vt1, and corrupted bytes
-        //    in a skipped buffer MUST NOT trip DISABLED!
         let mut non_match_corrupt = playing_data_with_block([0xFFu8; 69]);
         let mut vt1_called = false;
         let out_a10 = run(&mut non_match_corrupt, 1, &mut || {
@@ -1151,13 +1120,11 @@ mod tests {
         assert!(!vt1_called, "a10 != 0 fast guard must short-circuit before vt1");
         assert!(!disabled.load(Ordering::Acquire), "skipped buffer must never trip DISABLED");
 
-        // 3. Live watched match (a10=0, vt1=1) -> allowed and remapped!
         let mut watched = make_player();
         let out_live = run(&mut watched, 0, &mut || Some(1));
         assert_eq!(out_live, Some(ProcessOutcome::Remapped { total_players: 1 }));
         assert_eq!(watched[ATTR_BLOCK_OFFSET + 22], 105);
 
-        // 4. Missing vtable[1] (None) -> fails safe by skipping and logs warning ONCE.
         let mut fallback_missing = make_player();
         for _ in 0..2 {
             let out = run(&mut fallback_missing, 0, &mut || None);
@@ -1165,7 +1132,6 @@ mod tests {
         }
         assert_eq!(fallback_missing[ATTR_BLOCK_OFFSET + 22], 80);
 
-        // 5. Unexpected non-boolean vtable[1] return (Some(42)) -> fails safe and warns ONCE.
         let mut fallback_bad = make_player();
         for _ in 0..2 {
             let out = run(&mut fallback_bad, 0, &mut || Some(42));
@@ -1220,7 +1186,6 @@ mod tests {
             warned_invalid_vt1: &warn_invalid,
         };
 
-        // Under watched_only, background match (vt1=0) is skipped
         let mut block = [60u8; 69];
         for i in 0..15 {
             block[i] = 10;
@@ -1241,7 +1206,6 @@ mod tests {
         assert_eq!(out1, Some(ProcessOutcome::SkippedByScope { total_skipped: 1 }));
         assert_eq!(p1[ATTR_BLOCK_OFFSET + 22], 80);
 
-        // Hot-reload back to scope all -> vt1 must NOT even be queried and remap succeeds!
         crate::hot_reload::write_file_and_bump_mtime(
             &cfg_path,
             "scope all\nremap 22 2.25 -75.0 -55 127\n",
@@ -1347,7 +1311,6 @@ mod tests {
                 a10,
             ));
             if !playing_data.is_null() {
-                // Populate a valid 69-byte vanilla player attribute block at +0x1a0
                 let dst = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
                 for i in 0..15 {
                     unsafe { *dst.add(i) = 12 };
@@ -1355,7 +1318,7 @@ mod tests {
                 for i in 15..ATTR_BLOCK_LEN {
                     unsafe { *dst.add(i) = 60 };
                 }
-                unsafe { *dst.add(22) = 80 }; // Passing raw 80
+                unsafe { *dst.add(22) = 80 };
             }
         }
 
@@ -1374,7 +1337,6 @@ mod tests {
                 .expect("load hot config");
         let _ = init_hot_config(hot);
 
-        // Construct a 25-slot synthetic vtable with sentinel values in every non-20 slot
         let mut vtable = [0usize; 25];
         for (i, slot) in vtable.iter_mut().enumerate() {
             *slot = 0xDEAD_BEEF_0000_0000usize + i;
@@ -1386,7 +1348,6 @@ mod tests {
         unsafe { install_vtable20_hook(slot20_addr, orig_addr) }
             .expect("atomic single-slot vtable[20] patch must succeed");
 
-        // Verify ONLY slot 20 changed; slots 0..20 and 21..25 are untouched!
         for (i, &slot) in vtable.iter().enumerate() {
             if i == 20 {
                 assert_eq!(slot, vtable20_wrapper as *const () as usize);
@@ -1395,7 +1356,6 @@ mod tests {
             }
         }
 
-        // Invoke through patched vtable[20] with all 10 distinct arguments (default scope=all)
         let patched_fn: Vtable20Fn = unsafe { std::mem::transmute(vtable[20]) };
         let mut playing_data = vec![0xAAu8; 0x300];
         let this_ptr = 0x1234_5678usize as *mut c_void;
@@ -1433,21 +1393,18 @@ mod tests {
         );
         assert_eq!(got.3, 0xA7);
 
-        // Verify attribute #22 was remapped from 80 -> 105, while surrounding memory remained 0xAA
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET - 1], 0xAA);
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET + 0], 12);
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET + 22], 105);
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN], 0xAA);
         assert_eq!(players_remapped(), before_count + 1);
 
-        // Null playing_data must skip cleanly without tripping DISABLED
         unsafe {
             patched_fn(this_ptr, std::ptr::null_mut(), 1, 2, 3, 4, 5, 6, 7, 1);
         }
         assert!(!DISABLED.load(Ordering::Acquire));
         assert_eq!(players_remapped(), before_count + 1);
 
-        // End-to-end watched_only test through real vtable20_wrapper + vtable[1] getter
         set_vtable1_getter(Some(fake_vtable1 as *const () as usize), Some(0x1df));
         crate::hot_reload::write_file_and_bump_mtime(
             &cfg_path,
@@ -1459,7 +1416,6 @@ mod tests {
         let builder_ptr = fake_builder.as_mut_ptr() as *mut c_void;
         let before_skip = players_skipped_scope();
 
-        // Background Full Detail AI vs AI: flag at +0x1df == 0, a10 == 0 -> kept vanilla (80)
         fake_builder[0x1df] = 0;
         unsafe {
             patched_fn(builder_ptr, playing_data.as_mut_ptr(), 0, 0, 0, 0, 0, 0, 0, 0);
@@ -1467,7 +1423,6 @@ mod tests {
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET + 22], 80);
         assert_eq!(players_skipped_scope(), before_skip + 1);
 
-        // Non-match mode 1..3: flag == 1, a10 == 1 -> kept vanilla (80)
         fake_builder[0x1df] = 1;
         unsafe {
             patched_fn(builder_ptr, playing_data.as_mut_ptr(), 0, 0, 0, 0, 0, 0, 0, 1);
@@ -1475,7 +1430,6 @@ mod tests {
         assert_eq!(playing_data[ATTR_BLOCK_OFFSET + 22], 80);
         assert_eq!(players_skipped_scope(), before_skip + 2);
 
-        // Watched live match: flag == 1, a10 == 0 -> remapped (80 -> 105)
         unsafe {
             patched_fn(builder_ptr, playing_data.as_mut_ptr(), 0, 0, 0, 0, 0, 0, 0, 0);
         }
@@ -1487,11 +1441,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn plan_b2_pressing_and_plan_b1_commentary_wrappers_forward_exact_args() {
+    fn pressing_and_commentary_wrappers_forward_exact_args() {
         use std::sync::Mutex;
 
-        static B2_CAPTURED: Mutex<Option<(usize, usize, usize, usize)>> = Mutex::new(None);
-        static B1_CAPTURED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+        static PRESSING_CAPTURED: Mutex<Option<(usize, usize, usize, usize)>> = Mutex::new(None);
+        static COMMENTARY_CAPTURED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
         unsafe extern "system" fn fake_pressing_vt1(
             this: *mut u8,
@@ -1499,7 +1453,7 @@ mod tests {
             player: *mut c_void,
             out_vec: *mut c_void,
         ) {
-            *B2_CAPTURED.lock().unwrap() =
+            *PRESSING_CAPTURED.lock().unwrap() =
                 Some((this as usize, ctx as usize, player as usize, out_vec as usize));
         }
 
@@ -1507,22 +1461,22 @@ mod tests {
             listener: *mut c_void,
             match_ptr: *mut u8,
         ) {
-            *B1_CAPTURED.lock().unwrap() = Some((listener as usize, match_ptr as usize));
+            *COMMENTARY_CAPTURED.lock().unwrap() = Some((listener as usize, match_ptr as usize));
         }
 
         let mut pressing_vt = [0xCAFE_0000usize; 6];
-        let orig_b2 = fake_pressing_vt1 as *const () as usize;
-        pressing_vt[1] = orig_b2;
-        unsafe { install_pressing_vtable1_hook((&pressing_vt[1] as *const usize) as usize, orig_b2) }
-            .expect("B-2 slot patch must succeed");
+        let orig_pressing = fake_pressing_vt1 as *const () as usize;
+        pressing_vt[1] = orig_pressing;
+        unsafe { install_pressing_vtable1_hook((&pressing_vt[1] as *const usize) as usize, orig_pressing) }
+            .expect("pressing slot patch must succeed");
         assert_eq!(pressing_vt[0], 0xCAFE_0000);
         assert_eq!(pressing_vt[1], vtable_pressing1_wrapper as *const () as usize);
         assert_eq!(pressing_vt[2], 0xCAFE_0000);
 
-        let mut fake_mgr = [0usize; 4]; // this + 0x08 == 0 (null match ptr -> safe skip)
-        let b2_fn: PressingVtable1Fn = unsafe { std::mem::transmute(pressing_vt[1]) };
+        let mut fake_mgr = [0usize; 4];
+        let pressing_fn: PressingVtable1Fn = unsafe { std::mem::transmute(pressing_vt[1]) };
         unsafe {
-            b2_fn(
+            pressing_fn(
                 fake_mgr.as_mut_ptr() as *mut u8,
                 0x1111 as *mut c_void,
                 0x2222 as *mut c_void,
@@ -1530,28 +1484,26 @@ mod tests {
             );
         }
         assert_eq!(
-            *B2_CAPTURED.lock().unwrap(),
+            *PRESSING_CAPTURED.lock().unwrap(),
             Some((fake_mgr.as_ptr() as usize, 0x1111, 0x2222, 0x3333))
         );
 
         let mut comm_vt = [0xBEEF_0000usize; 8];
-        let orig_b1 = fake_commentary_vt4 as *const () as usize;
-        comm_vt[4] = orig_b1;
-        unsafe { install_commentary_vtable4_hook((&comm_vt[4] as *const usize) as usize, orig_b1) }
-            .expect("B-1 slot patch must succeed");
+        let orig_commentary = fake_commentary_vt4 as *const () as usize;
+        comm_vt[4] = orig_commentary;
+        unsafe { install_commentary_vtable4_hook((&comm_vt[4] as *const usize) as usize, orig_commentary) }
+            .expect("commentary slot patch must succeed");
         assert_eq!(comm_vt[3], 0xBEEF_0000);
         assert_eq!(comm_vt[4], vtable_commentary4_wrapper as *const () as usize);
         assert_eq!(comm_vt[5], 0xBEEF_0000);
 
-        let b1_fn: CommentaryVtable4Fn = unsafe { std::mem::transmute(comm_vt[4]) };
+        let commentary_fn: CommentaryVtable4Fn = unsafe { std::mem::transmute(comm_vt[4]) };
         unsafe {
-            b1_fn(0x4444 as *mut c_void, std::ptr::null_mut());
+            commentary_fn(0x4444 as *mut c_void, std::ptr::null_mut());
         }
-        assert_eq!(*B1_CAPTURED.lock().unwrap(), Some((0x4444, 0)));
+        assert_eq!(*COMMENTARY_CAPTURED.lock().unwrap(), Some((0x4444, 0)));
     }
 
-    // ---- `scope` gates the levers.cfg mix/remap only (Plan A, Plan B, Hero Mode run in every match;
-    //      Hero Mode excepts the shadow-simulator clones, `match_seed` `0x020F933B`) ----
 
     use crate::flair_boost::{
         MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET, MP_CA_OFFSET,
@@ -1635,27 +1587,20 @@ mod tests {
     }
 
     #[test]
-    fn vtable20_scope_skipped_player_keeps_remap_bytes_and_still_gets_plan_a() {
-        let (dir, log, log_path) = make_test_logger("vt20_scope_plan_a");
-        // Flair (#41) is remapped as well, so the Flair byte of a skipped player shows which stage
-        // wrote it: watched = remap (84 -> 94, above the T2 floor), skipped = Plan A floor on the
-        // raw 84 (-> 88).
+    fn vtable20_scope_skipped_player_keeps_remap_bytes_and_still_gets_prematch() {
+        let (dir, log, log_path) = make_test_logger("vt20_scope_prematch");
         let cfg = LeverConfig::parse_strict(
-            "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
+            "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode vanilla_cap\n",
         )
         .expect("scope + remap + star_flair must parse together");
         let st = TestVt20State::new();
         let vanilla = make_star_playing_data();
 
-        // What a scope-skipped star must look like: no remap byte changed, Plan A alone applied
-        // on the raw attributes (signed Flair floor 88 + `PMtt | PMoo`).
-        let mut plan_a_only = vanilla.clone();
-        plan_a_only[ATTR_BLOCK_OFFSET + star_gate::ATTR_IDX_FLAIR] = 88;
-        plan_a_only[star_gate::PPM_BITMASK_OFFSET..star_gate::PPM_BITMASK_OFFSET + 8]
+        let mut vanilla_cap_only = vanilla.clone();
+        vanilla_cap_only[ATTR_BLOCK_OFFSET + star_gate::ATTR_IDX_FLAIR] = 88;
+        vanilla_cap_only[star_gate::PPM_BITMASK_OFFSET..star_gate::PPM_BITMASK_OFFSET + 8]
             .copy_from_slice(&(PPM_BIT_PMTT | PPM_BIT_PMOO).to_le_bytes());
 
-        // 1. Background Full Detail AI vs AI (a10=0, vt1=0): the remap is skipped and counted,
-        //    Plan A still applies.
         let mut bg = vanilla.clone();
         let out_bg = unsafe {
             apply_vtable20_post_call(bg.as_mut_ptr(), 0, || Some(0), &cfg, || false, &st.view(), Some(&log))
@@ -1665,14 +1610,13 @@ mod tests {
         assert_eq!(
             bg[ATTR_BLOCK_OFFSET + star_gate::ATTR_IDX_FLAIR],
             88,
-            "Plan A floor must land on the raw Flair 84, not on the remapped 94"
+            "pre-match Star Gate floor must land on the raw Flair 84, not on the remapped 94"
         );
         assert_eq!(read_pd_ppm(&bg), PPM_BIT_PMTT | PPM_BIT_PMOO);
-        assert_eq!(bg, plan_a_only, "a scope-skipped star changes by Plan A only");
+        assert_eq!(bg, vanilla_cap_only, "a scope-skipped star changes by pre-match Star Gate only");
         assert_eq!(st.skipped.load(Ordering::Relaxed), 1);
         assert_eq!(st.remapped.load(Ordering::Relaxed), 0);
 
-        // 2. Non-match mode 1..3 (a10=1): remap skipped without querying vtable[1]; Plan A applies.
         let mut non_match = vanilla.clone();
         let mut vt1_called = false;
         let out_a10 = unsafe {
@@ -1691,31 +1635,27 @@ mod tests {
         };
         assert_eq!(out_a10, Some(ProcessOutcome::SkippedByScope { total_skipped: 2 }));
         assert!(!vt1_called);
-        assert_eq!(non_match, plan_a_only);
+        assert_eq!(non_match, vanilla_cap_only);
 
-        // 3. Getter unavailable: the remap fails safe (skipped); Plan A applies.
         let mut missing = vanilla.clone();
         let out_missing = unsafe {
             apply_vtable20_post_call(missing.as_mut_ptr(), 0, || None, &cfg, || false, &st.view(), Some(&log))
         };
         assert_eq!(out_missing, Some(ProcessOutcome::SkippedByScope { total_skipped: 3 }));
-        assert_eq!(missing, plan_a_only);
+        assert_eq!(missing, vanilla_cap_only);
         assert_eq!(st.remapped.load(Ordering::Relaxed), 0);
 
-        // 4. Watched match (a10=0, vt1=1): remap + Plan A both apply, from the same config snapshot.
         let mut watched = vanilla.clone();
         let out_watched = unsafe {
             apply_vtable20_post_call(watched.as_mut_ptr(), 0, || Some(1), &cfg, || false, &st.view(), Some(&log))
         };
         assert_eq!(out_watched, Some(ProcessOutcome::Remapped { total_players: 1 }));
-        assert_eq!(watched[ATTR_BLOCK_OFFSET + 22], 49); // round(2.25 * 55 - 75)
-        assert_eq!(watched[ATTR_BLOCK_OFFSET + star_gate::ATTR_IDX_FLAIR], 94); // remapped 84 + 10 >= floor 88
+        assert_eq!(watched[ATTR_BLOCK_OFFSET + 22], 49);
+        assert_eq!(watched[ATTR_BLOCK_OFFSET + star_gate::ATTR_IDX_FLAIR], 94);
         assert_eq!(read_pd_ppm(&watched), PPM_BIT_PMTT | PPM_BIT_PMOO);
         assert_eq!(st.skipped.load(Ordering::Relaxed), 3);
 
-        // 5. Star ladder WITHOUT any mix/remap rule: `scope` has nothing to gate, so it is not
-        //    evaluated at all (no vtable[1] query, no skip count) and Plan A runs in every match.
-        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_a\n")
+        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode vanilla_cap\n")
             .expect("scope + star_flair_mode must parse");
         let st_star = TestVt20State::new();
         let mut bg_star = vanilla.clone();
@@ -1737,11 +1677,10 @@ mod tests {
         assert_eq!(out_bg_star, Some(ProcessOutcome::NoActiveRules));
         assert!(!vt1_called_star, "no mix/remap rule: scope must not query vtable[1]");
         assert_eq!(st_star.skipped.load(Ordering::Relaxed), 0);
-        assert_eq!(bg_star, plan_a_only);
+        assert_eq!(bg_star, vanilla_cap_only);
 
-        // 6. `scope all`: vtable[1] is never queried and every match gets remap + Plan A.
         let all_cfg = LeverConfig::parse_strict(
-            "remap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
+            "remap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode vanilla_cap\n",
         )
         .expect("scope all config");
         let st_all = TestVt20State::new();
@@ -1774,13 +1713,11 @@ mod tests {
     #[test]
     fn vtable20_scope_skip_is_not_a_passthrough_for_the_layout_fuse() {
         let (dir, log, log_path) = make_test_logger("vt20_scope_fuse");
-        // Remap-only user (no Star ladder, Hero Mode off) under `scope watched_only`.
         let cfg = LeverConfig::parse_strict("scope watched_only\nremap 22 2.25 -75.0 -55 127\n")
             .expect("remap-only watched_only");
         let st = TestVt20State::new();
         let vanilla = make_star_playing_data();
 
-        // 1. Healthy scope-skipped player: byte-identical and counted (same as main).
         let mut bg = vanilla.clone();
         let out_bg = unsafe {
             apply_vtable20_post_call(bg.as_mut_ptr(), 0, || Some(0), &cfg, || false, &st.view(), Some(&log))
@@ -1788,8 +1725,6 @@ mod tests {
         assert_eq!(out_bg, Some(ProcessOutcome::SkippedByScope { total_skipped: 1 }));
         assert_eq!(bg, vanilla);
 
-        // 2. All-zero scope-skipped block (missing player record): counted like any skipped call,
-        //    never read, nothing written, never latches (same as main).
         let mut zero = vanilla.clone();
         zero[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].fill(0);
         let zero_before = zero.clone();
@@ -1800,9 +1735,6 @@ mod tests {
         assert_eq!(zero, zero_before);
         assert!(!st.disabled.load(Ordering::Acquire));
 
-        // 3. Scope-skipped buffer that fails the layout guard while nothing else would act on
-        //    it (Star ladder off, Hero Mode off): main's guarantee holds, the buffer is never
-        //    read and can never trip DISABLED.
         let mut corrupt = vanilla.clone();
         corrupt[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].fill(0xFF);
         let corrupt_before = corrupt.clone();
@@ -1813,8 +1745,6 @@ mod tests {
         assert!(!st.disabled.load(Ordering::Acquire), "remap-only scope skip must never latch");
         assert_eq!(corrupt, corrupt_before);
 
-        // 3b. Same buffer while Hero Mode is active: the Plan B / Hero hooks rely on this fuse,
-        //     so the 69-byte guard still runs and latches DISABLED (and never writes).
         let out_corrupt = unsafe {
             apply_vtable20_post_call(corrupt.as_mut_ptr(), 0, || Some(0), &cfg, || true, &st.view(), Some(&log))
         };
@@ -1829,7 +1759,6 @@ mod tests {
         assert!(st.disabled.load(Ordering::Acquire), "scope-skipped layout mismatch must latch DISABLED");
         assert_eq!(corrupt, corrupt_before);
 
-        // 4. Once latched, a watched player is left alone too.
         let mut watched = vanilla.clone();
         let out_latched = unsafe {
             apply_vtable20_post_call(watched.as_mut_ptr(), 0, || Some(1), &cfg, || false, &st.view(), Some(&log))
@@ -1859,7 +1788,6 @@ mod tests {
         corrupt[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].fill(0xFF);
         let corrupt_before = corrupt.clone();
 
-        // 1. Whole tuner off (no levers rules, Hero Mode off): pure passthrough, never latches.
         let st_off = TestVt20State::new();
         let out_off = unsafe {
             apply_vtable20_post_call(corrupt.as_mut_ptr(), 0, || None, &levers_off, || false, &st_off.view(), Some(&log))
@@ -1867,9 +1795,6 @@ mod tests {
         assert_eq!(out_off, Some(ProcessOutcome::NoActiveRules));
         assert!(!st_off.disabled.load(Ordering::Acquire));
 
-        // 2. `scope watched_only` + Hero Mode active + no levers rules: Hero Mode acts on every
-        //    match whatever `scope` says, so the layout guard runs and latches here too. With no
-        //    mix/remap rule `scope` has nothing to gate: no vtable[1] query, no skip count.
         let st_watched = TestVt20State::new();
         let mut vt1_called = false;
         let out_watched = unsafe {
@@ -1902,9 +1827,6 @@ mod tests {
         assert_eq!(st_watched.skipped.load(Ordering::Relaxed), 0);
         assert!(!st_watched.warned_missing.load(Ordering::Acquire));
 
-        // 3. Hero-only user under `scope all` (heroes.cfg active, levers.cfg without rules): the
-        //    69-byte layout guard still runs and latches DISABLED, which is what stops the Plan B /
-        //    Hero hooks after a game update shifts the layout.
         let st_hero = TestVt20State::new();
         let out_hero = unsafe {
             apply_vtable20_post_call(corrupt.as_mut_ptr(), 0, || None, &levers_off, || true, &st_hero.view(), Some(&log))
@@ -1924,7 +1846,6 @@ mod tests {
         assert_eq!(out_latched, Some(ProcessOutcome::Disabled));
         assert_eq!(corrupt, corrupt_before, "the layout guard never writes");
 
-        // 4. Hero-only + healthy layout: nothing is written and nothing latches.
         let st_ok = TestVt20State::new();
         let vanilla = make_star_playing_data();
         let mut healthy = vanilla.clone();
@@ -1959,7 +1880,7 @@ mod tests {
         let mut p = vec![0u8; 0x2400];
         p[MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&uid.to_le_bytes());
         p[MP_GK_POS_OFFSET] = 1;
-        p[MP_GK_POS_OFFSET + 9] = 20; // natural LW
+        p[MP_GK_POS_OFFSET + 9] = 20;
         p[MP_FLAIR_SIGNED_OFFSET] = raw_flair as u8;
         p[MP_PPM_OFFSET..MP_PPM_OFFSET + 8].copy_from_slice(&ppm.to_le_bytes());
         p[MP_PA_OFFSET..MP_PA_OFFSET + 2].copy_from_slice(&200u16.to_le_bytes());
@@ -2006,14 +1927,14 @@ mod tests {
     }
 
     #[test]
-    fn watched_only_scope_does_not_gate_plan_b_or_hero_hooks() {
+    fn watched_only_scope_does_not_gate_in_match_or_hero_hooks() {
         const HERO_UID: u32 = 2_000_555_001;
         const OBSERVED_UID: u32 = 2_000_555_002;
-        let (dir, log, log_path) = make_test_logger("plan_b_scope");
+        let (dir, log, log_path) = make_test_logger("in_match_scope");
 
-        let all_cfg = LeverConfig::parse_strict("star_flair_mode plan_b_auto\n").expect("scope all");
+        let all_cfg = LeverConfig::parse_strict("star_flair_mode beyond_cap\n").expect("scope all");
         let watched_cfg =
-            LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_b_auto\n")
+            LeverConfig::parse_strict("scope watched_only\nstar_flair_mode beyond_cap\n")
                 .expect("scope watched_only");
         let mut hero_on = HeroConfig {
             mode: HeroMode::On,
@@ -2024,7 +1945,6 @@ mod tests {
             .push(HeroPlayerEntry::new(HERO_UID, HeroPresetKind::Overload));
         let hero_on = Arc::new(hero_on);
 
-        // Home team: one configured hero (low CA) and one natural T3 star (Plan B target).
         let make_players = || {
             vec![
                 make_match_player(HERO_UID, 20, PPM_BIT_PMOO, 70, 5000, 15, 8),
@@ -2034,23 +1954,21 @@ mod tests {
         let hero_vanilla = make_players()[0].clone();
         let star_vanilla = make_players()[1].clone();
 
-        // Three consecutive hook calls on one match: B-2, then B-2 right after a vanilla 480-tick
-        // refresh reset the star, then B-1. Returns `(hero, star)` bytes after each call.
         let run_match = |levers: &LeverConfig| -> Vec<(Vec<u8>, Vec<u8>)> {
             let mut players = make_players();
             let (_home, _away, mut m) = make_match(&mut players, 0x5C0F_E001);
             let mut steps = Vec::new();
             for (tick, source) in [
-                (0, PlanBSource::B2Pressing),
-                (1, PlanBSource::B2Pressing),
-                (2, PlanBSource::B1Commentary),
+                (0, MatchTickSource::Pressing),
+                (1, MatchTickSource::Pressing),
+                (2, MatchTickSource::Commentary),
             ] {
                 if tick == 1 {
                     players[1].copy_from_slice(&star_vanilla);
                 }
                 set_match_tick(&mut m, tick);
                 unsafe {
-                    apply_plan_b_post_call(
+                    apply_in_match_post_call(
                         m.as_mut_ptr(),
                         source,
                         Some(levers),
@@ -2060,7 +1978,6 @@ mod tests {
                 }
                 steps.push((players[0].clone(), players[1].clone()));
             }
-            // Leave no Hero snapshot behind for this synthetic match.
             unsafe {
                 let _ = hero_runtime::restore_match_if_needed(m.as_mut_ptr(), Some(&log));
             }
@@ -2068,24 +1985,19 @@ mod tests {
             steps
         };
 
-        // 1. `scope all` reference: Hero Mode boosts the hero and Plan B lifts the star on every call.
         let under_all = run_match(&all_cfg);
         for (step, (hero, star)) in under_all.iter().enumerate() {
             assert_ne!(hero, &hero_vanilla, "scope all, call {step}: Hero Mode must act");
             assert!(read_i32(hero, MP_FLAIR_ROLLED_OFFSET) > 8, "call {step}");
-            assert_eq!(read_i32(star, MP_EFF_FLAIR_OFFSET), 90, "scope all, call {step}: Plan B must act");
+            assert_eq!(read_i32(star, MP_EFF_FLAIR_OFFSET), 90, "scope all, call {step}: in-match Star Boost must act");
         }
 
-        // 2. `scope watched_only`: the Plan B hooks do not look at `scope`, so the very same calls
-        //    give byte-identical players (Hero Mode still boosts, Plan B still lifts, nothing is
-        //    restored in between).
         let under_watched = run_match(&watched_cfg);
         assert!(
             under_watched == under_all,
-            "scope watched_only must not change what the Plan B / Hero hooks do"
+            "scope watched_only must not change what the in-match Star Boost / Hero hooks do"
         );
 
-        // 3. Hero `observe` (dry-run log lines) keeps running under `scope watched_only` as well.
         let mut hero_observe = HeroConfig {
             mode: HeroMode::Observe,
             ..HeroConfig::default()
@@ -2097,9 +2009,9 @@ mod tests {
         let observed_vanilla = observed[0].clone();
         let (_home2, _away2, mut m2) = make_match(&mut observed, 0x5C0F_E002);
         unsafe {
-            apply_plan_b_post_call(
+            apply_in_match_post_call(
                 m2.as_mut_ptr(),
-                PlanBSource::B2Pressing,
+                MatchTickSource::Pressing,
                 Some(&watched_cfg),
                 Some(&Arc::new(hero_observe)),
                 Some(&log),
@@ -2112,16 +2024,15 @@ mod tests {
         );
         assert_eq!(observed[0], observed_vanilla, "observe never writes");
 
-        // 4. No scope-related warning comes out of the Plan B hook points.
         assert!(
             !log_txt.contains("scope=watched_only"),
-            "the Plan B / Hero hooks must not log anything about scope, got:\n{log_txt}"
+            "the in-match Star Boost / Hero hooks must not log anything about scope, got:\n{log_txt}"
         );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn last_hero_removed_with_mode_on_still_restores_through_plan_b_hook() {
+    fn last_hero_removed_with_mode_on_still_restores_through_in_match_hook() {
         const HERO_UID: u32 = 2_000_555_011;
         let mut hero_on = HeroConfig {
             mode: HeroMode::On,
@@ -2137,15 +2048,14 @@ mod tests {
 
         set_match_tick(&mut m, 1);
         unsafe {
-            apply_plan_b_post_call(m.as_mut_ptr(), PlanBSource::B2Pressing, None, Some(&hero_on), None);
+            apply_in_match_post_call(m.as_mut_ptr(), MatchTickSource::Pressing, None, Some(&hero_on), None);
         }
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "Hero Mode must boost first");
 
-        // The last hero leaves heroes.cfg while `hero_mode on` stays: the next visit restores.
         Arc::make_mut(&mut hero_on).players.clear();
         set_match_tick(&mut m, 2);
         unsafe {
-            apply_plan_b_post_call(m.as_mut_ptr(), PlanBSource::B2Pressing, None, Some(&hero_on), None);
+            apply_in_match_post_call(m.as_mut_ptr(), MatchTickSource::Pressing, None, Some(&hero_on), None);
         }
         let left_behind = unsafe { hero_runtime::restore_match_if_needed(m.as_mut_ptr(), None) };
         assert_eq!(players[0], vanilla, "raw_Flair, PPM and Tier-3 must be given back");
@@ -2157,15 +2067,12 @@ mod tests {
         let off = LeverConfig::parse_strict("").expect("Mod Off");
         let off_watched = LeverConfig::parse_strict("scope watched_only\n").expect("scope only");
         let rules = LeverConfig::parse_strict("remap 22 2.25 -75.0 -55 127\n").expect("rules");
-        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_a\n")
+        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode vanilla_cap\n")
             .expect("star only");
-        // Whole tuner off: passthrough, whatever `scope` says.
         assert!(vtable20_is_passthrough(&off, || false));
         assert!(vtable20_is_passthrough(&off_watched, || false));
-        // Hero Mode active: never a passthrough, whatever `scope` says.
         assert!(!vtable20_is_passthrough(&off, || true));
         assert!(!vtable20_is_passthrough(&off_watched, || true));
-        // Any levers.cfg rule (mix/remap or the Star ladder): never a passthrough.
         assert!(!vtable20_is_passthrough(&rules, || false));
         assert!(!vtable20_is_passthrough(&star_only, || false));
     }

@@ -31,7 +31,7 @@ pub use hero_mode::{
 pub use lang::Lang;
 pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};
 pub use preview::{
-    HeroPreview, HeroPreviewMode, HeroSkip, HeroZonePreview, PlanAPreview, PlanBPreview, PlanBSkip,
+    HeroPreview, HeroPreviewMode, HeroSkip, HeroZonePreview, PreMatchStarPreview, LiveFlairPreview, LiveFlairSkip,
     PlayerPreview, PreviewInput, PreviewMatchKind, PreviewRejected, RemapPreview, SlotPreview,
     StarStagesPreview, preview_player, preview_star_stages,
 };
@@ -161,7 +161,7 @@ pub struct PlainDiff {
 
 /// Controls which FM27 match builds receive the `levers.cfg` attribute curve (`mix` / `remap`).
 ///
-/// It gates the mix/remap only. Star Flair (Plan A and Plan B) and Hero Mode are not affected by
+/// It gates the mix/remap only. Star Boost (pre-match and in-match) and Hero Mode are not affected by
 /// it: they act on every match under either value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MatchScope {
@@ -198,7 +198,7 @@ pub struct LeverConfig {
     pub channels: BTreeMap<i32, ChannelRule>,
     pub scope: MatchScope,
     pub header_note: String,
-    /// Optional Star-only Flair Gate (Plan A) & stateless `eff_flair` breakthrough (Plan B).
+    /// Optional Star Boost pre-match gate and stateless in-match `eff_flair` breakthrough.
     pub star_flair: StarFlairConfig,
 }
 
@@ -232,7 +232,6 @@ impl LeverConfig {
             BuiltinPreset::Gentle50 => {
                 let mut cfg = Self::balanced();
                 cfg.apply_macro_scales(0.5, 0.5, 0.5);
-                // Halve every mix channel's non-self help share (exact 50% interpolation toward vanilla)
                 for (&id, ch) in &mut cfg.channels {
                     if !ch.mixes.is_empty() {
                         let mut other_sum = 0.0;
@@ -254,7 +253,6 @@ impl LeverConfig {
             }
             BuiltinPreset::VanillaPace => {
                 let mut cfg = Self::balanced();
-                // Keep Acceleration (#49) and Pace (#53) strictly at vanilla 1.0x
                 if let Some(ch) = cfg.channels.get_mut(&49) {
                     ch.mixes.clear();
                     ch.remap = Some(RemapRule::default());
@@ -738,7 +736,6 @@ impl LeverConfig {
     }
 
     fn eval_channel_on_snapshot(id: i32, ch: &ChannelRule, orig: &[u8; 69]) -> i8 {
-        // Step 1: mix always reads from unmodified snapshot `orig` (no rule chaining)
         let mut v = if !ch.mixes.is_empty() {
             ch.mixes
                 .iter()
@@ -755,7 +752,6 @@ impl LeverConfig {
             orig[id as usize] as f64
         };
 
-        // Step 2: affine remap if enabled, otherwise default [1, 100] clamp
         let (lo, hi) = if let Some(ref r) = ch.remap {
             v = v * r.a + r.b;
             (r.lo, r.hi)
@@ -763,7 +759,6 @@ impl LeverConfig {
             (1, 100)
         };
 
-        // Step 3: banker's rounding (round ties to even), clamp to [lo, hi] and signed i8 [-128, 127]
         let rounded = v.round_ties_even();
         let clamped = if rounded.is_nan() {
             0
@@ -932,7 +927,6 @@ impl LeverConfig {
             .map(|m| m.weight)
             .sum();
 
-        // Fallback to Balanced non-self ratios (if present in current mixes) or equal split
         if non_self_sum < 1e-6 {
             let mut has_self = ch.mixes.iter().any(|m| m.src == id);
             if !has_self {
@@ -1517,13 +1511,11 @@ mod tests {
         let rep = cfg.validate();
         assert!(!rep.has_errors(), "unexpected errors: {:?}", rep.errors);
         assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
-        // 22 active channels: 13 mix channels (43 mix terms) + 20 remap rules = 63 rules
         assert_eq!(cfg.active_channel_count(), 22);
         assert_eq!(rep.total_mix_lines, 43);
         assert_eq!(rep.total_remap_lines, 20);
         assert_eq!(rep.total_active_rules(), 63);
         assert_eq!(cfg.active_rule_count(), 63);
-        // Strict parser accepts DEFAULT_BALANCED_CFG cleanly
         assert!(LeverConfig::parse_strict(DEFAULT_BALANCED_CFG).is_ok());
     }
 
@@ -1552,7 +1544,6 @@ mod tests {
                 );
             }
 
-            // Every mix channel sums to exact 1.0 within 1e-9; every remap stays <= 100
             for (&id, ch) in &cfg.channels {
                 if !ch.mixes.is_empty() {
                     let sum = ch.mix_weight_sum();
@@ -1570,10 +1561,6 @@ mod tests {
                 }
             }
 
-            // Dual-anchor invariance:
-            // - Expanding channels (a > 1.0) keep FM 20 (raw 100) strictly invariant at 100.
-            // - Compressing channels (a < 1.0, Pace/Accel) and identity/unremapped channels
-            //   keep FM 12 (raw 60) strictly invariant at 60.
             let out_mid = cfg.simulate_player(&mid);
             let out_top = cfg.simulate_player(&top);
             for slot in 0..69 {
@@ -1594,7 +1581,6 @@ mod tests {
                 }
             }
 
-            // Strict monotonicity across FM 1..=20 on all 54 modifiable slots, and zero engine cap
             for id in MIN_ATTR_ID..=MAX_ATTR_ID {
                 let mut prev = i32::MIN;
                 for fm in 1..=20 {
@@ -1686,14 +1672,13 @@ mod tests {
             BuiltinPreset::VanillaOff,
         ];
 
-        // Diverse player profiles: weak, average, elite, extreme low/high, asymmetric
         let mut profiles: Vec<[u8; 69]> = vec![[1u8; 69], [5u8; 69], [60u8; 69], [100u8; 69]];
         let mut mixed = [60u8; 69];
         for i in 0..15 {
-            mixed[i] = (i as u8) + 1; // locked position ratings 1..=15
+            mixed[i] = (i as u8) + 1;
         }
         mixed[15] = 20;
-        mixed[16] = 10; // drives negative output after remap!
+        mixed[16] = 10;
         mixed[17] = 95;
         mixed[22] = 90;
         mixed[25] = 85;
@@ -1712,9 +1697,7 @@ mod tests {
                 let mut buf = *p;
                 let applied = cfg.apply_in_place(&mut buf);
                 assert_eq!(applied, expect_active);
-                // Locked position slots 0..15 must NEVER be touched
                 assert_eq!(&buf[..15], &p[..15]);
-                // Exact two's-complement byte-for-byte match across all 69 slots
                 for i in 0..69 {
                     assert_eq!(
                         buf[i], sim[i] as u8,
@@ -1728,31 +1711,21 @@ mod tests {
 
     #[test]
     fn snapshot_non_chaining_bankers_rounding_and_signed_i8_clamp() {
-        // Vision (#25): 0.55*25 + 0.30*22 + 0.10*38 + 0.05*33, remap 1.45*v - 45.0 [-40, 100]
-        // Passing (#22) also has a remap, but Vision MUST read unmodified RAW Passing!
         let cfg = LeverConfig::balanced();
         let mut p = [60u8; 69];
         p[22] = 80;
         let out = cfg.simulate_player(&p);
-        // Vision mix = 60*0.55 + 80*0.30 + 60*0.10 + 60*0.05 = 33 + 24 + 6 + 3 = 66.0
-        // Vision remap = 1.45 * 66.0 - 45.0 = 95.7 - 45.0 = 50.7 -> 51
         assert_eq!(out[25], 51);
-        // Passing mix = 80*0.75 + 60*0.15 + 60*0.10 = 60 + 9 + 6 = 75.0
-        // Passing remap = 1.65 * 75.0 - 65.0 = 123.75 - 65.0 = 58.75 -> 59
         assert_eq!(out[22], 59);
 
-        // Banker's rounding (round ties to even): 62.5 -> 62, 63.5 -> 64
         let tie_cfg = LeverConfig::parse(
             "remap 22 0.5 32.5 1 100\nremap 24 0.5 33.5 1 100\n",
         );
         let tie_p = [60u8; 69];
         let tie_out = tie_cfg.simulate_player(&tie_p);
-        // 60*0.5 + 32.5 = 62.5 -> 62 (even)
         assert_eq!(tie_out[22], 62);
-        // 60*0.5 + 33.5 = 63.5 -> 64 (even)
         assert_eq!(tie_out[24], 64);
 
-        // Extreme negative/positive clamping stays safely within i8 [-128, 127] (no wraparound)
         let extreme = LeverConfig::parse(
             "remap 15 10.0 0.0 -200 200\nremap 16 10.0 -1000.0 -200 200\n",
         );
@@ -1788,7 +1761,6 @@ mod tests {
 
     #[test]
     fn strict_parser_rejects_locked_positions_and_out_of_range() {
-        // Every locked position slot 0..=14 must be rejected
         for slot in 0..MIN_ATTR_ID {
             let cfg_txt = format!("remap {slot} 2.0 -60.0 1 100\n");
             let errs = LeverConfig::parse_strict(&cfg_txt).unwrap_err();
@@ -1802,22 +1774,18 @@ mod tests {
             assert!(errs_m[0].contains(&format!("#{slot}")));
         }
 
-        // Out-of-range IDs (<0 or >68)
         assert!(LeverConfig::parse_strict("remap -1 1 0 1 100\n").is_err());
         assert!(LeverConfig::parse_strict("remap 69 1 0 1 100\n").is_err());
         assert!(LeverConfig::parse_strict("mix 69 15 1.0\n").is_err());
 
-        // Out-of-range clamp bounds & inverted bounds
         assert!(LeverConfig::parse_strict("remap 22 1 0 -129 100\n").is_err());
         assert!(LeverConfig::parse_strict("remap 22 1 0 1 128\n").is_err());
         assert!(LeverConfig::parse_strict("remap 22 1 0 80 20\n").is_err());
 
-        // Out-of-range weight & unknown directives
         assert!(LeverConfig::parse_strict("mix 22 22 -0.1\n").is_err());
         assert!(LeverConfig::parse_strict("mix 22 22 2.5\n").is_err());
         assert!(LeverConfig::parse_strict("scale 22 2.0\n").is_err());
 
-        // UTF-8 BOM prefix on line 1 is accepted cleanly
         let with_bom = "\u{feff}remap 22 2.0 -60.0 -30 127\n";
         let parsed = LeverConfig::parse_strict(with_bom).unwrap();
         assert_eq!(parsed.active_rule_count(), 1);
@@ -1844,7 +1812,6 @@ mod tests {
 
     #[test]
     fn eval_channel_curve_matches_apply_in_place_on_ties_and_i8_clamps() {
-        // Reproduce exact float-summation tie case: mix 22 22 0.012 + mix 22 38 0.988 + remap 22 1.5 0 1 100
         let tie_cfg = LeverConfig::parse_strict(
             "mix 22 22 0.012\nmix 22 38 0.988\nremap 22 1.5 0 1 100\n",
         )
@@ -1856,7 +1823,6 @@ mod tests {
             assert_eq!(curve, sim as i32, "tie parity drift at raw={raw}");
         }
 
-        // Verify exact curve parity for Balanced and Gentle50 across all 54 channels and raw 1..=100
         for preset in [BuiltinPreset::Balanced, BuiltinPreset::Gentle50] {
             let cfg = LeverConfig::from_preset(preset);
             for raw in 1..=100u8 {
@@ -1872,7 +1838,6 @@ mod tests {
             }
         }
 
-        // Unclamped remap bounds > i8 still clamp to [-128, 127] in curve & help_example
         let mut extreme = LeverConfig::parse("remap 22 10.0 0.0 -200 200\n");
         assert_eq!(extreme.eval_channel_curve(22, 60.0), 127);
         extreme.ensure_channel(22).remap = Some(RemapRule {
@@ -1884,7 +1849,6 @@ mod tests {
         assert_eq!(extreme.eval_channel_curve(22, 60.0), -128);
         assert_eq!(extreme.help_example_12_18(22), (-128.0_f64) / 5.0);
 
-        // Mix-only channel (remap == None) still reports clamp status against default [1, 100]
         let mix_only = LeverConfig::parse_strict("mix 22 22 1.5\nmix 22 38 0.5\n").unwrap();
         assert_eq!(mix_only.clamp_status_fm(22, 18.0), Some(true));
         assert_eq!(mix_only.clamp_status_fm(22, 2.0), None);
@@ -1892,7 +1856,6 @@ mod tests {
 
     #[test]
     fn fmt_float_precision_bounds_normalize_and_plain_diffs_mix_weights() {
-        // Non-physical remap coefficients rejected by strict parser & validator
         assert!(LeverConfig::parse_strict("remap 22 1e308 0 1 100\n").is_err());
         assert!(LeverConfig::parse_strict("remap 22 1 1e308 1 100\n").is_err());
         let mut bad = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
@@ -1904,7 +1867,6 @@ mod tests {
         });
         assert!(bad.validate().has_errors());
 
-        // fmt_float preserves up to 6 decimals without overflow
         let precise = LeverConfig::parse_strict("remap 22 1 0.5004 1 100\n").unwrap();
         let ser = precise.serialize();
         assert!(ser.contains("0.5004"), "serialized text lost 4th decimal: {ser}");
@@ -1916,14 +1878,12 @@ mod tests {
         assert_eq!(fmt_float(f64::INFINITY), "0.0");
         assert_eq!(fmt_float(-0.0), "0.0");
 
-        // normalize_mixes returns false on all-zero weights
         let mut ch_zero = ChannelRule {
             mixes: vec![MixTerm { src: 22, weight: 0.0 }],
             remap: None,
         };
         assert!(!ch_zero.normalize_mixes());
 
-        // set_help_share handles custom zero-weight non-Balanced source and missing self term
         let mut custom = LeverConfig::parse_strict("mix 22 15 0.0\n").unwrap();
         custom.set_help_share(22, 0.30);
         let ch = custom.channel(22);
@@ -1931,7 +1891,6 @@ mod tests {
         assert!(ch.mixes.iter().any(|m| m.src == 22 && (m.weight - 0.70).abs() < 1e-3));
         assert!(ch.mixes.iter().any(|m| m.src == 15 && (m.weight - 0.30).abs() < 1e-3));
 
-        // plain_diffs_from detects mix-weight rebalancing even when help_share is constant
         let base = LeverConfig::balanced();
         let mut rebalanced = base.clone();
         for m in &mut rebalanced.ensure_channel(22).mixes {
@@ -1950,12 +1909,10 @@ mod tests {
             "expected MixWeights diff for #22, got {diffs:?}"
         );
 
-        // has_same_rules ignores header_note (empty imported file == VanillaOff)
         let empty_imported = LeverConfig::parse_strict("").unwrap();
         let vanilla_off = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
         assert!(empty_imported.has_same_rules(&vanilla_off));
 
-        // validate_lang flags out-of-range / NaN mix weights across all 5 languages (0 CJK in En/Ko)
         let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
         for bad_w in [-0.2, 2.5, f64::NAN] {
             let mut bad_mix = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
@@ -1976,12 +1933,11 @@ mod tests {
     fn fm27_2_0_upper_cap_warnings_foot_bypass_set_gap_a_and_ieee754_guardrail() {
         let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
 
-        // 1. Legacy hi=127 remains strictly parseable & bit-exact, but warns on non-foot attrs in all 5 langs
         let legacy = LeverConfig::parse_strict("remap 38 2.25 -75.0 -55 127\n").unwrap();
         assert_eq!(legacy.eval_channel_curve(38, 100.0), 127);
         assert!(legacy.is_engine_capped_fm(38, 20.0));
-        assert!(legacy.is_engine_capped_fm(38, 16.0)); // 2.25*80 - 75 = 105 > 100
-        assert!(!legacy.is_engine_capped_fm(38, 15.0)); // 2.25*75 - 75 = 93.75 -> 94 <= 100
+        assert!(legacy.is_engine_capped_fm(38, 16.0));
+        assert!(!legacy.is_engine_capped_fm(38, 15.0));
         for lang in Lang::ALL {
             let rep = legacy.validate_lang(lang);
             assert!(!rep.has_errors(), "legacy hi=127 must not error in {lang:?}");
@@ -1996,7 +1952,6 @@ mod tests {
             }
         }
 
-        // 2. Foot slots (#39 Left Foot, #40 Right Foot) bypass FM 27.2.0's <=100 cap -> 0 warnings & not capped
         for foot_id in [39, 40] {
             assert!(is_foot_attr(foot_id));
             assert_eq!(pivot_raw_for(foot_id, 2.0), PIVOT_RAW);
@@ -2015,8 +1970,6 @@ mod tests {
             }
         }
 
-        // 3. IEEE-754 guardrail: Gentle50 Vision/Composure (1.225 * 100.0 - 22.5 = 100.00000000000001)
-        // MUST round to 100 before comparing and NOT false-positive as engine-capped!
         let g50 = LeverConfig::from_preset(BuiltinPreset::Gentle50);
         for id in [25, 67] {
             let r = g50.channel(id).remap.unwrap();
@@ -2026,25 +1979,22 @@ mod tests {
             assert_eq!(g50.clamp_status_fm(id, 20.0), None);
         }
 
-        // 4. set_gap_a defaults hi=100 (non-foot) vs hi=127 (foot) and uses dual-anchor pivot
         let bal = LeverConfig::balanced();
         let mut custom = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-        custom.set_gap_a(26, 1.5, -60, &bal); // Handling (#26, non-foot, expanding)
+        custom.set_gap_a(26, 1.5, -60, &bal);
         let r26 = custom.channel(26).remap.unwrap();
         assert_eq!(r26, RemapRule { a: 1.5, b: -50.0, lo: -60, hi: 100 });
         assert_eq!(pivot_fm_for(26, 1.5), 20);
 
-        custom.set_gap_a(26, 0.8, -60, &bal); // compressing switches smoothly to FM 12 pivot
+        custom.set_gap_a(26, 0.8, -60, &bal);
         let r26_comp = custom.channel(26).remap.unwrap();
         assert_eq!(r26_comp, RemapRule { a: 0.8, b: 12.0, lo: -60, hi: 100 });
         assert_eq!(pivot_fm_for(26, 0.8), 12);
 
-        custom.set_gap_a(39, 1.5, 1, &bal); // Left Foot (#39) keeps FM 12 pivot and default hi=127
+        custom.set_gap_a(39, 1.5, 1, &bal);
         let r39 = custom.channel(39).remap.unwrap();
         assert_eq!(r39, RemapRule { a: 1.5, b: -30.0, lo: 1, hi: 127 });
 
-        // 5. Snapping a legacy hi=127/lo=-55 channel to Balanced or Vanilla (1.0x) clears
-        // legacy bounds and warnings cleanly (and dragging back >1.0 widens lo to safe_lo).
         let mut snapped = bal.clone();
         snapped.ensure_channel(22).remap = Some(RemapRule { a: 2.25, b: -75.0, lo: -55, hi: 127 });
         assert_eq!(snapped.validate().warnings.len(), 1);
@@ -2069,8 +2019,6 @@ mod tests {
         assert!(snapped.validate().warnings.is_empty());
         assert!(!snapped.is_channel_modified_from(22, &bal));
 
-        // 6. Expanding a compressing channel (Pace #53, lo=1) above a=1.0 widens lo to safe_lo (-10)
-        // so FM 1..5 do not flat-bottom at 1; snapping back to Balanced (0.85) restores lo=1.
         let mut pace_exp = bal.clone();
         pace_exp.set_gap_a(53, 1.35, -10, &bal);
         assert_eq!(
@@ -2087,14 +2035,12 @@ mod tests {
 
     #[test]
     fn star_flair_directives_roundtrip_validate_and_reject_unsafe_eff_above_100() {
-        // Default Balanced emits zero star_flair lines (100% backward compatible).
         let bal = LeverConfig::balanced();
         assert!(!bal.star_flair.is_enabled());
         assert!(!bal.serialize().contains("star_flair_"));
 
-        // Valid Plan A and Plan B directives parse strictly and round-trip identically.
         let txt = "\
-star_flair_mode plan_b_auto
+star_flair_mode beyond_cap
 star_flair_tier 1 145 6500 or 75 75 80 45 none
 star_flair_tier 2 158 7200 and 82 80 88 65 PMtt,PMoo
 star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
@@ -2102,10 +2048,10 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         let cfg = LeverConfig::parse_strict(txt).expect("valid star_flair config");
         assert!(!cfg.is_empty());
         assert_eq!(cfg.active_rule_count(), 1);
-        assert_eq!(cfg.star_flair.mode, StarFlairMode::PlanBAuto);
-        assert!(cfg.star_flair.mode.uses_plan_b2());
-        assert!(cfg.star_flair.mode.uses_plan_b1());
-        assert_eq!(cfg.star_flair.t3.plan_b_eff_flair, 90);
+        assert_eq!(cfg.star_flair.mode, StarFlairMode::BeyondCap);
+        assert!(cfg.star_flair.mode.uses_pressing_hook());
+        assert!(cfg.star_flair.mode.uses_commentary_hook());
+        assert_eq!(cfg.star_flair.t3.live_eff_flair, 90);
         assert_eq!(
             cfg.star_flair.t3.ppm_mask,
             PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO
@@ -2117,22 +2063,20 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         assert!(reparsed.has_same_rules(&cfg));
         assert!(!reparsed.validate().has_errors());
 
-        // Plan B eff_flair > 100 MUST be rejected strictly (prevents Flair_rolled >= 120 overflow!).
         let unsafe_eff = "\
-star_flair_mode plan_b_auto
+star_flair_mode beyond_cap
 star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
 ";
         let errs = LeverConfig::parse_strict(unsafe_eff)
-            .expect_err("plan_b_eff > 100 must be rejected");
+            .expect_err("live_eff > 100 must be rejected");
         assert!(errs[0].contains("100"), "unexpected error: {:?}", errs);
 
-        // PMro opt-in parses cleanly and emits a validation warning when enabled.
         let pmro_cfg = LeverConfig::parse_strict(
-            "star_flair_mode plan_a\nstar_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMro\n",
+            "star_flair_mode vanilla_cap\nstar_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMro\n",
         )
         .expect("PMro opt-in must parse");
-        assert_eq!(pmro_cfg.star_flair.mode, StarFlairMode::PlanA);
-        assert!(!pmro_cfg.star_flair.mode.uses_plan_b());
+        assert_eq!(pmro_cfg.star_flair.mode, StarFlairMode::VanillaCap);
+        assert!(!pmro_cfg.star_flair.mode.uses_live_boost());
         let rep = pmro_cfg.validate();
         assert!(!rep.has_errors());
         assert!(!rep.warnings.is_empty(), "PMro should emit an AI warning");
@@ -2140,7 +2084,6 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
 
     #[test]
     fn match_scope_directive_roundtrips_and_validates_strictly() {
-        // Default config without `scope` line parses as MatchScope::All and omits `scope` on serialize.
         let bal = LeverConfig::balanced();
         assert_eq!(bal.scope, MatchScope::All);
         assert!(
@@ -2148,7 +2091,6 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
             "default All scope should keep levers.cfg backward-compatible"
         );
 
-        // Enabling WatchedOnly serializes `scope watched_only` and round-trips through strict & permissive parsers.
         let mut watched = bal.clone();
         watched.scope = MatchScope::WatchedOnly;
         let text = watched.serialize();
@@ -2159,18 +2101,15 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
         assert_eq!(parsed_strict.scope, MatchScope::WatchedOnly);
         assert_eq!(parsed_perm.scope, MatchScope::WatchedOnly);
 
-        // `has_same_rules` ignores scope (preserving curve preset identity), whereas `has_same_config` checks both.
         assert!(watched.has_same_rules(&bal));
         assert!(!watched.has_same_config(&bal));
         assert!(watched.has_same_config(&parsed_strict));
 
-        // Explicit `scope all` (case-insensitive) overrides an earlier `scope watched_only`.
         let override_cfg =
             LeverConfig::parse_strict("scope watched_only\nscope ALL # back to all\nremap 22 1.65 -65 -60 100\n")
                 .expect("override scope");
         assert_eq!(override_cfg.scope, MatchScope::All);
 
-        // Invalid syntax / unknown scope tokens rejected in all 5 languages.
         for bad in ["scope", "scope all extra", "scope full_detail_only"] {
             for lang in Lang::ALL {
                 assert!(
@@ -2183,13 +2122,12 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
 
     #[test]
     fn scope_and_star_flair_directives_coexist_and_roundtrip_in_one_levers_cfg() {
-        // One levers.cfg carrying all five directives: scope, mix, remap, star_flair_mode, star_flair_tier.
         let txt = "\
 scope watched_only
 mix 22 38 0.25
 remap 22 2.25 -75 -55 127
 remap 49 0.85 9 1 100
-star_flair_mode plan_b_auto
+star_flair_mode beyond_cap
 star_flair_tier 1 145 6500 or 75 75 80 45 none
 star_flair_tier 2 158 7200 and 82 80 88 65 PMtt,PMoo
 star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
@@ -2198,8 +2136,8 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
             let cfg = LeverConfig::parse_strict_lang(txt, lang)
                 .unwrap_or_else(|e| panic!("five-directive config must parse in {lang:?}: {e:?}"));
             assert_eq!(cfg.scope, MatchScope::WatchedOnly);
-            assert_eq!(cfg.star_flair.mode, StarFlairMode::PlanBAuto);
-            assert_eq!(cfg.star_flair.t3.plan_b_eff_flair, 90);
+            assert_eq!(cfg.star_flair.mode, StarFlairMode::BeyondCap);
+            assert_eq!(cfg.star_flair.t3.live_eff_flair, 90);
             assert_eq!(cfg.channel(22).mixes.len(), 1);
             assert_eq!(cfg.channel(49).remap, Some(RemapRule { a: 0.85, b: 9.0, lo: 1, hi: 100 }));
         }
@@ -2208,10 +2146,9 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         assert!(!cfg.is_empty());
         assert!(!cfg.validate().has_errors());
 
-        // serialize -> parse_strict / parse (permissive) reproduce the same scope, rules and star tiers.
         let serialized = cfg.serialize();
         assert!(serialized.lines().any(|l| l.trim() == "scope watched_only"));
-        assert!(serialized.contains("star_flair_mode plan_b_auto"));
+        assert!(serialized.contains("star_flair_mode beyond_cap"));
         let strict = LeverConfig::parse_strict(&serialized).expect("serialized text must re-parse");
         let permissive = LeverConfig::parse(&serialized);
         for reparsed in [&strict, &permissive] {
@@ -2222,7 +2159,6 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         }
         assert_eq!(strict.serialize(), serialized, "serialize must be a fixed point");
 
-        // Scope stays independent of the star_flair lines: flipping only scope keeps the rules equal.
         let mut all_scope = cfg.clone();
         all_scope.scope = MatchScope::All;
         assert!(all_scope.has_same_rules(&cfg));
@@ -2233,13 +2169,11 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         assert_eq!(all_reparsed.scope, MatchScope::All);
         assert_eq!(all_reparsed.star_flair, cfg.star_flair);
 
-        // A star_flair-only file under watched_only is NOT Mod Off (Plan A still has work to do).
-        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode plan_a\n")
+        let star_only = LeverConfig::parse_strict("scope watched_only\nstar_flair_mode vanilla_cap\n")
             .expect("scope + star_flair_mode must parse");
         assert_eq!(star_only.scope, MatchScope::WatchedOnly);
         assert!(!star_only.is_empty());
 
-        // The unknown-directive diagnostic lists all five directives in every language.
         for lang in Lang::ALL {
             let errs = LeverConfig::parse_strict_lang("bogus 1 2 3\n", lang)
                 .expect_err("unknown directive must be rejected");
@@ -2253,21 +2187,17 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
     fn star_flair_is_a_setting_diff_and_survives_a_preset_switch() {
         let bal = LeverConfig::balanced();
         let mut star = LeverConfig::balanced();
-        star.star_flair.mode = StarFlairMode::PlanB1Commentary;
-        // A Star-only difference is one setting difference (like scope), not zero.
+        star.star_flair.mode = StarFlairMode::CommentaryOnly;
         assert_eq!(star.setting_diff_count(&bal), 1);
         assert_eq!(bal.setting_diff_count(&star), 1);
-        // Mode off but a custom tier line still differs (the line is written to levers.cfg).
         let mut tier_only = LeverConfig::balanced();
         tier_only.star_flair.t2.min_ca = 151;
         assert_eq!(tier_only.setting_diff_count(&bal), 1);
-        // scope + Star differ: two settings.
         let mut both = star.clone();
         both.scope = MatchScope::WatchedOnly;
         assert_eq!(both.setting_diff_count(&bal), 2);
         assert_eq!(bal.setting_diff_count(&bal.clone()), 0);
 
-        // A preset owns only the attribute rules: scope and Star come from the workbench.
         let switched = both.with_preset_rules(BuiltinPreset::VanillaOff);
         assert_eq!(switched.scope, MatchScope::WatchedOnly);
         assert_eq!(switched.star_flair, both.star_flair);

@@ -111,7 +111,7 @@ mod tests {
             cfg.star_flair.mode = StarFlairMode::Off;
             assert_eq!(cfg.validate_lang(lang).warnings.len(), 1);
             assert!(star_warnings(&cfg, lang).is_empty());
-            cfg.star_flair.mode = StarFlairMode::PlanBAuto;
+            cfg.star_flair.mode = StarFlairMode::BeyondCap;
             let all = cfg.validate_lang(lang).warnings;
             assert_eq!(all.len(), 3);
             assert_eq!(star_warnings(&cfg, lang), all[1..]);
@@ -158,7 +158,7 @@ mod tests {
         let cell = CellRef { tier: CellTier::Two, field: StarField::MinCa };
         desk.edit_draft(cell, "210");
         assert!(export_report(&LeverConfig::balanced(), &desk, Lang::En).has_errors());
-        let loaded = LeverConfig::parse_strict("star_flair_mode plan_a").unwrap();
+        let loaded = LeverConfig::parse_strict("star_flair_mode vanilla_cap").unwrap();
         desk.clear_drafts();
         assert_eq!(desk.draft_text(cell), None);
         assert!(!export_report(&loaded, &desk, Lang::En).has_errors());
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn invalid_draft_precedes_core_errors_and_keeps_warnings_in_five_languages() {
         let mut cfg = LeverConfig::balanced();
-        cfg.star_flair.mode = StarFlairMode::PlanA;
+        cfg.star_flair.mode = StarFlairMode::VanillaCap;
         cfg.star_flair.t1.ppm_mask = PPM_BIT_PMRO;
         cfg.star_flair.t3.min_ca = 201;
         let mut desk = StarDesk::default();

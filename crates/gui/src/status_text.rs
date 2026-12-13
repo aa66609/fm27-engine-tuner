@@ -163,7 +163,7 @@ mod tests {
             ..status(Lang::ZhTw)
         });
         assert!(line.ends_with("僅觀看比賽 · 明星加成：關閉（分檔已自訂，開啟後才生效）"), "{line}");
-        sf.mode = StarFlairMode::PlanBAuto;
+        sf.mode = StarFlairMode::BeyondCap;
         let line = status_line(&StatusInputs { star: &sf, ..status(Lang::En) });
         assert!(line.ends_with(" · Star Boost: Beyond Cap"), "{line}");
     }

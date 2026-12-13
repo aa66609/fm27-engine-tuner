@@ -1,4 +1,4 @@
-//! Plan B — Stateless Dual-Vtable `eff_flair` (>50) Breakthrough Booster.
+//! In-match live flair boost — Stateless Dual-Vtable `eff_flair` (>50) Breakthrough Booster.
 //!
 //! Works seamlessly across BOTH watched matches and headless background full-sim matches,
 //! surviving `0x180e33140` `.pkm` destroy/deserialize rebuilds and `DEFAULT_BALANCED_CFG`
@@ -17,15 +17,13 @@
 //! - `MATCH_PLAYER + 0x1246` (`u16`): Current Reputation (`playing_data + 0xF66`)
 //! - `MATCH_PLAYER + 0x1248` (`u16`): REAL CA (`playing_data + 0xF68`, `1 <= ca <= pa <= 200`)
 //! - `MATCH_PLAYER + 0x1E68` (`i32`): `Flair_rolled` (hard-capped `<= 105`, NEVER `>= 120`!)
-//! - `MATCH_PLAYER + 0x2280` (`i32`): `eff_flair` (vanilla `<= 50`, Plan B `<= 100`)
+//! - `MATCH_PLAYER + 0x2280` (`i32`): `eff_flair` (vanilla `<= 50`, In-match live flair boost `<= 100`)
 //! - `MATCH_PLAYER + 0x237C` (`i32`): `last_refresh_tick`
 //! - `MATCH_PLAYER + 0x23D2` (`u8`): status (`matches!(status, 1 | 4 | 7)`, mask `0x92` from `0x180033810`)
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fm27_tuner_core::{MAX_SAFE_STAR_FLAIR_ROLLED, StarFlairConfig};
-// Only the unit tests below still name these (through `use super::*`); the predicates that
-// used them now live in `fm27_tuner_core::star_flair`.
 #[cfg(test)]
 use fm27_tuner_core::{MAX_SAFE_STAR_EFF_FLAIR, PPM_BIT_PMTT};
 
@@ -34,28 +32,28 @@ use crate::star_gate::StarTier;
 #[cfg(windows)]
 use crate::win32;
 
-pub(crate) mod plan_b;
-pub use plan_b::*;
+pub(crate) mod match_layout;
+pub use match_layout::*;
 
-static B2_CALLS: AtomicU64 = AtomicU64::new(0);
-static B2_BOOSTS: AtomicU64 = AtomicU64::new(0);
-static B1_CALLS: AtomicU64 = AtomicU64::new(0);
-static B1_FALLBACK_BOOSTS: AtomicU64 = AtomicU64::new(0);
+static PRESSING_CALLS: AtomicU64 = AtomicU64::new(0);
+static PRESSING_BOOSTS: AtomicU64 = AtomicU64::new(0);
+static COMMENTARY_CALLS: AtomicU64 = AtomicU64::new(0);
+static COMMENTARY_FALLBACK_BOOSTS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlanBStats {
-    pub b2_calls: u64,
-    pub b2_boosts: u64,
-    pub b1_calls: u64,
-    pub b1_fallback_boosts: u64,
+pub struct LiveFlairStats {
+    pub pressing_calls: u64,
+    pub pressing_boosts: u64,
+    pub commentary_calls: u64,
+    pub commentary_fallback_boosts: u64,
 }
 
-pub fn plan_b_stats() -> PlanBStats {
-    PlanBStats {
-        b2_calls: B2_CALLS.load(Ordering::Relaxed),
-        b2_boosts: B2_BOOSTS.load(Ordering::Relaxed),
-        b1_calls: B1_CALLS.load(Ordering::Relaxed),
-        b1_fallback_boosts: B1_FALLBACK_BOOSTS.load(Ordering::Relaxed),
+pub fn live_flair_stats() -> LiveFlairStats {
+    LiveFlairStats {
+        pressing_calls: PRESSING_CALLS.load(Ordering::Relaxed),
+        pressing_boosts: PRESSING_BOOSTS.load(Ordering::Relaxed),
+        commentary_calls: COMMENTARY_CALLS.load(Ordering::Relaxed),
+        commentary_fallback_boosts: COMMENTARY_FALLBACK_BOOSTS.load(Ordering::Relaxed),
     }
 }
 
@@ -67,16 +65,16 @@ pub fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Pure, stateless, event-driven Plan B evaluator for a single `MATCH_PLAYER`.
+/// Pure, stateless, event-driven In-match live flair boost evaluator for a single `MATCH_PLAYER`.
 ///
 /// - Fires ONLY when `eff_cur` was freshly computed by vanilla `0x1800351b0` (`1..=50`)
 ///   and is strictly below `target_eff` (`<= 100`).
 /// - Subsequent ticks see `eff_cur == target_eff` (or `> 50`) and return `None` in O(1),
-///   guaranteeing zero double-scaling even when both B-2 and B-1 hooks are installed!
+///   guaranteeing zero double-scaling even when both pressing and commentary hooks are installed!
 /// - Rescales `Flair_rolled` using `old_max = eff_cur.max(1) + 2` (preserving vanilla's
 ///   training-bonus ceiling) + deterministic `splitmix64` jitter, hard-clamped to `<= 105`.
 #[allow(clippy::too_many_arguments)]
-pub fn compute_plan_b_boost(
+pub fn compute_live_flair_boost(
     cfg: &StarFlairConfig,
     status: u8,
     gk_pos: u8,
@@ -92,17 +90,12 @@ pub fn compute_plan_b_boost(
     team_idx: usize,
     slot_idx: usize,
 ) -> Option<(StarTier, i32, i32)> {
-    // Exact 0x180033810 active player status bitmask 0x92: 1 (on-pitch), 4 (treatment), 7 (active).
     if !matches!(status, 1 | 4 | 7) {
         return None;
     }
-    // Mode, goalkeeper, CA/PA/CurrentRep bounds and the T3 -> T2 -> T1 ladder are the pure
-    // functions in `fm27_tuner_core::star_flair` (shared with the GUI preview); `target_eff`
-    // arrives already clamped to `1..=MAX_SAFE_STAR_EFF_FLAIR`.
     let (tier, target_eff) = cfg
-        .select_plan_b(gk_pos, flair_signed, ppm, ca, pa, current_rep)
+        .select_live(gk_pos, flair_signed, ppm, ca, pa, current_rep)
         .ok()?;
-    // Idempotent refresh guard: vanilla 0x1800351b0 caps eff_flair at 50.
     if eff_cur <= 0 || eff_cur > 50 || eff_cur >= target_eff {
         return None;
     }
@@ -112,7 +105,6 @@ pub fn compute_plan_b_boost(
     let clamped_rolled = rolled_cur.clamp(0, old_max as i32) as i64;
     let base_scaled = (clamped_rolled * new_max) / old_max;
 
-    // Zero interference with FM27's PCG32 stream: deterministic splitmix64 jitter in [-1, +1].
     let h = splitmix64(
         ((match_seed as u64) << 32)
             ^ (((last_refresh_tick as u32) as u64) << 8)
@@ -159,43 +151,43 @@ fn range_writable(addr: usize, len: usize) -> bool {
 ///
 /// # Safety
 /// `match_ptr` must be a live `MATCH*` obtained from `MATCH_PRESSING_MANAGER_DEFENDER + 0x08`
-/// (Plan B-2) or `COMMENTARY_SYSTEM::vtable[4]` arg1 (Plan B-1). Every pointer and field range
+/// (in-match pressing hook) or `COMMENTARY_SYSTEM::vtable[4]` arg1 (in-match commentary hook). Every pointer and field range
 /// is checked via `VirtualQuery` (`is_range_readable` / `is_range_writable`) before dereference.
-pub unsafe fn apply_plan_b_to_match(
+pub unsafe fn apply_live_flair_to_match(
     match_ptr: *mut u8,
     cfg: &StarFlairConfig,
-    source: PlanBSource,
+    source: MatchTickSource,
     custom_logger: Option<&Logger>,
 ) -> usize {
-    unsafe { apply_plan_b_to_match_excluding(match_ptr, cfg, source, &[], custom_logger) }
+    unsafe { apply_live_flair_to_match_excluding(match_ptr, cfg, source, &[], custom_logger) }
 }
 
-/// Same as [`apply_plan_b_to_match`], skipping any `MATCH_PLAYER*` address listed in
+/// Same as [`apply_live_flair_to_match`], skipping any `MATCH_PLAYER*` address listed in
 /// `excluded_player_ptrs` (used so active Hero Mode players never collide with Star Tiers).
 ///
 /// # Safety
-/// Same safety preconditions as [`apply_plan_b_to_match`].
-pub unsafe fn apply_plan_b_to_match_excluding(
+/// Same safety preconditions as [`apply_live_flair_to_match`].
+pub unsafe fn apply_live_flair_to_match_excluding(
     match_ptr: *mut u8,
     cfg: &StarFlairConfig,
-    source: PlanBSource,
+    source: MatchTickSource,
     excluded_player_ptrs: &[usize],
     custom_logger: Option<&Logger>,
 ) -> usize {
     let source_enabled = match source {
-        PlanBSource::B2Pressing => cfg.mode.uses_plan_b2(),
-        PlanBSource::B1Commentary => cfg.mode.uses_plan_b1(),
+        MatchTickSource::Pressing => cfg.mode.uses_pressing_hook(),
+        MatchTickSource::Commentary => cfg.mode.uses_commentary_hook(),
     };
     if !source_enabled || !ptr_plausible(match_ptr) {
         return 0;
     }
 
     match source {
-        PlanBSource::B2Pressing => {
-            B2_CALLS.fetch_add(1, Ordering::Relaxed);
+        MatchTickSource::Pressing => {
+            PRESSING_CALLS.fetch_add(1, Ordering::Relaxed);
         }
-        PlanBSource::B1Commentary => {
-            B1_CALLS.fetch_add(1, Ordering::Relaxed);
+        MatchTickSource::Commentary => {
+            COMMENTARY_CALLS.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -247,7 +239,6 @@ pub unsafe fn apply_plan_b_to_match_excluding(
                 continue;
             }
 
-            // Fast O(1) check on status & eff_flair before reading extended fields.
             if !range_readable(p_addr + MP_STATUS_OFFSET, 1)
                 || !range_readable(p_addr + MP_EFF_FLAIR_OFFSET, 4)
             {
@@ -292,7 +283,7 @@ pub unsafe fn apply_plan_b_to_match_excluding(
                 std::ptr::read_unaligned(player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
             };
 
-            if let Some((tier, new_eff, new_rolled)) = compute_plan_b_boost(
+            if let Some((tier, new_eff, new_rolled)) = compute_live_flair_boost(
                 cfg,
                 status,
                 gk_pos,
@@ -328,24 +319,24 @@ pub unsafe fn apply_plan_b_to_match_excluding(
 
     if boosted_here > 0 {
         let total = match source {
-            PlanBSource::B2Pressing => {
-                B2_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed) + boosted_here as u64
+            MatchTickSource::Pressing => {
+                PRESSING_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed) + boosted_here as u64
             }
-            PlanBSource::B1Commentary => {
-                B1_FALLBACK_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed)
+            MatchTickSource::Commentary => {
+                COMMENTARY_FALLBACK_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed)
                     + boosted_here as u64
             }
         };
         let prev = total - boosted_here as u64;
         if prev == 0 || (prev / 100) < (total / 100) {
             if let Some((tier, ca, old_e, new_e, new_r)) = sample_log {
-                let st = plan_b_stats();
+                let st = live_flair_stats();
                 let msg = format!(
-                    "Plan B {} boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: b2_boosts={}, b1_fallback={})",
+                    "In-match Star Boost [{}] boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: pressing={}, commentary_fallback={})",
                     source.as_str(),
                     tier.as_str(),
-                    st.b2_boosts,
-                    st.b1_fallback_boosts
+                    st.pressing_boosts,
+                    st.commentary_fallback_boosts
                 );
                 if let Some(l) = custom_logger {
                     l.info(&msg);
@@ -395,13 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_match_b2_boosts_tiered_stars_and_b1_is_idempotent_noop() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+    fn synthetic_match_pressing_boosts_tiered_stars_and_commentary_is_idempotent_noop() {
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
 
-        // 5 players on home team: T3 superstar, T2 elite, T1 good winger, GK, bench sub (status=2)
-        let mut p_t3 = make_player(1, 1, 98, PPM_BIT_PMTT, 188, 192, 9200, 50, 52); // training bonus 52!
-        let mut p_t2 = make_player(4, 1, 88, PPM_BIT_PMTT, 162, 175, 7600, 50, 40); // status 4 active!
-        let mut p_t1 = make_player(7, 1, 80, 0, 148, 160, 6800, 38, 30); // status 7 active!
+        let mut p_t3 = make_player(1, 1, 98, PPM_BIT_PMTT, 188, 192, 9200, 50, 52);
+        let mut p_t2 = make_player(4, 1, 88, PPM_BIT_PMTT, 162, 175, 7600, 50, 40);
+        let mut p_t1 = make_player(7, 1, 80, 0, 148, 160, 6800, 38, 30);
         let mut p_gk = make_player(1, 20, 98, PPM_BIT_PMTT, 190, 195, 9200, 50, 45);
         let mut p_bench = make_player(2, 1, 98, PPM_BIT_PMTT, 188, 192, 9200, 50, 45);
         let mut p_avg = make_player(1, 1, 50, 0, 110, 120, 4500, 26, 20);
@@ -428,9 +418,8 @@ mod tests {
         match_buf[MATCH_HOME_TEAM_OFFSET..MATCH_HOME_TEAM_OFFSET + std::mem::size_of::<usize>()]
             .copy_from_slice(&home_ptr.to_ne_bytes());
 
-        // 1. Plan B-2 runs first -> boosts T3 (50->90), T2 (50->65), T1 (38->45), skips GK/bench/avg!
         let n1 = unsafe {
-            apply_plan_b_to_match(match_buf.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_live_flair_to_match(match_buf.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(n1, 3);
         assert_eq!(read_i32(&p_t3, MP_EFF_FLAIR_OFFSET), 90);
@@ -442,43 +431,40 @@ mod tests {
         assert_eq!(read_i32(&p_bench, MP_EFF_FLAIR_OFFSET), 50);
         assert_eq!(read_i32(&p_avg, MP_EFF_FLAIR_OFFSET), 26);
 
-        // 2. Plan B-1 runs on same tick -> ZERO double scaling (T3/T2 > 50, T1 already == 45)!
         let n2 = unsafe {
-            apply_plan_b_to_match(match_buf.as_mut_ptr(), &cfg, PlanBSource::B1Commentary, None)
+            apply_live_flair_to_match(match_buf.as_mut_ptr(), &cfg, MatchTickSource::Commentary, None)
         };
         assert_eq!(n2, 0);
 
-        // 3. Simulate vanilla 480-tick refresh resetting T3 back to eff=50, rolled=42 -> re-boosts cleanly!
         p_t3[MP_EFF_FLAIR_OFFSET..MP_EFF_FLAIR_OFFSET + 4].copy_from_slice(&50i32.to_le_bytes());
         p_t3[MP_FLAIR_ROLLED_OFFSET..MP_FLAIR_ROLLED_OFFSET + 4]
             .copy_from_slice(&42i32.to_le_bytes());
         let n3 = unsafe {
-            apply_plan_b_to_match(match_buf.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_live_flair_to_match(match_buf.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(n3, 1);
         assert_eq!(read_i32(&p_t3, MP_EFF_FLAIR_OFFSET), 90);
 
-        // 4. Finished match (flag bit 2) -> skipped cleanly!
         p_t3[MP_EFF_FLAIR_OFFSET..MP_EFF_FLAIR_OFFSET + 4].copy_from_slice(&50i32.to_le_bytes());
         match_buf[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         let n4 = unsafe {
-            apply_plan_b_to_match(match_buf.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_live_flair_to_match(match_buf.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(n4, 0);
         assert_eq!(read_i32(&p_t3, MP_EFF_FLAIR_OFFSET), 50);
     }
 
     #[test]
-    fn plan_a_mode_never_triggers_plan_b_and_rolled_stays_strictly_below_120() {
-        let cfg_a = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+    fn vanilla_cap_mode_never_triggers_live_boost_and_rolled_stays_strictly_below_120() {
+        let cfg_vanilla = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         assert_eq!(
-            compute_plan_b_boost(&cfg_a, 1, 1, 98, PPM_BIT_PMTT, 190, 195, 9500, 50, 50, 1, 0, 0, 0),
+            compute_live_flair_boost(&cfg_vanilla, 1, 1, 98, PPM_BIT_PMTT, 190, 195, 9500, 50, 50, 1, 0, 0, 0),
             None
         );
 
-        let mut cfg_max = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
-        cfg_max.t3.plan_b_eff_flair = 150; // hostile override clamped to 100
-        let (_, eff, rolled) = compute_plan_b_boost(
+        let mut cfg_max = StarFlairConfig::with_mode(StarFlairMode::PressingOnly);
+        cfg_max.t3.live_eff_flair = 150;
+        let (_, eff, rolled) = compute_live_flair_boost(
             &cfg_max,
             1,
             1,

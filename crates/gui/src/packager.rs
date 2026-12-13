@@ -223,7 +223,6 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
         ModAssetOrigin::External(mod_root) => {
             let src = mod_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
             if !src.is_file() {
-                // Fallback to embedded workspace docs for README.md / LICENSE when external folder omits them
                 if rel == REL_README_MD {
                     return Ok(Some(BUNDLED_README_MD.to_vec()));
                 }
@@ -327,6 +326,7 @@ pub fn package_mod_zip(
 pub struct DeployOutcome {
     pub plugin_dir: PathBuf,
     pub has_bepinex_core: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub wrote_dlls: bool,
     pub skipped_locked_dlls: bool,
     pub dll_disposition: crate::deploy_commit::DllDisposition,
@@ -351,7 +351,7 @@ impl HookFeature {
     pub fn required_exports(self) -> &'static [&'static str] {
         match self {
             Self::MatchScope => &["fm27_hook_players_skipped_scope"],
-            Self::StarFlair => &["fm27_hook_star_players_gated", "fm27_hook_plan_b_boosts"],
+            Self::StarFlair => &["fm27_hook_star_players_gated", "fm27_hook_live_flair_boosts"],
         }
     }
 }
@@ -430,6 +430,7 @@ pub fn has_bepinex_il2cpp(dir: &Path) -> bool {
 ///   overwrite an invalid or unreadable `levers.cfg` and propagates rename failures without copying.
 /// - In source-only unbundled builds (where plugin DLLs were not embedded), writes `levers.cfg`
 ///   cleanly and reports `wrote_dlls = false` so the UI can surface a clear localized hint.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn deploy_to_fm27_folder(
     origin: &ModAssetOrigin,
     cfg_text: &str,
@@ -519,9 +520,6 @@ pub fn open_in_explorer(path: &Path) {
     }
 }
 
-// =============================================================================
-// FM27 Automatic Installation Discovery (Steam / Epic / Xbox / Drive Fallback)
-// =============================================================================
 
 pub const FM27_STEAM_APP_ID: &str = "4530370";
 
@@ -549,7 +547,6 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    // Exclude Pre-Game Editor folders explicitly
     if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
         let lower_name = name.to_ascii_lowercase();
         if lower_name.contains("editor") {
@@ -562,8 +559,6 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
         return false;
     }
 
-    // When Unity's `fm_Data/app.info` is present, verify product identity explicitly
-    // (distinguishes Football Manager 27 from Football Manager 26 even under custom folder names).
     let app_info = dir.join("fm_Data").join("app.info");
     if app_info.is_file() {
         if let Ok(info_text) = fs::read_to_string(&app_info) {
@@ -573,8 +568,6 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
         }
     }
 
-    // Fallback when `fm_Data/app.info` is absent (e.g. minimal mock directories):
-    // reject folder names that clearly denote a different Football Manager year (e.g. FM26).
     if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
         let lower_name = name.to_ascii_lowercase();
         if (lower_name.contains("football manager") || lower_name.contains("footballmanager"))
@@ -686,8 +679,8 @@ mod win_reg {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    pub const HKEY_CURRENT_USER: isize = -2147483647_i32 as isize; // 0x80000001
-    pub const HKEY_LOCAL_MACHINE: isize = -2147483646_i32 as isize; // 0x80000002
+    pub const HKEY_CURRENT_USER: isize = -2147483647_i32 as isize;
+    pub const HKEY_LOCAL_MACHINE: isize = -2147483646_i32 as isize;
     const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 
     #[link(name = "advapi32")]
@@ -793,7 +786,6 @@ impl PathEqCi for PathBuf {
 /// 3. Xbox / PC Game Pass (`<Drive>:\XboxGames\Football Manager 27\Content`)
 /// 4. Common library directories across mounted drive letters (`C..=Z`)
 pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
-    // 1a. Direct Steam Uninstall Registry entry for FM27 (AppID 4530370)
     #[cfg(target_os = "windows")]
     {
         for subkey in [
@@ -815,7 +807,6 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
         }
     }
 
-    // 1b. Steam libraryfolders.vdf + appmanifest_4530370.acf
     let mut steam_libs: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]
     let steam_roots = steam_roots_from_registry();
@@ -843,7 +834,6 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
 
     for lib in &steam_libs {
         let steamapps = lib.join("steamapps");
-        // Check exact FM27 Steam AppManifest first
         let acf = steamapps.join(format!("appmanifest_{FM27_STEAM_APP_ID}.acf"));
         if let Ok(text) = fs::read_to_string(&acf) {
             for dir_name in parse_vdf_values(&text, "installdir") {
@@ -853,7 +843,6 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
                 }
             }
         }
-        // Fallback: direct folder names under steamapps/common
         for folder in ["Football Manager 27", "Football Manager 2027"] {
             let cand = steamapps.join("common").join(folder);
             if is_valid_fm27_dir(&cand) {
@@ -862,7 +851,6 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
         }
     }
 
-    // 2. Epic Games Store manifests
     let epic_manifests = Path::new(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
     if let Ok(rd) = fs::read_dir(epic_manifests) {
         for entry in rd.flatten() {
@@ -887,7 +875,6 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
         }
     }
 
-    // 3 & 4. Xbox / PC Game Pass & Common Drive-Root Libraries (C..=Z)
     for letter in b'C'..=b'Z' {
         let drive = format!("{}:\\", letter as char);
         let root = Path::new(&drive);
@@ -944,7 +931,7 @@ mod tests {
         "fm27_hook_players_remapped",
         "fm27_hook_players_skipped_scope",
         "fm27_hook_star_players_gated",
-        "fm27_hook_plan_b_boosts",
+        "fm27_hook_live_flair_boosts",
         "fm27_hook_hero_boosts",
     ];
 
@@ -953,7 +940,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let plugin_dir = root.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
         fs::create_dir_all(&plugin_dir).unwrap();
-        // Minimal MZ-prefixed mock payloads
         fs::write(plugin_dir.join(FILE_CSHARP_DLL), b"MZ_MOCK_CSHARP_PLUGIN_DLL").unwrap();
         fs::write(plugin_dir.join(FILE_NATIVE_DLL), b"MZ_MOCK_NATIVE_HOOK_DLL").unwrap();
         root
@@ -1057,7 +1043,6 @@ mod tests {
         assert!(!out1.plugin_dir.join("levers.cfg.bak").exists());
         assert!(!out1.plugin_dir.join("levers.cfg.orig.bak").exists());
 
-        // Second deploy overwrites levers.cfg cleanly with NO backup/ folder or .bak file
         let cfg2 = LeverConfig::from_preset(crate::model::BuiltinPreset::Gentle50).serialize();
         let out2 = deploy_to_fm27_folder(&origin, &cfg2, &tmp_game).unwrap();
         assert_eq!(
@@ -1068,7 +1053,6 @@ mod tests {
         assert!(!out2.plugin_dir.join("levers.cfg.bak").exists());
         assert!(!out2.plugin_dir.join("levers.cfg.orig.bak").exists());
 
-        // save_levers_in_place also overwrites cleanly without creating any .bak file
         save_levers_in_place(&tmp_game, &cfg1).unwrap();
         assert_eq!(
             fs::read_to_string(out2.plugin_dir.join(FILE_LEVERS_CFG)).unwrap(),
@@ -1078,7 +1062,6 @@ mod tests {
         assert!(!out2.plugin_dir.join("levers.cfg.bak").exists());
         assert!(!out2.plugin_dir.join("levers.cfg.orig.bak").exists());
 
-        // Inspect confirms installed state
         let info = inspect_fm27_dir(&tmp_game, Fm27DetectSource::Manual);
         assert!(info.has_mod_installed);
         assert!(info.existing_levers.is_some());
@@ -1101,7 +1084,6 @@ mod tests {
         let origin = ModAssetOrigin::External(empty_origin_dir.clone());
         let cfg = LeverConfig::balanced().serialize();
 
-        // Deploy gracefully writes levers.cfg only and flags wrote_dlls = false
         let out = deploy_to_fm27_folder(&origin, &cfg, &tmp_game).unwrap();
         assert!(!out.wrote_dlls);
         assert!(!out.plugin_installed);
@@ -1110,7 +1092,6 @@ mod tests {
             cfg
         );
 
-        // Package ZIP refuses to emit a broken archive without DLLs
         let err = package_mod_zip(&origin, &cfg, &tmp_zip, None, Lang::En).unwrap_err();
         assert!(err.to_string().contains("bundle-plugin"));
         assert!(!tmp_zip.exists());
@@ -1129,19 +1110,16 @@ mod tests {
         fs::create_dir_all(&dest).unwrap();
         let old_cfg = LeverConfig::balanced().serialize();
         fs::write(dest.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
-        // v2.2.0-era hook: knows `scope`, not `star_flair_*`.
         let old_hook = synthetic_pe(&V220_EXPORTS);
         fs::write(dest.join(FILE_NATIVE_DLL), &old_hook).unwrap();
 
         let mut star = LeverConfig::balanced();
-        star.star_flair.mode = crate::model::StarFlairMode::PlanA;
+        star.star_flair.mode = crate::model::StarFlairMode::VanillaCap;
         let star_text = star.serialize();
         let cfg_path = dest.join(FILE_LEVERS_CFG);
         assert_eq!(target_dir_missing_hook_features(&cfg_path, &star_text), vec![HookFeature::StarFlair]);
-        // Balanced (no scope, no Star) needs nothing from the hook.
         assert!(target_dir_missing_hook_features(&cfg_path, &old_cfg).is_empty());
 
-        // 1. Unbundled origin: the old on-disk hook stays, levers.cfg is refused.
         let empty_origin = tmp.join("empty_origin");
         fs::create_dir_all(&empty_origin).unwrap();
         let unbundled = ModAssetOrigin::External(empty_origin);
@@ -1149,8 +1127,6 @@ mod tests {
         assert_eq!(out.hook_missing_features, vec![HookFeature::StarFlair]);
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), old_cfg);
 
-        // 2. External origin that itself carries the old hook (DLL "up to date" with the origin):
-        //    still refused, because the hook left in place is what reads levers.cfg.
         let old_origin = tmp.join("old_origin");
         let old_origin_plugin = old_origin.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
         fs::create_dir_all(&old_origin_plugin).unwrap();
@@ -1161,7 +1137,6 @@ mod tests {
         assert_eq!(out.hook_missing_features, vec![HookFeature::StarFlair]);
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), old_cfg);
 
-        // 3. Mode off but custom tier lines: the lines are in the file, so Star is still required.
         let mut tier_only = LeverConfig::balanced();
         tier_only.star_flair.t1.min_ca = 141;
         assert!(!tier_only.star_flair.is_enabled());
@@ -1169,7 +1144,6 @@ mod tests {
         assert_eq!(required_hook_features(&tier_text), vec![HookFeature::StarFlair]);
         assert!(!deploy_to_fm27_folder(&unbundled, &tier_text, &game).unwrap().hook_missing_features.is_empty());
 
-        // 4. Scope + Star next to a non-PE file: both refused (unreadable exports = none).
         fs::write(dest.join(FILE_NATIVE_DLL), b"MZ_garbage fm27_hook_star_players_gated").unwrap();
         let mut both = star.clone();
         both.scope = crate::model::MatchScope::WatchedOnly;
@@ -1178,7 +1152,6 @@ mod tests {
             vec![HookFeature::MatchScope, HookFeature::StarFlair]
         );
 
-        // 5. A v2.3.0 hook (all six exports) accepts it.
         fs::write(dest.join(FILE_NATIVE_DLL), synthetic_pe(&V230_EXPORTS)).unwrap();
         let out = deploy_to_fm27_folder(&unbundled, &both.serialize(), &game).unwrap();
         assert!(out.hook_missing_features.is_empty());
@@ -1188,7 +1161,7 @@ mod tests {
 
     #[test]
     fn required_hook_features_reads_directives_not_comments() {
-        assert!(required_hook_features("# scope watched_only\n# star_flair_mode plan_a\nremap 41 1 10 1 100\n").is_empty());
+        assert!(required_hook_features("# scope watched_only\n# star_flair_mode vanilla_cap\nremap 41 1 10 1 100\n").is_empty());
         assert_eq!(required_hook_features("\u{feff}scope all\n"), vec![HookFeature::MatchScope]);
         assert_eq!(
             required_hook_features("star_flair_mode off   # comment\nscope watched_only\n"),
@@ -1281,12 +1254,10 @@ mod tests {
             cfg1
         );
 
-        // Clear read-only before cleanup and rapid re-deploy check
         let mut perms2 = fs::metadata(&existing_hook).unwrap().permissions();
         perms2.set_readonly(false);
         fs::set_permissions(&existing_hook, perms2).unwrap();
 
-        // Repeated deploys cleanly overwrite levers.cfg with zero backup/ directories or .bak files
         let mut last_cfg = String::new();
         for i in 0..5 {
             last_cfg = format!("remap 22 1.5 -30.0 1 {}\n", 80 + i);
@@ -1309,7 +1280,6 @@ mod tests {
         let tmp = std::env::temp_dir().join("fm27_tuner_r2_identity_bepinex_test");
         let _ = fs::remove_dir_all(&tmp);
 
-        // 1. FM26 with fm.exe + fm_Data/app.info is rejected
         let fm26 = tmp.join("Football Manager 26");
         fs::create_dir_all(fm26.join("fm_Data")).unwrap();
         fs::write(fm26.join("fm.exe"), b"").unwrap();
@@ -1320,7 +1290,6 @@ mod tests {
         .unwrap();
         assert!(!is_valid_fm27_dir(&fm26));
 
-        // 2. FM27 with custom folder name + fm_Data/app.info is accepted
         let fm27 = tmp.join("MyCustomGameDir");
         fs::create_dir_all(fm27.join("fm_Data")).unwrap();
         fs::write(fm27.join("fm.exe"), b"").unwrap();
@@ -1331,12 +1300,10 @@ mod tests {
         .unwrap();
         assert!(is_valid_fm27_dir(&fm27));
 
-        // 3. Standalone winhttp.dll alone does NOT count as BepInEx 6 IL2CPP
         fs::write(fm27.join("winhttp.dll"), b"MZ").unwrap();
         assert!(!has_bepinex_il2cpp(&fm27));
         assert!(!inspect_fm27_dir(&fm27, Fm27DetectSource::Manual).has_bepinex);
 
-        // 4. Adding BepInEx/core/BepInEx.Unity.IL2CPP.dll satisfies BepInEx 6 IL2CPP check
         fs::create_dir_all(fm27.join("BepInEx").join("core")).unwrap();
         fs::write(
             fm27.join("BepInEx")
@@ -1363,8 +1330,7 @@ mod tests {
     #[test]
     fn star_flair_lines_survive_load_preset_switch_edit_save_and_deploy() {
         use crate::model::{BuiltinPreset, MatchScope};
-        // plan_b1 / plan_b2 are never shown by the GUI; the tier lines are custom.
-        for mode in ["plan_b1", "plan_b2"] {
+        for mode in ["commentary", "pressing"] {
             let original = format!(
                 "# hand written\n\
                  remap 41 1.0 10.0 1 100\n\
@@ -1373,23 +1339,19 @@ mod tests {
                  star_flair_tier 2 150 7000 and 80 79 86 62 PMtt\n\
                  star_flair_tier 3 165 8000 and 86 84 96 88 PMtt,PMok,PMoo,PMro\n"
             );
-            // Load exactly like the GUI does at startup / import.
             let loaded = LeverConfig::parse_strict(&original).expect("valid star_flair levers.cfg");
 
-            // Edit things the GUI edits: switch preset, change one gap, toggle scope.
             let mut cfg = loaded.with_preset_rules(BuiltinPreset::Gentle50);
             let baseline = LeverConfig::from_preset(BuiltinPreset::Gentle50);
             cfg.set_gap_a(41, 1.3, 1, &baseline);
             cfg.scope = MatchScope::WatchedOnly;
 
-            // Save path.
             let tmp = std::env::temp_dir().join(format!("fm27_tuner_star_roundtrip_{mode}"));
             let _ = fs::remove_dir_all(&tmp);
             let saved = export_levers_to_path(&tmp.join("levers.cfg"), &cfg.serialize()).unwrap();
             let saved_text = fs::read_to_string(&saved).unwrap();
             assert_eq!(star_lines(&saved_text), star_lines(&original), "save ({mode})");
 
-            // Deploy path (no hook DLL on either side, so nothing gates the write).
             let game = tmp.join("game");
             fs::create_dir_all(&game).unwrap();
             let empty_origin = tmp.join("empty_origin");
@@ -1439,7 +1401,6 @@ mod tests {
         fs::create_dir_all(&empty_root).unwrap();
         let unbundled_origin = ModAssetOrigin::External(empty_root.clone());
 
-        // Case 0: Direct export helper catches sibling pre-scope DLL only for WatchedOnly
         assert_eq!(
             target_dir_missing_hook_features(&existing_cfg, &watched_text),
             vec![HookFeature::MatchScope]
@@ -1451,14 +1412,12 @@ mod tests {
         )
         .is_empty());
 
-        // Case 1: Unbundled origin over pre-scope on-disk DLL refuses to overwrite levers.cfg
         let out_unbundled =
             deploy_to_fm27_folder(&unbundled_origin, &watched_text, &tmp_game).unwrap();
         assert_eq!(out_unbundled.hook_missing_features, vec![HookFeature::MatchScope]);
         assert!(!out_unbundled.skipped_locked_dlls);
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
 
-        // Case 2: Bundled/External build where pre-scope DLL is locked/read-only also refuses overwrite
         let mut perms = fs::metadata(&existing_hook).unwrap().permissions();
         perms.set_readonly(true);
         fs::set_permissions(&existing_hook, perms).unwrap();
@@ -1469,7 +1428,6 @@ mod tests {
         assert!(out_locked.skipped_locked_dlls);
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), old_cfg);
 
-        // Case 3: Once DLL is unlocked and upgraded (or already carries the scope export), deploy succeeds
         let mut perms2 = fs::metadata(&existing_hook).unwrap().permissions();
         perms2.set_readonly(false);
         fs::set_permissions(&existing_hook, perms2).unwrap();

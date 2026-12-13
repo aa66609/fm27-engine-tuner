@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fm27_tuner_core::HeroConfig;
 
-use crate::flair_boost::plan_b::{
+use crate::flair_boost::match_layout::{
     MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MP_STATUS_OFFSET, TEAM_COUNT_OFFSET,
     TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET,
 };

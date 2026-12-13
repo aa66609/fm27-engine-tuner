@@ -33,9 +33,9 @@ const GAME_PLUGIN_W: &[u16] = &[
 
 /// Decorated MSVC RTTI type name inside `TypeDescriptor::name` (offset `+0x10`).
 const TARGET_TYPE_NAME: &[u8] = b".?AVGAME_MATCH_BUILDER@@\0";
-/// Plan B-2 primary universal RTTI target (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]`).
+/// in-match pressing primary universal RTTI target (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]`).
 pub const PRESSING_TYPE_NAME: &[u8] = b".?AVMATCH_PRESSING_MANAGER_DEFENDER@pressing@simatch@@\0";
-/// Plan B-1 watched-match fallback RTTI target (`COMMENTARY_SYSTEM::vtable[4]`).
+/// in-match commentary watched-match fallback RTTI target (`COMMENTARY_SYSTEM::vtable[4]`).
 pub const COMMENTARY_TYPE_NAME: &[u8] = b".?AVCOMMENTARY_SYSTEM@simatch@@\0";
 
 /// Vtable index of `GAME_MATCH_BUILDER::vtable[1]` (`movzx eax, BYTE PTR [rcx + disp32]; ret`),
@@ -43,11 +43,11 @@ pub const COMMENTARY_TYPE_NAME: &[u8] = b".?AVCOMMENTARY_SYSTEM@simatch@@\0";
 /// `0` for background `FIXTURE_TO_PLAY_FULL` and non-match `mode 1..5` builds.
 pub const WATCHED_FLAG_VTABLE_INDEX: usize = 1;
 
-/// Vtable index to wrap for Plan A (`vtable[20]`, byte offset `+0xA0`).
+/// Vtable index to wrap for pre-match (`vtable[20]`, byte offset `+0xA0`).
 pub const TARGET_VTABLE_INDEX: usize = 20;
-/// Vtable index to wrap for Plan B-2 (`vtable[1]`, byte offset `+0x08`).
+/// Vtable index to wrap for in-match pressing (`vtable[1]`, byte offset `+0x08`).
 pub const PRESSING_VTABLE_INDEX: usize = 1;
-/// Vtable index to wrap for Plan B-1 (`vtable[4]`, byte offset `+0x20`).
+/// Vtable index to wrap for in-match commentary (`vtable[4]`, byte offset `+0x20`).
 pub const COMMENTARY_VTABLE_INDEX: usize = 4;
 
 /// Exact byte length of `GAME_MATCH_BUILDER::vtable[1]`'s expected getter sequence:
@@ -74,7 +74,6 @@ pub fn validate_vtable1_prologue(bytes: &[u8; VTABLE1_PROLOGUE_LEN]) -> Option<u
 const MODULE_POLL_ATTEMPTS: usize = 6000;
 const MODULE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-// PE section characteristic flags
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
 const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
@@ -88,8 +87,8 @@ const DATA_SECTION_FLAG_MASK: u32 = IMAGE_SCN_CNT_CODE
 
 const _: () = assert!(DATA_SECTION_FLAG_MASK == 0x2200_0060);
 
-const DOS_MAGIC: u16 = 0x5A4D; // "MZ"
-const PE_SIGNATURE: u32 = 0x0000_4550; // "PE\0\0"
+const DOS_MAGIC: u16 = 0x5A4D;
+const PE_SIGNATURE: u32 = 0x0000_4550;
 const MACHINE_AMD64: u16 = 0x8664;
 const OPT_MAGIC_PE64: u16 = 0x020B;
 const COL_SIG_X64: u32 = 1;
@@ -173,8 +172,6 @@ pub fn wait_and_locate_vtable20() -> Result<VtableTarget, String> {
         return Err("Timed out after 5 minutes waiting for game_plugin.dll".to_string());
     }
 
-    // SAFETY: `module_base` is a loaded module handle returned by `GetModuleHandleW`, and every
-    // read inside `locate_vtable20_in_image` is validated via `VirtualQuery`.
     unsafe { locate_vtable20_in_image(module_base, win32::is_address_executable) }
 }
 
@@ -214,7 +211,7 @@ where
     Ok(VtableTarget::from_slot_and_watched_getter(slot_target, watched_getter))
 }
 
-/// Resolves Plan B-2 primary hook `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` inside `base`.
+/// Resolves in-match pressing primary hook `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` inside `base`.
 ///
 /// # Safety
 /// `base` must point to a mapped PE64 image in the current process address space.
@@ -231,7 +228,7 @@ where
     }
 }
 
-/// Resolves Plan B-1 watched-match fallback hook `COMMENTARY_SYSTEM::vtable[4]` inside `base`.
+/// Resolves in-match commentary watched-match fallback hook `COMMENTARY_SYSTEM::vtable[4]` inside `base`.
 ///
 /// # Safety
 /// `base` must point to a mapped PE64 image in the current process address space.
@@ -275,7 +272,7 @@ where
 /// stored in sibling slot `probe_index` of the resolved vtable when that address lies inside an
 /// executable section and passes `exec_page_check` (`None` otherwise, or when no probe is requested).
 ///
-/// Only `GAME_MATCH_BUILDER` requests a probe (`vtable[1]` watched-flag getter). The Plan B classes
+/// Only `GAME_MATCH_BUILDER` requests a probe (`vtable[1]` watched-flag getter). The in-match classes
 /// pass `None`: `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` is the hooked slot itself, not a getter.
 ///
 /// # Safety
@@ -299,7 +296,6 @@ where
     }
     let type_label = String::from_utf8_lossy(type_name.strip_suffix(&[0]).unwrap_or(type_name));
 
-    // 1. Validate DOS header
     if !win32::is_range_readable(base, 0x40) {
         return Err(format!("DOS header at {base:#x} is not readable"));
     }
@@ -312,7 +308,6 @@ where
         return Err(format!("implausible e_lfanew {e_lfanew:#x}"));
     }
 
-    // 2. Validate NT headers (Signature + FileHeader + OptionalHeader64 prefix)
     let nt_addr = base
         .checked_add(e_lfanew)
         .ok_or_else(|| "e_lfanew overflow".to_string())?;
@@ -347,7 +342,6 @@ where
         return Err(format!("implausible SizeOfImage {size_of_image:#x}"));
     }
 
-    // 3. Parse section headers strictly by characteristics (NEVER by section names!)
     let sec_table = opt_hdr
         .checked_add(opt_hdr_size)
         .ok_or_else(|| "section table address overflow".to_string())?;
@@ -411,7 +405,6 @@ where
         ));
     }
 
-    // 4. Locate TypeDescriptor RVA(s) for `type_name`
     let mut td_rvas: Vec<u32> = Vec::new();
     for &(seg_start, seg_len) in &data_ranges {
         if seg_len < type_name.len() {
@@ -444,8 +437,7 @@ where
         ));
     }
 
-    // 5. Locate MSVC x64 CompleteObjectLocator(s): sig==1, offset==0, pTypeDescriptor==td_rva, pSelf==col_rva
-    let mut cols: Vec<(u32, u32, usize)> = Vec::new(); // (td_rva, col_rva, col_addr)
+    let mut cols: Vec<(u32, u32, usize)> = Vec::new();
     for &(seg_start, seg_len) in &data_ranges {
         let align_pad = (4 - (seg_start & 3)) & 3;
         if seg_len < align_pad + COL_SIZE {
@@ -510,14 +502,12 @@ where
         ));
     }
 
-    // 6. Locate vtable where vtable[-1] == col_ptr and verify vtable[0] & vtable[vtable_index] are executable
     let in_exec_section = |addr: usize| -> bool {
         exec_ranges
             .iter()
             .any(|&(start, end)| addr >= start && addr < end)
     };
 
-    // vtable[-1] ..= vtable[max(vtable_index, probe_index)]
     let last_index = vtable_index.max(probe_index.unwrap_or(0));
     let needed_bytes = (last_index + 2) * std::mem::size_of::<usize>();
     let mut matches: Vec<(VtableSlotTarget, Option<usize>)> = Vec::new();
@@ -559,8 +549,6 @@ where
                     let fn_target = unsafe { *(slot_addr as *const usize) };
 
                     if in_exec_section(fn0) && in_exec_section(fn_target) && exec_page_check(fn_target) {
-                        // Optional sibling-slot probe: reported only when it also points into an
-                        // executable section/page, and never decides whether this candidate matches.
                         let probe_fn_addr = probe_index.and_then(|idx| {
                             let probe_slot_addr = vtable_addr + idx * std::mem::size_of::<usize>();
                             let probe_fn = unsafe { *(probe_slot_addr as *const usize) };
@@ -662,32 +650,23 @@ mod tests {
 
     #[test]
     fn locates_vtable20_in_synthetic_pe64_with_scrambled_section_names() {
-        // Allocate a synthetic PE64 image aligned to 8 bytes with intentionally scrambled section names:
-        //   .xtext (0x60000020) = code
-        //   .text  (0x40000040) = rodata (COL + vtable)
-        //   .xdata (0xC0000040) = rwdata (TypeDescriptor)
-        //   .tls$  (0xE0000020) = virtualized code (must be ignored during data scan!)
-        //   .reloc (0x42000040) = discardable data (must be ignored!)
         let mut backing = vec![0usize; 0x8000 / std::mem::size_of::<usize>()];
         let img = unsafe {
             std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 0x8000)
         };
         let base = img.as_ptr() as usize;
 
-        // DOS header
         write_u16(img, 0, DOS_MAGIC);
         write_u32(img, 0x3C, 0x80);
 
-        // NT headers at 0x80
         let nt = 0x80;
         write_u32(img, nt, PE_SIGNATURE);
         write_u16(img, nt + 4, MACHINE_AMD64);
-        write_u16(img, nt + 6, 5); // 5 sections
-        write_u16(img, nt + 20, 0xF0); // OptionalHeader64 size
+        write_u16(img, nt + 6, 5);
+        write_u16(img, nt + 20, 0xF0);
         write_u16(img, nt + 24, OPT_MAGIC_PE64);
-        write_u32(img, nt + 24 + 0x38, 0x8000); // SizeOfImage
+        write_u32(img, nt + 24 + 0x38, 0x8000);
 
-        // Section headers at nt + 24 + 0xF0 = 0x188
         let sh = nt + 24 + 0xF0;
         write_section_header(img, sh, b".xtext\0\0", 0x1000, 0x1000, 0x1000, 0x6000_0020);
         write_section_header(img, sh + 40, b".text\0\0\0", 0x1000, 0x2000, 0x1000, 0x4000_0040);
@@ -695,38 +674,32 @@ mod tests {
         write_section_header(img, sh + 120, b".tls$\0\0\0", 0x1000, 0x4000, 0x1000, 0xE000_0020);
         write_section_header(img, sh + 160, b".reloc\0\0", 0x1000, 0x5000, 0x1000, 0x4200_0040);
 
-        // Put a decoy TypeDescriptor string inside .tls$ (exec/code) and .reloc (discardable) — must be skipped!
         img[0x4010..0x4010 + TARGET_TYPE_NAME.len()].copy_from_slice(TARGET_TYPE_NAME);
         img[0x5010..0x5010 + TARGET_TYPE_NAME.len()].copy_from_slice(TARGET_TYPE_NAME);
 
-        // Real TypeDescriptor in .xdata at RVA 0x3100 (name at +0x10 = 0x3110)
         let td_rva: u32 = 0x3100;
         img[0x3110..0x3110 + TARGET_TYPE_NAME.len()].copy_from_slice(TARGET_TYPE_NAME);
 
-        // Real CompleteObjectLocator in .text (rodata!) at RVA 0x2200
         let col_rva: u32 = 0x2200;
         write_u32(img, 0x2200, COL_SIG_X64);
-        write_u32(img, 0x2204, 0); // offset == 0
-        write_u32(img, 0x2208, 0); // cdOffset == 0
+        write_u32(img, 0x2204, 0);
+        write_u32(img, 0x2208, 0);
         write_u32(img, 0x220C, td_rva);
-        write_u32(img, 0x2210, 0x2300); // pClassDescriptor (non-zero inside image)
-        write_u32(img, 0x2214, col_rva); // pSelf == col_rva
+        write_u32(img, 0x2210, 0x2300);
+        write_u32(img, 0x2214, col_rva);
 
-        // Real vtable in .text (rodata!) with vtable[-1] at RVA 0x2400, vtable[0] at 0x2408
         let meta_rva = 0x2400usize;
         let vtable_rva = meta_rva + 8;
         write_usize(img, meta_rva, base + col_rva as usize);
-        let fn0_rva = 0x1120usize; // inside .xtext
-        let fn1_rva = 0x1200usize; // inside .xtext (`movzx eax, byte ptr [rcx + 0x1df]; ret`)
-        let fn20_rva = 0x1450usize; // inside .xtext
+        let fn0_rva = 0x1120usize;
+        let fn1_rva = 0x1200usize;
+        let fn20_rva = 0x1450usize;
         img[fn1_rva..fn1_rva + VTABLE1_PROLOGUE_LEN]
             .copy_from_slice(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]);
         write_usize(img, vtable_rva, base + fn0_rva);
         write_usize(img, vtable_rva + WATCHED_FLAG_VTABLE_INDEX * 8, base + fn1_rva);
         write_usize(img, vtable_rva + TARGET_VTABLE_INDEX * 8, base + fn20_rva);
 
-        // Heap pages are RW (not PAGE_EXECUTE), so pass `|_| true` for page exec predicate while
-        // still enforcing the full PE `IMAGE_SCN_MEM_EXECUTE` section check.
         let target = unsafe { locate_vtable20_in_image(base, |_| true) }
             .expect("RTTI resolver should locate synthetic vtable[20]");
 
@@ -738,11 +711,9 @@ mod tests {
         assert_eq!(target.vtable1_fn_addr, Some(base + fn1_rva));
         assert_eq!(target.vtable1_fn_rva, Some(fn1_rva));
         assert_eq!(target.vtable1_flag_offset, Some(0x1DF));
-        assert_eq!(target.data_sections_scanned, 2); // only .text and .xdata
-        assert_eq!(target.exec_sections_found, 2); // .xtext and .tls$
+        assert_eq!(target.data_sections_scanned, 2);
+        assert_eq!(target.exec_sections_found, 2);
 
-        // Graceful degradation: mismatched vtable[1] prologue keeps vtable[20] discovery succeeding
-        // with vtable1_* fields set to None so `scope watched_only` can fail safe cleanly.
         img[fn1_rva] = 0x90;
         let degraded = unsafe { locate_vtable20_in_image(base, |_| true) }
             .expect("vtable[1] prologue mismatch must not fail vtable[20] discovery");
@@ -774,7 +745,6 @@ mod tests {
         write_section_header(img, sh, b".xtext\0\0", 0x1000, 0x1000, 0x1000, 0x6000_0020);
         write_section_header(img, sh + 40, b".text\0\0\0", 0x1000, 0x2000, 0x1000, 0x4000_0040);
 
-        // TD + COL + vtable in .text, but vtable[20] points into data section (.text), NOT .xtext!
         img[0x2010..0x2010 + TARGET_TYPE_NAME.len()].copy_from_slice(TARGET_TYPE_NAME);
         write_u32(img, 0x2100, COL_SIG_X64);
         write_u32(img, 0x2104, 0);
@@ -783,15 +753,15 @@ mod tests {
         write_u32(img, 0x2114, 0x2100);
 
         write_usize(img, 0x2200, base + 0x2100);
-        write_usize(img, 0x2208, base + 0x1010); // vtable[0] in .xtext
-        write_usize(img, 0x2208 + 20 * 8, base + 0x2800); // vtable[20] in data (INVALID!)
+        write_usize(img, 0x2208, base + 0x1010);
+        write_usize(img, 0x2208 + 20 * 8, base + 0x2800);
 
         let res = unsafe { locate_vtable20_in_image(base, |_| true) };
         assert!(res.is_err(), "vtable[20] pointing into non-executable section must fail");
     }
 
     #[test]
-    fn locates_plan_b2_pressing_and_plan_b1_commentary_vtables_in_synthetic_pe64() {
+    fn locates_pressing_and_commentary_vtables_in_synthetic_pe64() {
         let mut backing = vec![0usize; 0x8000 / std::mem::size_of::<usize>()];
         let img = unsafe {
             std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 0x8000)
@@ -813,37 +783,35 @@ mod tests {
         write_section_header(img, sh + 40, b".sxdata\0", 0x1000, 0x2000, 0x1000, 0x4000_0040);
         write_section_header(img, sh + 80, b".rdata\0\0", 0x1000, 0x3000, 0x1000, 0xC000_0040);
 
-        // Plan B-2: PRESSING_TYPE_NAME at TD RVA 0x3100, COL at 0x2100, vtable[-1] at 0x2200
         img[0x3110..0x3110 + PRESSING_TYPE_NAME.len()].copy_from_slice(PRESSING_TYPE_NAME);
         write_u32(img, 0x2100, COL_SIG_X64);
         write_u32(img, 0x210C, 0x3100);
         write_u32(img, 0x2110, 0x2180);
         write_u32(img, 0x2114, 0x2100);
         write_usize(img, 0x2200, base + 0x2100);
-        write_usize(img, 0x2208, base + 0x1100); // vt[0]
-        write_usize(img, 0x2208 + PRESSING_VTABLE_INDEX * 8, base + 0x1140); // vt[1]
+        write_usize(img, 0x2208, base + 0x1100);
+        write_usize(img, 0x2208 + PRESSING_VTABLE_INDEX * 8, base + 0x1140);
 
-        // Plan B-1: COMMENTARY_TYPE_NAME at TD RVA 0x3200, COL at 0x2300, vtable[-1] at 0x2400
         img[0x3210..0x3210 + COMMENTARY_TYPE_NAME.len()].copy_from_slice(COMMENTARY_TYPE_NAME);
         write_u32(img, 0x2300, COL_SIG_X64);
         write_u32(img, 0x230C, 0x3200);
         write_u32(img, 0x2310, 0x2380);
         write_u32(img, 0x2314, 0x2300);
         write_usize(img, 0x2400, base + 0x2300);
-        write_usize(img, 0x2408, base + 0x1200); // vt[0]
-        write_usize(img, 0x2408 + COMMENTARY_VTABLE_INDEX * 8, base + 0x1280); // vt[4]
+        write_usize(img, 0x2408, base + 0x1200);
+        write_usize(img, 0x2408 + COMMENTARY_VTABLE_INDEX * 8, base + 0x1280);
 
-        let b2 = unsafe { locate_pressing_vtable1_in_image(base, |_| true) }
-            .expect("Plan B-2 pressing vtable[1] must resolve");
-        assert_eq!(b2.vtable_index, 1);
-        assert_eq!(b2.orig_fn_rva, 0x1140);
-        assert_eq!(b2.slot_addr, base + 0x2208 + 8);
+        let pressing = unsafe { locate_pressing_vtable1_in_image(base, |_| true) }
+            .expect("in-match pressing vtable[1] must resolve");
+        assert_eq!(pressing.vtable_index, 1);
+        assert_eq!(pressing.orig_fn_rva, 0x1140);
+        assert_eq!(pressing.slot_addr, base + 0x2208 + 8);
 
-        let b1 = unsafe { locate_commentary_vtable4_in_image(base, |_| true) }
-            .expect("Plan B-1 commentary vtable[4] must resolve");
-        assert_eq!(b1.vtable_index, 4);
-        assert_eq!(b1.orig_fn_rva, 0x1280);
-        assert_eq!(b1.slot_addr, base + 0x2408 + 4 * 8);
+        let commentary = unsafe { locate_commentary_vtable4_in_image(base, |_| true) }
+            .expect("in-match commentary vtable[4] must resolve");
+        assert_eq!(commentary.vtable_index, 4);
+        assert_eq!(commentary.orig_fn_rva, 0x1280);
+        assert_eq!(commentary.slot_addr, base + 0x2408 + 4 * 8);
     }
 }
 
@@ -853,17 +821,14 @@ mod prologue_tests {
 
     #[test]
     fn validates_vtable1_prologue_and_rejects_mismatched_bytes() {
-        // Exact FM 27.2.0 bytes at 0x18457d300 (`movzx eax, BYTE PTR [rcx+0x1df]; ret`)
         assert_eq!(
             validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
             Some(0x1DF)
         );
-        // Future update shifted struct offset (+0x10 -> 0x1EF) still passes cleanly
         assert_eq!(
             validate_vtable1_prologue(&[0x0F, 0xB6, 0x81, 0xEF, 0x01, 0x00, 0x00, 0xC3]),
             Some(0x1EF)
         );
-        // Rejects wrong opcode, missing `ret`, zero offset, or implausibly large offset (>= 0x10000)
         assert_eq!(
             validate_vtable1_prologue(&[0x48, 0x8B, 0x81, 0xDF, 0x01, 0x00, 0x00, 0xC3]),
             None

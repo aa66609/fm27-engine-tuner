@@ -350,8 +350,8 @@ pub fn text(key: StarText, lang: Lang) -> &'static str {
         StarText::AppliesAllNarrow => vocab::match_scope_name(MatchScope::All, lang),
         StarText::StarTitle => vocab::star_flair_feature_name(lang),
         StarText::StarModeOff => vocab::star_flair_mode_name(StarFlairMode::Off, lang).unwrap(),
-        StarText::StarModeVanilla => vocab::star_flair_mode_name(StarFlairMode::PlanA, lang).unwrap(),
-        StarText::StarModeBeyond => vocab::star_flair_mode_name(StarFlairMode::PlanBAuto, lang).unwrap(),
+        StarText::StarModeVanilla => vocab::star_flair_mode_name(StarFlairMode::VanillaCap, lang).unwrap(),
+        StarText::StarModeBeyond => vocab::star_flair_mode_name(StarFlairMode::BeyondCap, lang).unwrap(),
         _ if (key as usize) < TABLE.len() => TABLE[key as usize][lang as usize],
         _ => more::TABLE[key as usize - TABLE.len()][lang as usize],
     }
@@ -504,10 +504,10 @@ mod tests {
         use fm27_tuner_core::vocab;
         let all = [
             StarFlairMode::Off,
-            StarFlairMode::PlanA,
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
+            StarFlairMode::VanillaCap,
+            StarFlairMode::BeyondCap,
+            StarFlairMode::PressingOnly,
+            StarFlairMode::CommentaryOnly,
         ];
         for lang in Lang::ALL {
             for mode in all {
@@ -559,10 +559,10 @@ mod tests {
         };
         for mode in [
             StarFlairMode::Off,
-            StarFlairMode::PlanA,
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
+            StarFlairMode::VanillaCap,
+            StarFlairMode::BeyondCap,
+            StarFlairMode::PressingOnly,
+            StarFlairMode::CommentaryOnly,
         ] {
             add(format!("{mode:?} with_mode"), &star_flair_with_mode(mode, lang));
             add(format!("{mode:?} note"), &star_flair_stays_on_note(mode, lang));
@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn tier_only_import_names_changed_tiers_instead_of_the_unchanged_mode() {
-        let before = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let before = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         let mut after = before.clone();
         let label = |to: &StarFlairConfig| star_diff_label(&before, to, Lang::ZhTw);
         assert_eq!(label(&after), None);
@@ -663,7 +663,7 @@ mod tests {
         after.t3.flair_floor += 1;
         assert_eq!(label(&after).as_deref(), Some("明星加成：二星、三星數值"));
         assert_eq!(star_change_count(&before, &after), 2);
-        after.mode = StarFlairMode::PlanBAuto;
+        after.mode = StarFlairMode::BeyondCap;
         assert_eq!(star_change_count(&before, &after), 3);
         assert!(label(&after).unwrap().contains("突破上限"));
         after = StarFlairConfig::with_mode(StarFlairMode::Off);
@@ -673,11 +673,11 @@ mod tests {
 
     #[test]
     fn config_variants_have_a_chip_and_never_expose_keywords() {
-        for mode in [StarFlairMode::PlanB1Commentary, StarFlairMode::PlanB2Pressing] {
+        for mode in [StarFlairMode::CommentaryOnly, StarFlairMode::PressingOnly] {
             for lang in Lang::ALL {
                 let chip = star_mode_chip(mode, lang);
                 assert!(!chip.is_empty(), "{mode:?} has an empty chip");
-                assert!(chip.contains(vocab::star_flair_mode_name(StarFlairMode::PlanBAuto, lang).unwrap()));
+                assert!(chip.contains(vocab::star_flair_mode_name(StarFlairMode::BeyondCap, lang).unwrap()));
                 for internal in ["plan", "B1", "B2"] {
                     assert!(!chip.contains(internal), "{chip}");
                 }
@@ -698,7 +698,7 @@ mod tests {
             star_status_fragment(&sf, Lang::ZhTw).as_deref(),
             Some("明星加成：關閉（分檔已自訂，開啟後才生效）")
         );
-        sf.mode = StarFlairMode::PlanBAuto;
+        sf.mode = StarFlairMode::BeyondCap;
         assert_eq!(
             star_status_fragment(&sf, Lang::ZhTw).as_deref(),
             Some("明星加成：突破上限")

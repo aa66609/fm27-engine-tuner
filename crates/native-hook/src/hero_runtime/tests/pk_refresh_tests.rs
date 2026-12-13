@@ -29,12 +29,12 @@ fn pk_shootout_t3_roll_recaptures_fresh_vanilla_rolls_when_t2_tick_is_unchanged(
     let p_key = first_player_key(&m, seed, &players);
     let mut cfg = overload_on_cfg(uid);
 
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     assert!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET) >= 95);
 
     write_pk_shootout_refresh(&mut players[0], 28800);
     set_tick(&mut m, 2);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
 
     let snap = snapshot_at(p_key).expect("snapshot retained after PK recapture");
     assert_eq!(MP_LAST_T3_ROLL_TICK_OFFSET, T3_ROLL_TICK_OFFSET);
@@ -47,7 +47,7 @@ fn pk_shootout_t3_roll_recaptures_fresh_vanilla_rolls_when_t2_tick_is_unchanged(
 
     cfg.mode = HeroMode::Off;
     set_tick(&mut m, 3);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 41);
     assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 19);
     assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 12);
@@ -67,13 +67,13 @@ fn pk_shootout_followed_immediately_by_hero_off_preserves_fresh_pk_rolls() {
     entry.rare_prob_override = Some(100);
     cfg.players.push(entry);
 
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10001);
 
     write_pk_shootout_refresh(&mut players[0], 28800);
     cfg.mode = HeroMode::Off;
     set_tick(&mut m, 2);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
 
     assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 41);
     assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 19);
@@ -93,11 +93,11 @@ fn pk_shootout_during_pending_window_recaptures_and_restores_fresh_pk_rolls() {
     let p_key = first_player_key(&m, seed, &players);
     let mut cfg = overload_on_cfg(uid);
 
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
 
     mark_refresh_pending_raw(&mut players[0]);
     set_tick(&mut m, 2);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     let pending_snap = snapshot_at(p_key).expect("snapshot retained during pending");
     assert_eq!(
         (pending_snap.orig_flair_rolled, pending_snap.orig_drib_rolled, pending_snap.orig_salt),
@@ -107,7 +107,7 @@ fn pk_shootout_during_pending_window_recaptures_and_restores_fresh_pk_rolls() {
 
     write_pk_shootout_refresh(&mut players[0], 28800);
     set_tick(&mut m, 3);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     let pk_snap = snapshot_at(p_key).expect("snapshot updated on PK roll");
     assert_eq!(
         (pk_snap.orig_flair_rolled, pk_snap.orig_drib_rolled, pk_snap.orig_ft_rolled, pk_snap.orig_salt),
@@ -118,7 +118,7 @@ fn pk_shootout_during_pending_window_recaptures_and_restores_fresh_pk_rolls() {
 
     cfg.mode = HeroMode::Off;
     set_tick(&mut m, 4);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 41);
     assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 19);
     assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 12);
@@ -138,13 +138,13 @@ fn pk_shootout_during_pending_window_then_immediate_off_preserves_fresh_pk_rolls
     entry.rare_prob_override = Some(100);
     cfg.players.push(entry);
 
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     mark_refresh_pending_raw(&mut players[0]);
     write_pk_shootout_refresh(&mut players[0], 28800);
 
     cfg.mode = HeroMode::Off;
     set_tick(&mut m, 2);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
     assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 41);
     assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 19);
     assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 12);
@@ -180,12 +180,12 @@ fn pending_window_does_not_shift_flair_band_hash_epoch_on_hot_reload() {
     let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, seed, 1, 100);
     let mut cfg = HeroConfig { mode: HeroMode::On, ..HeroConfig::default() };
     cfg.players.push(HeroPlayerEntry::new(uid, HeroPresetKind::Steady));
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
 
     mark_refresh_pending_raw(&mut players[0]);
     cfg.players[0].preset = HeroPresetKind::Showman;
     set_tick(&mut m, 2);
-    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None) };
+    let _ = unsafe { apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None) };
 
     assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), expected);
 }
@@ -199,13 +199,13 @@ fn restore_never_writes_t3_roll_tick_offset() {
         let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, seed, 1, 100);
         let mut cfg = overload_on_cfg(uid);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         set_t3_roll_tick(&mut players[0], t3_tick);
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_LAST_T3_ROLL_TICK_OFFSET), t3_tick);
         assert_eq!(read_i32(&players[0], MP_LAST_REFRESH_TICK_OFFSET), 480);

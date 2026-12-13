@@ -5,7 +5,7 @@
 //! - [`fm27_hook_players_remapped`]
 //! - [`fm27_hook_players_skipped_scope`]
 //! - [`fm27_hook_star_players_gated`]
-//! - [`fm27_hook_plan_b_boosts`]
+//! - [`fm27_hook_live_flair_boosts`]
 //! - [`fm27_hook_hero_boosts`]
 
 pub mod flair_boost;
@@ -71,7 +71,6 @@ pub unsafe extern "C" fn fm27_hook_start(
             return HOOK_START_ALREADY_STARTED;
         }
 
-        // Initialize log file first so any config error is recorded cleanly on disk.
         if let Ok(log_path) = decode_utf8_path(log_path_utf8, log_len) {
             let _ = logger::init(&log_path);
         }
@@ -169,17 +168,17 @@ pub unsafe extern "C" fn fm27_hook_players_skipped_scope() -> u64 {
     hook::players_skipped_scope()
 }
 
-/// Returns the total number of star players upgraded by Plan A (`vtable[20]`).
+/// Returns the total number of star players upgraded by pre-match Star Gate (`vtable[20]`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fm27_hook_star_players_gated() -> u64 {
     star_gate::star_players_gated()
 }
 
-/// Returns the total number of Plan B `eff_flair` lifts (`B-2 pressing + B-1 commentary`).
+/// Returns the total number of in-match `eff_flair` lifts (`pressing + commentary`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn fm27_hook_plan_b_boosts() -> u64 {
-    let st = flair_boost::plan_b_stats();
-    st.b2_boosts.saturating_add(st.b1_fallback_boosts)
+pub unsafe extern "C" fn fm27_hook_live_flair_boosts() -> u64 {
+    let st = flair_boost::live_flair_stats();
+    st.pressing_boosts.saturating_add(st.commentary_fallback_boosts)
 }
 
 /// Returns the total number of Hero Mode per-tick boosts applied across all active heroes.
@@ -235,7 +234,7 @@ fn worker_main() {
         {
             Ok(()) => {
                 logger::info(&format!(
-                    "Hook installed on GAME_MATCH_BUILDER vtable[20] (slot={:#x}, orig={:#x}) — Plan A & levers.cfg hot-reload enabled (1000ms)",
+                    "Hook installed on GAME_MATCH_BUILDER vtable[20] (slot={:#x}, orig={:#x}) — pre-match Star Gate & levers.cfg hot-reload enabled (1000ms)",
                     target.vtable20_slot_addr, target.orig_fn_addr
                 ));
             }
@@ -247,53 +246,50 @@ fn worker_main() {
             }
         }
 
-        // Optional Plan B-2 primary hook (universal + zero 480-tick refresh gap).
-        // Non-fatal if absent on a future game update: Plan A & levers.cfg remain 100% active.
         match unsafe {
             rtti::locate_pressing_vtable1_in_image(target.module_base, win32::is_address_executable)
         } {
-            Ok(b2) => {
-                match unsafe { hook::install_pressing_vtable1_hook(b2.slot_addr, b2.orig_fn_addr) }
+            Ok(pressing) => {
+                match unsafe { hook::install_pressing_vtable1_hook(pressing.slot_addr, pressing.orig_fn_addr) }
                 {
                     Ok(()) => logger::info(&format!(
-                        "Plan B-2 hook installed on MATCH_PRESSING_MANAGER_DEFENDER::vtable[1] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
-                        b2.vtable_addr, b2.slot_addr, b2.orig_fn_rva
+                        "In-match pressing hook installed on MATCH_PRESSING_MANAGER_DEFENDER::vtable[1] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
+                        pressing.vtable_addr, pressing.slot_addr, pressing.orig_fn_rva
                     )),
                     Err(e) => logger::warn(&format!(
-                        "Optional Plan B-2 hook patch failed (Plan A unaffected): {e}"
+                        "Optional in-match pressing hook patch failed (pre-match unaffected): {e}"
                     )),
                 }
             }
             Err(diag) => {
                 logger::warn(&format!(
-                    "Optional Plan B-2 RTTI not located (Plan A unaffected): {diag}"
+                    "Optional in-match pressing RTTI not located (pre-match unaffected): {diag}"
                 ));
             }
         }
 
-        // Optional Plan B-1 watched-match fallback hook (safety net when B-2 is absent or in plan_b1 mode).
         match unsafe {
             rtti::locate_commentary_vtable4_in_image(
                 target.module_base,
                 win32::is_address_executable,
             )
         } {
-            Ok(b1) => {
+            Ok(commentary) => {
                 match unsafe {
-                    hook::install_commentary_vtable4_hook(b1.slot_addr, b1.orig_fn_addr)
+                    hook::install_commentary_vtable4_hook(commentary.slot_addr, commentary.orig_fn_addr)
                 } {
                     Ok(()) => logger::info(&format!(
-                        "Plan B-1 fallback hook installed on COMMENTARY_SYSTEM::vtable[4] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
-                        b1.vtable_addr, b1.slot_addr, b1.orig_fn_rva
+                        "In-match commentary fallback hook installed on COMMENTARY_SYSTEM::vtable[4] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
+                        commentary.vtable_addr, commentary.slot_addr, commentary.orig_fn_rva
                     )),
                     Err(e) => logger::warn(&format!(
-                        "Optional Plan B-1 hook patch failed (Plan A unaffected): {e}"
+                        "Optional in-match commentary hook patch failed (pre-match unaffected): {e}"
                     )),
                 }
             }
             Err(diag) => {
                 logger::warn(&format!(
-                    "Optional Plan B-1 RTTI not located (Plan A unaffected): {diag}"
+                    "Optional in-match commentary RTTI not located (pre-match unaffected): {diag}"
                 ));
             }
         }
@@ -316,16 +312,13 @@ mod tests {
         let p = decode_utf8_path(bytes.as_ptr(), bytes.len()).expect("valid UTF-8 CJK path");
         assert_eq!(p, PathBuf::from(sample));
 
-        // Trailing NUL bytes are stripped safely
         let with_nul = b"C:\\test\\levers.cfg\0";
         let p2 = decode_utf8_path(with_nul.as_ptr(), with_nul.len()).expect("strip NUL");
         assert_eq!(p2, PathBuf::from(r"C:\test\levers.cfg"));
 
-        // Null pointer or zero length rejected
         assert!(decode_utf8_path(std::ptr::null(), 10).is_err());
         assert!(decode_utf8_path(bytes.as_ptr(), 0).is_err());
 
-        // Invalid UTF-8 rejected cleanly
         let bad = [0xFFu8, 0xFE, 0x41];
         assert!(decode_utf8_path(bad.as_ptr(), bad.len()).is_err());
     }

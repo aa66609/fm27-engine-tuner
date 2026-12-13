@@ -4,12 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn find_rc_exe() -> Option<PathBuf> {
-    // 1. Try PATH first
     if Command::new("rc.exe").arg("/?").output().is_ok() {
         return Some(PathBuf::from("rc.exe"));
     }
 
-    // 2. Scan standard Windows 10/11 SDK locations (pick newest installed SDK)
     let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
     if let Ok(entries) = fs::read_dir(kits_bin) {
         let mut versions: Vec<PathBuf> = entries
@@ -74,12 +72,10 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
     }
 
     let (plugin_expr, hook_expr) = if require_bundle && both_staged {
-        // Exports of the current hook: `scope` (v2.2.0) and Star Flair / Hero Mode (v2.3.0).
-        // The packager's deploy check reads the real export table; a name scan is enough here.
         const REQUIRED_EXPORT_MARKERS: [&str; 4] = [
             "fm27_hook_players_skipped_scope",
             "fm27_hook_star_players_gated",
-            "fm27_hook_plan_b_boosts",
+            "fm27_hook_live_flair_boosts",
             "fm27_hook_hero_boosts",
         ];
         let hook_bytes = fs::read(&hook_dll).unwrap_or_else(|e| {

@@ -1,4 +1,4 @@
-//! Plan B Hero Mode Runtime — Per-UID ability-agnostic flair engine with
+//! In-match Hero Mode Runtime — Per-UID ability-agnostic flair engine with
 //! full snapshot/restore, on-ball `+0..+2` Mod-3 `salt` lock, and Zone awakening.
 //!
 //! Verified binary offsets on FM27 (`27.2.0+2531741`) `game_plugin.dll`:
@@ -39,21 +39,21 @@ use fm27_tuner_core::{
 use crate::flair_boost::{
     MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET,
     MP_CA_OFFSET, MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET,
-    MP_LAST_T3_ROLL_TICK_OFFSET, MP_PPM_OFFSET, PlanBSource, splitmix64,
+    MP_LAST_T3_ROLL_TICK_OFFSET, MP_PPM_OFFSET, MatchTickSource, splitmix64,
 };
 use crate::logger::{self, Logger};
 #[cfg(windows)]
 use crate::win32;
 
-pub const MATCH_CLOCK_OFFSET: usize = 0x15474; // i32 (minute = v / 240 + 1)
-pub const MATCH_TICK_OFFSET: usize = 0x154FC; // i32 (starts at 0)
-pub const MP_POS_BLOCK_LEN: usize = 15; // [u8; 15] at +0x480
-pub const MP_DRIB_ROLLED_OFFSET: usize = 0x1E74; // i32
-pub const MP_FT_ROLLED_OFFSET: usize = 0x1E78; // i32 (FirstTouch_rolled)
-pub const MP_SALT_OFFSET: usize = 0x1EC8; // i32 (0..99999)
-pub const MP_BALL_CARRIER_OFFSET: usize = 0x2148; // *const u8 (self-ptr == on-ball!)
-pub const MP_CROWD_PRESSURE_OFFSET: usize = 0x2174; // i32 (valid only when on-ball)
-pub const MP_OPPS_RADIUS_OFFSET: usize = 0x23D5; // u8 (valid only when on-ball)
+pub const MATCH_CLOCK_OFFSET: usize = 0x15474;
+pub const MATCH_TICK_OFFSET: usize = 0x154FC;
+pub const MP_POS_BLOCK_LEN: usize = 15;
+pub const MP_DRIB_ROLLED_OFFSET: usize = 0x1E74;
+pub const MP_FT_ROLLED_OFFSET: usize = 0x1E78;
+pub const MP_SALT_OFFSET: usize = 0x1EC8;
+pub const MP_BALL_CARRIER_OFFSET: usize = 0x2148;
+pub const MP_CROWD_PRESSURE_OFFSET: usize = 0x2174;
+pub const MP_OPPS_RADIUS_OFFSET: usize = 0x23D5;
 
 /// Natural attacking positions eligible for opt-in `carry=1` (`PMro`, bit 51):
 /// `LM (6), RM (8), LW (9), AM (10), RW (11), ST (12)`.
@@ -62,8 +62,8 @@ const ATTACKING_POS_INDICES: [usize; 6] = [6, 8, 9, 10, 11, 12];
 /// `match_seed` the engine writes into the throwaway `MATCH` clones of its two shadow
 /// simulators (`mov` of `0x020F933B` at `0x184C802AE` in `0x184C80240` and at `0x1832928BD`
 /// in `0x183292860`). No hook sees those clones end, so Hero Mode never touches them.
-/// Known limitation: Hero Mode returns an empty handled list on a shadow clone, so Star Tier
-/// (Plan B) no longer excludes heroes there. This only affects the throwaway preview clone,
+/// Known limitation: Hero Mode returns an empty handled list on a shadow clone, so Star Boost
+/// (in-match) no longer excludes heroes there. This only affects the throwaway preview clone,
 /// never the real match.
 pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
 
@@ -74,8 +74,8 @@ pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
 pub const MP_REFRESH_PENDING_TICK: i32 = -5000;
 
 type MatchKey = (usize, u32);
-type PlayerSnapshotKey = (usize, u32, usize); // (match_ptr, match_seed, player_ptr)
-type UidLogKey = (usize, u32, u32); // (match_ptr, match_seed, uid)
+type PlayerSnapshotKey = (usize, u32, usize);
+type UidLogKey = (usize, u32, u32);
 
 mod scan;
 mod snapshot;
@@ -359,7 +359,6 @@ pub fn compute_hero_update(
         MP_REFRESH_PENDING_TICK,
     );
 
-    // Zone awakening (strictly on-ball gated for crowd_1vn to avoid stale off-ball pressure)
     let zm = resolved.spec.zone_mask;
     let minute = if match_clock >= 0 {
         match_clock / 240 + 1
@@ -382,8 +381,6 @@ pub fn compute_hero_update(
     }
     let new_ppm = snapshot.apply_ppm(cur_ppm, desired_ppm);
 
-    // 3. Flair_rolled (+0x1E68): restore orig_flair_rolled if already inside [lo..=hi] (clean hot-downgrade),
-    //    keep cur_flair_rolled if already inside [lo..=hi] (idempotent), else deterministic splitmix64 remap.
     let (raw_lo, raw_hi) = resolved.spec.effective_flair_band(zone_active);
     let hi = raw_hi.clamp(0, MAX_SAFE_HERO_FLAIR_ROLLED);
     let lo = raw_lo.clamp(0, hi);
@@ -402,8 +399,6 @@ pub fn compute_hero_update(
         lo + (h % span) as i32
     };
 
-    // 4. Dribbling_rolled (+0x1E74) & FirstTouch_rolled (+0x1E78): floor from snapshot orig so hot-downgrade
-    //    drops cleanly (e.g. Overload 30 -> Steady 6) while never weakening naturally strong players.
     let drib_floor = resolved
         .spec
         .drib_rolled_floor
@@ -415,7 +410,6 @@ pub fn compute_hero_update(
     let new_drib_rolled = snapshot.orig_drib_rolled.max(drib_floor);
     let new_ft_rolled = snapshot.orig_ft_rolled.max(ft_floor);
 
-    // 5. Minimal-perturbation on-ball +0..+2 Mod-3 salt lock (immediate restore when off-ball!)
     let p_lock = resolved.spec.salt_lock_probability(zone_active);
     let (new_salt, salt_locked_this_tick) = if on_ball && p_lock > 0.0 {
         let h_salt = splitmix64(
@@ -427,7 +421,7 @@ pub fn compute_hero_update(
         let u = ((h_salt >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
         if u < p_lock {
             let rem = ((match_tick as i64) + (snapshot.orig_salt as i64)).rem_euclid(3);
-            let delta = ((3 - rem) % 3) as i32; // strictly 0, 1, or 2
+            let delta = ((3 - rem) % 3) as i32;
             let target = snapshot.orig_salt.saturating_add(delta);
             snapshot.salt_modified = target != snapshot.orig_salt;
             (target, true)
@@ -527,7 +521,7 @@ pub unsafe fn restore_match_if_needed(match_ptr: *mut u8, custom_logger: Option<
             match_ptr,
             &off_cfg,
             None,
-            PlanBSource::B2Pressing,
+            MatchTickSource::Pressing,
             true,
             &mut restored,
             custom_logger,
@@ -536,10 +530,10 @@ pub unsafe fn restore_match_if_needed(match_ptr: *mut u8, custom_logger: Option<
     restored
 }
 
-pub(crate) unsafe fn apply_plan_b_heroes(
+pub(crate) unsafe fn apply_in_match_heroes(
     match_ptr: *mut u8,
     heroes: Option<&Arc<HeroConfig>>,
-    source: PlanBSource,
+    source: MatchTickSource,
     custom_logger: Option<&Logger>,
 ) -> Vec<usize> {
     let Some(cfg) = heroes else {
@@ -557,7 +551,7 @@ unsafe fn apply_hero_mode_to_match_inner(
     match_ptr: *mut u8,
     hero_cfg: &HeroConfig,
     shared_cfg: Option<&Arc<HeroConfig>>,
-    source: PlanBSource,
+    source: MatchTickSource,
     force_restore_only: bool,
     restored_out: &mut usize,
     custom_logger: Option<&Logger>,
@@ -578,12 +572,6 @@ unsafe fn apply_hero_mode_to_match_inner(
     let match_seed =
         unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
     if match_seed == SHADOW_SIM_MATCH_SEED {
-        // Shadow-simulator clone: no snapshot, no write; drop (never restore) anything left
-        // for this key, because the clone's player pointers may already belong to others.
-        // This branch returns before any store entry (snapshot, tick counter, log entry, stamp)
-        // is created, so only a snapshot left under this key by an earlier run can be bound to
-        // it; dropping the key drops that snapshot together with anything else left with it.
-        // With no snapshot anywhere there is nothing to drop and the lock is skipped.
         if has_active_snapshots() {
             store()
                 .lock()
@@ -597,10 +585,6 @@ unsafe fn apply_hero_mode_to_match_inner(
     let match_tick =
         unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_TICK_OFFSET) as *const i32) };
     let finished = (unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) } & MATCH_FINISHED_MASK) != 0;
-    // Restore-only (forced, finished, or `hero_mode off`): restore the players seen this visit,
-    // then forget the whole match key. With `on` / `observe` and an emptied list the visit is not
-    // restore-only: removed heroes are restored when seen, and snapshots of players not seen
-    // this visit stay until their player is seen again.
     let restore_only = force_restore_only || finished || hero_cfg.mode == HeroMode::Off;
     let runtime_active = hero_cfg.is_runtime_active();
 
@@ -620,8 +604,6 @@ unsafe fn apply_hero_mode_to_match_inner(
         })
     });
     let owns_snapshots = guard.match_owns_snapshots(match_key);
-    // No configured hero and nothing to restore here. Clear any bookkeeping left by an
-    // earlier visit without scanning player slots.
     if !runtime_active && !owns_snapshots {
         guard.drop_bookkeeping(match_key);
         return Vec::new();
@@ -677,8 +659,6 @@ unsafe fn apply_hero_mode_to_match_inner(
     for sp in &scanned {
         let snap_key: PlayerSnapshotKey = (base, match_seed, sp.player_ptr as usize);
         let uid_key: UidLogKey = (base, match_seed, sp.uid);
-        // A snapshot left at this pointer by another UID is not this player's baseline: drop it
-        // before any check below can skip the player.
         guard.drop_snapshot_of_other_uid(snap_key, sp.uid);
         let is_active = matches!(sp.status, 1 | 4 | 7);
         let resolved_opt = if restore_only {
@@ -687,7 +667,6 @@ unsafe fn apply_hero_mode_to_match_inner(
             hero_cfg.resolve_player(sp.uid)
         };
 
-        // Check per-scan duplicate active UID conflict (skip BOTH instances; other UIDs keep running!)
         let is_dup_conflict = resolved_opt.is_some()
             && is_active
             && active_hero_uid_counts.get(&sp.uid).copied().unwrap_or(0) > 1;
@@ -704,7 +683,6 @@ unsafe fn apply_hero_mode_to_match_inner(
             }
         }
 
-        // Restore if: restore_only, not active (bench/subbed-off), removed from config, observe mode, or dup conflict
         let should_apply_on =
             !restore_only && hero_cfg.mode == HeroMode::On && is_active && resolved_opt.is_some() && !is_dup_conflict;
 
@@ -716,7 +694,6 @@ unsafe fn apply_hero_mode_to_match_inner(
             }
         }
 
-        // Handle Observe mode telemetry (strictly read-only; returns empty handled_heroes so Star Tiers still run!)
         if !restore_only
             && hero_cfg.mode == HeroMode::Observe
             && is_active
@@ -802,7 +779,6 @@ unsafe fn apply_hero_mode_to_match_inner(
             continue;
         }
 
-        // Valid Hero in HeroMode::On takes precedence over Plan B Star Tiers even if 0 bytes change this tick!
         handled_heroes.push(p_addr);
 
         let cur_raw_flair = unsafe { *(sp.player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *const i8) };
@@ -979,7 +955,7 @@ fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
 /// Executes Hero Mode (`observe` / `on`) and/or snapshot restoration on one `MATCH*`.
 ///
 /// Returns the list of `MATCH_PLAYER*` addresses actively handled by Hero Mode (`HeroMode::On`)
-/// so Plan B Star Tiers (`flair_boost.rs`) skip those players and never overwrite or fight Hero Mode.
+/// so in-match Star Tiers (`flair_boost.rs`) skip those players and never overwrite or fight Hero Mode.
 /// In `HeroMode::Observe` or `HeroMode::Off`, returns an empty `Vec` so Star Tiers run normally!
 ///
 /// # Safety
@@ -988,13 +964,9 @@ fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
 pub unsafe fn apply_hero_mode_to_match(
     match_ptr: *mut u8,
     hero_cfg: &HeroConfig,
-    source: PlanBSource,
+    source: MatchTickSource,
     custom_logger: Option<&Logger>,
 ) -> Vec<usize> {
-    // A run can leave tick or log entries without a snapshot (Observe, duplicate UIDs,
-    // an excluded goalkeeper or a failed writable-range check). With no snapshots anywhere,
-    // clearing the list or switching off leaves those entries until a later store visit or
-    // size-based pruning.
     if !hero_cfg.is_runtime_active() && !has_active_snapshots() {
         return Vec::new();
     }
@@ -1044,7 +1016,7 @@ mod tests {
         let mut p = vec![0u8; 0x2400];
         p[MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&uid.to_le_bytes());
         p[MP_GK_POS_OFFSET] = gk_pos;
-        p[MP_GK_POS_OFFSET + 9] = lw_pos; // LW slot
+        p[MP_GK_POS_OFFSET + 9] = lw_pos;
         p[MP_FLAIR_SIGNED_OFFSET] = raw_flair as u8;
         p[MP_PPM_OFFSET..MP_PPM_OFFSET + 8].copy_from_slice(&ppm.to_le_bytes());
         p[MP_PA_OFFSET..MP_PA_OFFSET + 2].copy_from_slice(&200u16.to_le_bytes());
@@ -1112,10 +1084,8 @@ mod tests {
 
     #[test]
     fn low_ca_hero_lifts_above_t3_locks_salt_only_on_ball_and_restores_cleanly() {
-        // CA 70, Flair 20 (FM 4), Drib 3, FT 2, salt 10001
         let mut players = vec![
             make_hero_player(2000777001, 1, 1, 20, 20, HERO_PPM_PMOO, 70, 8, 3, 2, 10001),
-            // Non-hero average player
             make_hero_player(2000777002, 1, 1, 20, 20, 0, 70, 8, 3, 2, 10002),
         ];
         set_on_ball(&mut players[0], true);
@@ -1128,12 +1098,11 @@ mod tests {
         let mut entry = HeroPlayerEntry::new(2000777001, HeroPresetKind::Overload);
         entry.archetype = HeroArchetype::Street;
         entry.carry = true;
-        entry.rare_prob_override = Some(100); // p_lock = 1.0 deterministic lock test!
+        entry.rare_prob_override = Some(100);
         cfg.players.push(entry);
 
-        // 1. Tick 0 (verifies tick==0 is NOT eaten!), trailing 0-1 (Zone active!), on-ball:
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(handled, vec![players[0].as_ptr() as usize]);
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
@@ -1147,29 +1116,25 @@ mod tests {
         let salt_on_ball = read_i32(&players[0], MP_SALT_OFFSET);
         assert!((10001..=10003).contains(&salt_on_ball));
         assert_eq!((0 + salt_on_ball).rem_euclid(3), 0);
-        // Preserves vanilla PMoo + adds Street (PMtt|PMBM|PMpo) + carry PMro (LW=20 >= 15)
         let ppm = read_u64(&players[0], MP_PPM_OFFSET);
         assert_eq!(
             ppm,
             HERO_PPM_PMOO | HERO_PPM_PMTT | HERO_PPM_PMBM | HERO_PPM_PMPO | HERO_PPM_PMRO
         );
-        // Non-hero player untouched!
         assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
         assert_eq!(read_i32(&players[1], MP_FLAIR_ROLLED_OFFSET), 8);
 
-        // 2. Player loses possession -> salt immediately restored to exact 10001!
         set_on_ball(&mut players[0], false);
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&1i32.to_le_bytes());
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10001);
 
-        // 3. Hot-downgrade to Steady ([64..=80], drib=6, ft=6, ppm=0) -> drib drops 30->6 & PPMs shrink to vanilla!
         cfg.players[0] = HeroPlayerEntry::new(2000777001, HeroPresetKind::Steady);
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&2i32.to_le_bytes());
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let downgraded_rolled = read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET);
         assert!(
@@ -1180,11 +1145,10 @@ mod tests {
         assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 6);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
 
-        // 4. Switch HeroMode::Off -> full restore of raw_flair (20), ppm (PMoo), Tier-3 rolled (8,3,2), salt (10001)!
         cfg.mode = HeroMode::Off;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&3i32.to_le_bytes());
         let handled_off = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled_off.is_empty());
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
@@ -1199,12 +1163,11 @@ mod tests {
     fn observe_mode_is_readonly_and_duplicate_uid_isolates_only_conflicting_uid() {
         let mut players = vec![
             make_hero_player(2000888001, 1, 1, 20, 30, 0, 80, 10, 4, 3, 500),
-            make_hero_player(2000888001, 1, 1, 20, 30, 0, 80, 10, 4, 3, 501), // dup UID!
-            make_hero_player(2000888002, 1, 1, 5, 30, 0, 80, 10, 4, 3, 502),  // distinct valid hero (CB: lw=5!)
+            make_hero_player(2000888001, 1, 1, 20, 30, 0, 80, 10, 4, 3, 501),
+            make_hero_player(2000888002, 1, 1, 5, 30, 0, 80, 10, 4, 3, 502),
         ];
         let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0xCAFE_1111, 10, 1000);
 
-        // Observe mode: zero mutations, empty handled list
         let mut cfg = HeroConfig {
             mode: HeroMode::Observe,
             ..HeroConfig::default()
@@ -1212,33 +1175,30 @@ mod tests {
         cfg.players
             .push(HeroPlayerEntry::new(2000888001, HeroPresetKind::Showman));
         let mut p2 = HeroPlayerEntry::new(2000888002, HeroPresetKind::Showman);
-        p2.carry = true; // non-attacker -> PMro must NOT be applied!
+        p2.carry = true;
         cfg.players.push(p2);
 
         let handled_obs = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled_obs.is_empty());
         assert_eq!(read_i32(&players[2], MP_FLAIR_ROLLED_OFFSET), 10);
 
-        // On mode: dup UID 2000888001 skipped on BOTH players, while UID 2000888002 succeeds!
         cfg.mode = HeroMode::On;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&11i32.to_le_bytes());
         let handled_on = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(handled_on, vec![players[2].as_ptr() as usize]);
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 10);
         assert_eq!(read_i32(&players[1], MP_FLAIR_ROLLED_OFFSET), 10);
         let p2_rolled = read_i32(&players[2], MP_FLAIR_ROLLED_OFFSET);
         assert!((85..=100).contains(&p2_rolled));
-        // CB (lw=5 < 15) must NOT receive PMro even with carry=1!
         assert_eq!(read_u64(&players[2], MP_PPM_OFFSET) & HERO_PPM_PMRO, 0);
 
-        // Clean up snapshots at match finish
         m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[2][MP_FLAIR_SIGNED_OFFSET] as i8, 30);
     }
@@ -1266,14 +1226,12 @@ mod tests {
             .push(HeroPlayerEntry::new(9999, HeroPresetKind::Overload));
         let resolved = cfg.resolve_player(9999).unwrap();
 
-        // GK excluded by default
         assert!(compute_hero_update(
             resolved, true, false, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
             RefreshTicks::same(480), 100, 0, 0, true, 200, 3
         )
         .is_none());
 
-        // Off-ball stale crowd=200 & opps=3 must NOT trigger Zone!
         let plan = compute_hero_update(
             resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
             RefreshTicks::same(480), 100, 0, 0, false, 200, 3,
@@ -1282,7 +1240,6 @@ mod tests {
         assert!(!plan.zone_active);
         assert_eq!(plan.new_salt, 1234);
 
-        // On-ball crowd=137 triggers Zone cleanly!
         let plan_on = compute_hero_update(
             resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
             RefreshTicks::same(480), 100, 0, 0, true, 137, 2,
@@ -1293,7 +1250,6 @@ mod tests {
 
     #[test]
     fn duplicate_uid_active_and_bench_snapshots_stay_isolated_per_player_ptr() {
-        // Player A (active) and Player B (bench, status=0) share the same UID 2000999001!
         let mut players = vec![
             make_hero_player(2000999001, 1, 1, 20, 25, HERO_PPM_PMOO, 75, 12, 4, 3, 2001),
             make_hero_player(2000999001, 0, 1, 20, 55, HERO_PPM_PMBM, 120, 44, 19, 15, 3001),
@@ -1307,21 +1263,18 @@ mod tests {
         cfg.players
             .push(HeroPlayerEntry::new(2000999001, HeroPresetKind::Showman));
 
-        // Tick 1: A is active -> boosted; B is bench -> untouched and MUST NOT pop A's snapshot!
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(handled, vec![players[0].as_ptr() as usize]);
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 55);
         assert_eq!(read_u64(&players[1], MP_PPM_OFFSET), HERO_PPM_PMBM);
 
-        // Tick 2: B comes on (status=1) -> duplicate active conflict! A must restore its OWN vanilla 25/PMoo,
-        // and B must stay at its OWN vanilla 55/PMBM.
         players[1][MP_STATUS_OFFSET] = 1;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&2i32.to_le_bytes());
         let handled_dup = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled_dup.is_empty());
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 25);
@@ -1356,39 +1309,33 @@ mod tests {
             ..HeroConfig::default()
         };
         let mut entry = HeroPlayerEntry::new(2000999002, HeroPresetKind::Overload);
-        entry.rare_prob_override = Some(100); // p_lock MUST stay 1.0 even under Zone!
+        entry.rare_prob_override = Some(100);
         cfg.players.push(entry);
 
-        // Tick 2 with trailing Zone active: must deterministically lock salt (p_lock = 1.0, never downgraded to 0.925!)
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let locked_salt = read_i32(&players[0], MP_SALT_OFFSET);
         assert_eq!((2 + locked_salt).rem_euclid(3), 0);
 
-        // Hot-downgrade to Steady ([64..=80], drib=6, ft_override=4): orig_flair_rolled=70 restores exact 70,
-        // and both drib (30->6) and ft (6->4) drop cleanly!
         let mut steady = HeroPlayerEntry::new(2000999002, HeroPresetKind::Steady);
         steady.ft_floor_override = Some(4);
         cfg.players[0] = steady;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&3i32.to_le_bytes());
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 70);
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 6);
         assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 4);
 
-        // Re-boost with Overload and lock salt again
         cfg.players[0] = HeroPlayerEntry::new(2000999002, HeroPresetKind::Overload);
         cfg.players[0].rare_prob_override = Some(100);
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&4i32.to_le_bytes());
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
 
-        // Simulate vanilla 480-tick refresh (last_refresh_tick 480 -> 960) with brand-new salt & Tier-3 rolls,
-        // immediately followed by HeroMode::Off restore: MUST restore raw_flair & ppm, MUST NOT clobber fresh 960 rolls/salt!
         players[0][MP_LAST_REFRESH_TICK_OFFSET..MP_LAST_REFRESH_TICK_OFFSET + 4]
             .copy_from_slice(&960i32.to_le_bytes());
         players[0][MP_FLAIR_ROLLED_OFFSET..MP_FLAIR_ROLLED_OFFSET + 4]
@@ -1402,7 +1349,7 @@ mod tests {
         cfg.mode = HeroMode::Off;
         m[MATCH_TICK_OFFSET..MATCH_TICK_OFFSET + 4].copy_from_slice(&5i32.to_le_bytes());
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
@@ -1453,7 +1400,6 @@ mod tests {
 
     #[test]
     fn reused_player_buffer_with_non_hero_uid_is_never_written_from_stale_snapshot() {
-        // Hero A sits at buffer P and gets a snapshot (orig raw_flair 40, PMoo).
         let mut players = vec![make_hero_player(
             2001000001,
             1,
@@ -1470,7 +1416,7 @@ mod tests {
         let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0001, 1, 100);
         let cfg = hero_on_cfg(&[2001000001]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         let p_key = first_player_key(&m, 0x0B50_0001, &players);
@@ -1488,7 +1434,7 @@ mod tests {
 
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), reused_ppm);
@@ -1498,7 +1444,6 @@ mod tests {
 
     #[test]
     fn reused_player_buffer_with_other_hero_uid_captures_its_own_vanilla_baseline() {
-        // Hero A (raw_flair 40, PMoo) is boosted at buffer P.
         let mut players = vec![make_hero_player(
             2001000011,
             1,
@@ -1515,20 +1460,17 @@ mod tests {
         let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0002, 1, 100);
         let mut cfg = hero_on_cfg(&[2001000011, 2001000012]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
 
-        // P is reused by hero C (raw_flair 70, PMBM, rolled 20/7/5 unlike A's 10/4/3); C is
-        // boosted, then Hero Mode goes off.
         let reused = make_hero_player(2001000012, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 20, 7, 5, 711);
         players[0].copy_from_slice(&reused);
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET) & HERO_PPM_PMOO, 0);
-        // C itself is lifted to the Showman floor from its own vanilla baseline.
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "hero C must be boosted");
         let c_snap = snapshot_at(first_player_key(&m, 0x0B50_0002, &players))
             .expect("hero C must own the snapshot at P");
@@ -1544,7 +1486,7 @@ mod tests {
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 70);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMBM);
@@ -1584,13 +1526,10 @@ mod tests {
     fn reused_player_buffer_with_other_hero_failing_apply_checks_drops_stale_snapshot() {
         const SEED: u32 = 0x0B50_000A;
         const LEN: usize = 0x2400;
-        // P is page-aligned inside a larger buffer, so the page holding PPM can be made
-        // read-only while UID (page 0) and status (page 2) stay readable.
         let mut backing = vec![0u8; LEN + 0x1000];
         let p = (backing.as_mut_ptr() as usize + 0xFFF) & !0xFFF;
         let player = unsafe { std::slice::from_raw_parts_mut(p as *mut u8, LEN) };
 
-        // Hero A (raw_flair 40, PMoo) is boosted at P and owns the snapshot there.
         let a = make_hero_player(2001000071, 1, 1, 20, 40, HERO_PPM_PMOO, 80, 10, 4, 3, 780);
         player.copy_from_slice(&a);
         let mut placeholder = vec![a];
@@ -1600,13 +1539,11 @@ mod tests {
         let p_key: PlayerSnapshotKey = (m.as_ptr() as usize, SEED, p);
         let cfg = hero_on_cfg(&[2001000071, 2001000072]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let a_boosted = player[MP_FLAIR_SIGNED_OFFSET] as i8;
         let a_snap_uid = snapshot_at(p_key).map(|s| s.uid);
 
-        // The pool hands P to active configured hero B, but B's PPM page is read-only, so the
-        // apply checks skip B before any write.
         let reused = make_hero_player(2001000072, 1, 1, 20, 70, HERO_PPM_PMBM, 80, 20, 7, 5, 781);
         player.copy_from_slice(&reused);
         let (checks_fail, handled, snap_after, untouched) = {
@@ -1616,16 +1553,15 @@ mod tests {
                 && !range_writable(p + MP_PPM_OFFSET, 8);
             set_tick(&mut m, 2);
             let handled = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             (checks_fail, handled, snapshot_at(p_key), player[..] == reused[..])
         };
 
-        // Cleanup: the finished match drops whatever is left for this key.
         m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let leftover = snapshot_at(p_key);
         drop(backing);
@@ -1645,7 +1581,6 @@ mod tests {
 
     #[test]
     fn reused_player_buffer_with_other_uid_goalkeeper_is_never_written_from_stale_snapshot() {
-        // Outfield hero A (raw_flair 40, PMoo) is boosted at buffer P.
         let mut players = vec![make_hero_player(
             2001000051,
             1,
@@ -1660,11 +1595,10 @@ mod tests {
             760,
         )];
         let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_0007, 1, 100);
-        // G is a configured hero too, but a goalkeeper without the `gk` opt-in.
         let cfg = hero_on_cfg(&[2001000051, 2001000052]);
         assert!(!cfg.resolve_player(2001000052).unwrap().allow_gk);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         let p_key = first_player_key(&m, 0x0B50_0007, &players);
@@ -1675,7 +1609,7 @@ mod tests {
         players[0].copy_from_slice(&reused);
         set_tick(&mut m, 2);
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled.is_empty(), "a goalkeeper without opt-in is not handled");
         assert!(players[0] == reused, "G's buffer must stay byte-for-byte untouched");
@@ -1720,18 +1654,13 @@ mod tests {
         let match_key: MatchKey = (m.as_ptr() as usize, SHADOW_SEED);
         let mut cfg = hero_on_cfg(&[2001000021]);
 
-        // 1. Mode on with a configured hero present: no write, no snapshot, not handled.
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled.is_empty());
         assert!(players[0] == vanilla, "shadow-sim hero must stay untouched");
         assert!(!match_has_snapshots(match_key));
 
-        // 2. A snapshot already bound to this shadow key (leaked by an earlier run) is dropped,
-        //    never restored: mode on, mode off, and mode off with the finished bit. Mode on with
-        //    the finished bit and `restore_match_if_needed` have their own tests below, so each
-        //    path fails on its own. `drop_match_unrestored` itself is covered on a local store.
         let p_key: PlayerSnapshotKey = (match_key.0, match_key.1, players[0].as_ptr() as usize);
         for (step, (mode, finished)) in [
             (HeroMode::On, false),
@@ -1746,7 +1675,7 @@ mod tests {
             m[MATCH_FINISHED_OFFSET] = if finished { MATCH_FINISHED_MASK } else { 0 };
             set_tick(&mut m, 2 + step as i32);
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             assert!(players[0] == vanilla, "step {step}: leaked snapshot must not be written");
             assert!(
@@ -1805,7 +1734,7 @@ mod tests {
 
         m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(handled.is_empty());
         assert!(players[0] == vanilla, "leaked snapshot must not be written");
@@ -1852,9 +1781,6 @@ mod tests {
         s.snapshots.keys().map(|&(mp, seed, _)| (mp, seed)).collect()
     }
 
-    // The tests below use a local `HeroRuntimeStore`, not `HERO_STORE`, so parallel tests cannot
-    // change their contents. A local store never publishes the process-wide flag
-    // (`publishes_flag` is false), so it cannot make a parallel global-store test skip a visit.
 
     /// Six matches of 52 snapshots (312) over the cap of 256. The `BTreeMap` key order is
     /// k6 < k5 < ... < k1, the reverse of the stamp order, so a key-order tiebreak cannot pass.
@@ -1874,12 +1800,11 @@ mod tests {
         for (stamp, &k) in [k1, k2, k3, k4, k5, k6].iter().enumerate() {
             s.stamp_visit(k, stamp as u64 + 1);
         }
-        s.stamp_visit(k1, 7); // k1 is seen again: now the most recent but k6 is current.
+        s.stamp_visit(k1, 7);
 
         s.prune_if_oversized(k6);
 
         assert!(s.snapshots.len() <= MAX_SNAPSHOTS, "len {}", s.snapshots.len());
-        // 312 - 52 = 260 is still over the cap, so the two oldest go: k2 then k3.
         let expected: BTreeSet<MatchKey> = [k1, k4, k5, k6].into_iter().collect();
         assert_eq!(owned_match_keys(&s), expected);
         assert_eq!(s.snapshots.len(), 4 * 52);
@@ -1890,7 +1815,6 @@ mod tests {
     #[test]
     fn eviction_never_drops_current_match_even_when_its_stamp_is_oldest() {
         let (mut s, [k1, k2, k3, k4, k5, k6]) = six_full_matches();
-        // The current match k6 was stamped first, so it is the least recently seen.
         for (stamp, &k) in [k6, k1, k2, k3, k4, k5].iter().enumerate() {
             s.stamp_visit(k, stamp as u64 + 1);
         }
@@ -1961,14 +1885,9 @@ mod tests {
         keys.iter().filter(|k| guard.snapshots.contains_key(k)).count()
     }
 
-    // Cap checks on the global store: after a visit's prune the whole store is at or under
-    // `MAX_SNAPSHOTS`, so this test's own keys are too. Parallel tests can only add their own
-    // keys or evict this test's keys afterwards, so "own keys <= MAX_SNAPSHOTS" still holds
-    // when it is read, and a no-op eviction leaves every injected key in place.
 
     #[test]
     fn eviction_over_cap_keeps_recently_seen_live_match_baseline() {
-        // Live match L: hero vanilla raw_flair 40 boosted to the Showman floor 98.
         let mut l_players = vec![make_hero_player(
             2001000031,
             1,
@@ -1985,36 +1904,32 @@ mod tests {
         let (_lh, _la, mut l_m) = make_team_and_match(&mut l_players, 0, 0, 0x0B50_0004, 1, 100);
         let mut cfg = hero_on_cfg(&[2001000031]);
         let _ = unsafe {
-            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
 
         let l_key = first_player_key(&l_m, 0x0B50_0004, &l_players);
 
-        // Never-stamped snapshots for other match keys (older than every visited match) push
-        // the store over the cap by a margin: L plus these alone are cap + 9.
         let injected = inject_unseen_snapshots(0x0B5E_0004, MAX_SNAPSHOTS + 8);
 
-        // A visit to another match X triggers the prune (X's player is not a hero).
         let mut x_players = vec![make_hero_player(2001000032, 1, 1, 20, 40, 0, 80, 10, 4, 3, 731)];
         let (_xh, _xa, mut x_m) = make_team_and_match(&mut x_players, 0, 0, 0x0B50_0005, 1, 100);
         let _ = unsafe {
-            apply_hero_mode_to_match(x_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(x_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let (injected_left, l_uid) = {
             let guard = store().lock().unwrap_or_else(|e| e.into_inner());
             (count_present(&guard, &injected), guard.snapshots.get(&l_key).map(|s| s.uid))
         };
 
-        // L's next tick, then Hero Mode off: L's hero must return to its true vanilla 40.
         set_tick(&mut l_m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         cfg.mode = HeroMode::Off;
         set_tick(&mut l_m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         remove_injected(&injected);
         assert!(
@@ -2022,7 +1937,6 @@ mod tests {
             "eviction must drop never-stamped keys ({injected_left} of {} left)",
             injected.len()
         );
-        // Own keys after the prune are L plus the injected keys left.
         assert!(
             injected_left < MAX_SNAPSHOTS,
             "own keys after the prune: 1 + {injected_left} > cap"
@@ -2034,8 +1948,6 @@ mod tests {
 
     #[test]
     fn eviction_idle_match_is_not_dead_while_other_matches_run_many_visits() {
-        // Live match L is visited once and goes idle; stale keys (never stamped, so older
-        // than every visited match) are injected after that visit.
         let mut l_players = vec![make_hero_player(
             2001000041,
             1,
@@ -2052,22 +1964,14 @@ mod tests {
         let (_lh, _la, mut l_m) = make_team_and_match(&mut l_players, 0, 0, 0x0B50_0006, 1, 100);
         let cfg = hero_on_cfg(&[2001000041, 2001000042]);
         let _ = unsafe {
-            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(l_players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         let l_key = first_player_key(&l_m, 0x0B50_0006, &l_players);
         const INJECTED: usize = 250;
         let injected = inject_unseen_snapshots(0x0B5E_0006, INJECTED);
 
-        // While L is idle, one new live match with a hero joins per round and every live one is
-        // visited again, so each competitor is stamped after L and L ages by thousands of
-        // visits. Each new hero snapshot pushes this test's own keys (L + 250 injected + one per
-        // competitor, 351 at the end) over the cap again: 95 rounds overflow in isolation. L
-        // survives only because the never-stamped keys are older and go first; the control
-        // case `eviction_drops_idle_match_once_no_older_key_is_left` pins what happens once
-        // they run out. Failures are collected so the store is cleaned before any assert.
         const ROUNDS: usize = 100;
-        // (players, home team, away team, match, seed): the buffers must outlive every visit.
         type FakeMatch = (Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>, u32);
         let mut others: Vec<FakeMatch> = Vec::with_capacity(ROUNDS);
         let mut failures = Vec::<String>::new();
@@ -2092,7 +1996,7 @@ mod tests {
             for (_ps, _h, _a, m, _seed) in others.iter_mut() {
                 set_tick(m, 1 + round as i32);
                 let _ = unsafe {
-                    apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                    apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
                 };
             }
 
@@ -2111,21 +2015,19 @@ mod tests {
             }
         }
 
-        // L wakes up and its match finishes: the hero must return to its true vanilla 40.
         set_tick(&mut l_m, 2);
         l_m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         let _ = unsafe {
-            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(l_m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         for (_ps, _h, _a, m, _seed) in others.iter_mut() {
             m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
         }
         remove_injected(&injected);
         assert!(failures.is_empty(), "{failures:#?}");
-        // L and every competitor stayed, so all evicted own keys were never-stamped ones.
         assert!(
             INJECTED - injected_left >= 1 + INJECTED + ROUNDS - MAX_SNAPSHOTS,
             "only {} never-stamped keys evicted",
@@ -2135,9 +2037,6 @@ mod tests {
         assert_eq!(read_u64(&l_players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
     }
 
-    // The hook's stamps are read under one lock and the over-cap step runs on a local copy of
-    // A's and B's entries: overflowing the global store would also evict parallel tests' live
-    // matches stamped before B, and their restore checks would fail.
     #[test]
     fn hook_visits_a_b_a_stamp_b_older_so_eviction_drops_b_before_a() {
         let mut x_players = vec![make_hero_player(
@@ -2172,8 +2071,6 @@ mod tests {
         let y_key: MatchKey = (y_m.as_ptr() as usize, 0x0B50_0009);
         let x_pkey = first_player_key(&x_m, 0x0B50_0008, &x_players);
         let y_pkey = first_player_key(&y_m, 0x0B50_0009, &y_players);
-        // A is the lower match key, so if both stamps were equal the key-order tiebreak would
-        // evict A first and the eviction check fails on its own.
         let (a_m, a_key, a_pkey, b_m, b_key, b_pkey) = if x_key < y_key {
             (&mut x_m, x_key, x_pkey, &mut y_m, y_key, y_pkey)
         } else {
@@ -2183,7 +2080,7 @@ mod tests {
         let visit = |m: &mut Vec<u8>, tick: i32| {
             set_tick(m, tick);
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
         };
         let stamp_of = |k: MatchKey| {
@@ -2199,8 +2096,6 @@ mod tests {
             let guard = store().lock().unwrap_or_else(|e| e.into_inner());
             let a_stamp = guard.last_seen.get(&a_key).copied();
             let b_stamp = guard.last_seen.get(&b_key).copied();
-            // Over-cap step: A and B with their hook stamps plus a newest kept match of
-            // cap - 1 snapshots, so exactly one of A and B must go.
             let mut local = HeroRuntimeStore::default();
             for (pkey, mkey, stamp) in [(a_pkey, a_key, a_stamp), (b_pkey, b_key, b_stamp)] {
                 if let (Some(snap), Some(stamp)) = (guard.snapshots.get(&pkey), stamp) {
@@ -2217,7 +2112,6 @@ mod tests {
             (a_stamp, b_stamp, (before, owned_match_keys(&local)))
         };
 
-        // Cleanup: both matches finish and restore their heroes.
         for m in [a_m, b_m] {
             m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
             visit(m, 3);
@@ -2243,12 +2137,9 @@ mod tests {
 
     #[test]
     fn eviction_drops_idle_match_once_no_older_key_is_left() {
-        // Known limitation, pinned on a local store: an idle match L survives an overflow only
-        // while an older key (never stamped, or stamped before L) can go first. Once L is the
-        // least recently seen key and not the current one, the next overflow evicts it.
         let seed = 0x0C00_0002;
-        let stale: MatchKey = (0xE200_0000, seed); // never stamped: counts as the oldest
-        let older: MatchKey = (0xE100_0000, seed); // stamped just before L
+        let stale: MatchKey = (0xE200_0000, seed);
+        let older: MatchKey = (0xE100_0000, seed);
         let l: MatchKey = (0xE000_0000, seed);
         let mut s = HeroRuntimeStore::default();
         for &k in &[stale, older, l] {
@@ -2256,8 +2147,6 @@ mod tests {
         }
         s.stamp_visit(older, 1);
         s.stamp_visit(l, 2);
-        // Newer matches, one snapshot each and stamped after L, fill the store to the cap.
-        // Their keys sort below L's, so a key-order tiebreak would pick them, not L.
         let mut newer: Vec<MatchKey> = (0..MAX_SNAPSHOTS - 3)
             .map(|i| (0x1000 + 0x100 * i, seed))
             .collect();
@@ -2267,7 +2156,6 @@ mod tests {
         }
         assert_eq!(s.snapshots.len(), MAX_SNAPSHOTS);
 
-        // Each step: a new current match joins with one snapshot, one over the cap.
         let mut stamp = 3 + newer.len() as u64;
         let mut overflow = |s: &mut HeroRuntimeStore, newer: &mut Vec<MatchKey>| {
             let current: MatchKey = (0xF000_0000 + 0x100 * newer.len(), seed);
@@ -2293,7 +2181,6 @@ mod tests {
         assert!(!s.last_seen.contains_key(&l));
     }
 
-    // ---- -5000 refresh-pending window (WP-1 A) ----
 
     fn overload_spec(uid: u32) -> ResolvedHeroSpec {
         let mut cfg = HeroConfig {
@@ -2325,8 +2212,6 @@ mod tests {
     fn recapture_is_skipped_while_refresh_pending() {
         let resolved = overload_spec(9998);
         let mut snap = snapshot_captured_at_480();
-        // +0x237C reads -5000 while the Tier-3 caches still hold the Hero band values and the
-        // salt still holds the Hero lock (1236, not the captured 1234).
         let _ = compute_hero_update(
             resolved,
             false,
@@ -2398,7 +2283,6 @@ mod tests {
             6,
             1234,
         );
-        // The engine rebuilds: a real tick with fresh vanilla rolls and salt.
         visit(RefreshTicks::same(960), 33, 14, 11, 55555);
         assert_eq!(snap.orig_flair_rolled, 33);
         assert_eq!(snap.orig_drib_rolled, 14);
@@ -2415,7 +2299,6 @@ mod tests {
 
     #[test]
     fn restore_inside_pending_window_writes_last_real_capture() {
-        // Vanilla: raw_flair 20, PMoo, Tier-3 rolls 8 / 3 / 2 (all below the Overload floors).
         let mut players = vec![make_hero_player(
             2001000071,
             1,
@@ -2438,26 +2321,24 @@ mod tests {
         cfg.players
             .push(HeroPlayerEntry::new(2001000071, HeroPresetKind::Overload));
 
-        // Real tick T = 480: capture, then the Hero band is written.
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let band_rolled = read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET);
         assert!(band_rolled > 8, "Hero must have lifted Flair_rolled, got {band_rolled}");
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 30);
         assert_eq!(read_i32(&players[0], MP_FT_ROLLED_OFFSET), 6);
 
-        // The engine marks a pending refresh; Hero runs once more inside the window.
         set_last_refresh_tick(&mut players[0], MP_REFRESH_PENDING_TICK);
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
 
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 8);
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 3);
@@ -2493,7 +2374,7 @@ mod tests {
             let mut cfg = hero_on_cfg(&[uid]);
             let p_key = first_player_key(&m, seed, &players);
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "cur_tick {cur_tick}: raised");
             assert!(snapshot_at(p_key).is_some(), "cur_tick {cur_tick}: snapshot taken");
@@ -2501,7 +2382,7 @@ mod tests {
             cfg.mode = HeroMode::Off;
             set_tick(&mut m, 2);
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             assert!(snapshot_at(p_key).is_none(), "cur_tick {cur_tick}: snapshot gone");
             assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 20, "cur_tick {cur_tick}");
@@ -2515,7 +2396,6 @@ mod tests {
 
     #[test]
     fn refresh_pending_value_is_the_engine_protocol_literal() {
-        // The engine writes 0xFFFFEC78 into +0x237C; the constant must not drift from it.
         assert_eq!(MP_REFRESH_PENDING_TICK, -5000);
         assert_eq!(MP_REFRESH_PENDING_TICK as u32, 0xFFFF_EC78);
     }
@@ -2529,7 +2409,6 @@ mod tests {
 
     #[test]
     fn on_ball_salt_lock_then_pending_window_then_off_restores_the_real_capture() {
-        // Vanilla at real tick 480: raw_flair 20, PMoo, Tier-3 rolls 8 / 3 / 2, salt 10000.
         let uid = 2001000073;
         let mut players = vec![make_hero_player(
             uid,
@@ -2553,21 +2432,19 @@ mod tests {
             ..HeroConfig::default()
         };
         let mut entry = HeroPlayerEntry::new(uid, HeroPresetKind::Overload);
-        entry.rare_prob_override = Some(100); // the salt lock always fires on the ball
+        entry.rare_prob_override = Some(100);
         cfg.players.push(entry);
 
-        // Tick 1: (1 + 10000) % 3 == 2, so the lock moves the salt by +1.
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10001, "salt locked at tick 1");
         assert!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET) > 8, "band written");
 
-        // The engine marks a pending refresh; at tick 3 the lock moves the salt by +2.
         mark_refresh_pending_raw(&mut players[0]);
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10002, "salt locked inside the window");
         let snap = snapshot_at(p_key).expect("snapshot kept inside the window");
@@ -2581,7 +2458,7 @@ mod tests {
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 4);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_SALT_OFFSET), 10000);
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 8);
@@ -2644,17 +2521,16 @@ mod tests {
         let p_key = first_player_key(&m, seed, &players);
         let mut cfg = overload_on_cfg(uid);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let first = snapshot_at(p_key).expect("first capture");
         assert_eq!(first.last_refresh_tick, MP_REFRESH_PENDING_TICK);
         assert_eq!((first.orig_flair_rolled, first.orig_drib_rolled), (8, 3));
 
-        // Real refresh at T2 = 960, then a Hero visit: the baseline is the T2 roll.
         engine_refresh(&mut players[0], 960);
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let second = snapshot_at(p_key).expect("snapshot kept");
         assert_eq!(
@@ -2672,7 +2548,7 @@ mod tests {
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 33);
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 14);
@@ -2687,16 +2563,15 @@ mod tests {
         let (mut players, _home, _away, mut m) = pending_at_first_capture(uid, seed);
         let mut cfg = overload_on_cfg(uid);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "boosted first");
 
-        // Real refresh at T2 = 960, then the mode goes off with no Hero visit in between.
         engine_refresh(&mut players[0], 960);
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(read_i32(&players[0], MP_FLAIR_ROLLED_OFFSET), 33, "engine's T2 roll stays");
         assert_eq!(read_i32(&players[0], MP_DRIB_ROLLED_OFFSET), 14);
@@ -2706,7 +2581,6 @@ mod tests {
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
     }
 
-    // ---- Hero fast path and store hygiene (WP-1 B, F4-B3) ----
 
     fn tick_counter_of(match_key: MatchKey) -> Option<i32> {
         store()
@@ -2764,7 +2638,7 @@ mod tests {
         take_probe();
 
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(take_probe().scans, 0, "no player scan");
         assert!(handled.is_empty());
@@ -2799,7 +2673,7 @@ mod tests {
         take_probe();
 
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let scans = take_probe().scans;
         let k2_counter = tick_counter_of(k2);
@@ -2813,7 +2687,6 @@ mod tests {
 
     #[test]
     fn leaked_key_then_mode_on_without_heroes_visit_to_other_match_does_nothing() {
-        // The planted key keeps `HAS_ACTIVE_SNAPSHOTS` true, so the visit reaches the inner path.
         let k1_pkey: PlayerSnapshotKey = (0xDEAD_1100_0000, 0x0B5E_0083, 0x30_0000);
         plant_leaked_snapshot(k1_pkey);
         let mut players = vec![make_hero_player(2001000083, 1, 1, 20, 40, 0, 80, 10, 4, 3, 783)];
@@ -2825,7 +2698,7 @@ mod tests {
         take_probe();
 
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let scans = take_probe().scans;
         let k2_counter = tick_counter_of(k2);
@@ -2848,21 +2721,21 @@ mod tests {
         let k2 = (m2.as_ptr() as usize, seed2);
         let mut cfg = hero_on_cfg(&[uid]);
         unsafe {
-            apply_hero_mode_to_match(m1.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None);
+            apply_hero_mode_to_match(m1.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None);
         }
         let snapshot = snapshot_at(k1).expect("K1 keeps the outer gate open");
         let boosted = p1[0].clone();
 
         cfg.mode = HeroMode::Observe;
         unsafe {
-            apply_hero_mode_to_match(m2.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None);
+            apply_hero_mode_to_match(m2.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None);
         }
         assert_eq!(take_probe().tick_counter_after_count, Some((k2, 1)));
         assert_eq!(entries_of(k2).3, 1, "K2 logged the observed hero");
 
         cfg.players.clear();
         unsafe {
-            apply_hero_mode_to_match(m2.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None);
+            apply_hero_mode_to_match(m2.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None);
         }
         let remaining = snapshot_at(k1);
         remove_planted(k1);
@@ -2874,7 +2747,6 @@ mod tests {
 
     #[test]
     fn match_without_configured_hero_in_play_gets_no_tick_counter() {
-        // A configured hero sits on the bench (status 0) next to a non-hero player.
         let mut players = vec![
             make_hero_player(2001000084, 0, 1, 20, 40, HERO_PPM_PMOO, 80, 10, 4, 3, 784),
             make_hero_player(2001000085, 1, 1, 20, 40, 0, 80, 10, 4, 3, 785),
@@ -2886,27 +2758,24 @@ mod tests {
         let cfg = hero_on_cfg(&[2001000084]);
         take_probe();
 
-        // The visits on this thread are recorded in `VISIT_PROBE`, so parallel tests that prune
-        // the global tick counters cannot change what this test sees.
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let first = take_probe();
         assert!(players == vanilla, "no player may change");
         assert_eq!(first.scans, 1, "a configured hero is listed: the match is scanned");
         assert_eq!(first.tick_counter_after_count, None, "no hero in play: no tick counter");
 
-        // The hero comes on: now the match is counted.
         players[0][MP_STATUS_OFFSET] = 1;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let counted = take_probe().tick_counter_after_count;
         m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(counted, Some((match_key, 2)));
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
@@ -2933,7 +2802,7 @@ mod tests {
         let k2: MatchKey = (0xDEAD_1200_0000, 0x0B5E_0086);
         let cfg = hero_on_cfg(&[2001000086]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         {
             let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -2946,7 +2815,7 @@ mod tests {
         m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let (k1_dup, k1_obs, k2_dup, k2_obs) = {
             let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -3008,14 +2877,14 @@ mod tests {
         let match_key: MatchKey = (m.as_ptr() as usize, seed);
         let mut cfg = hero_on_cfg(&[2001000087]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
 
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 40);
         assert_eq!(read_u64(&players[0], MP_PPM_OFFSET), HERO_PPM_PMOO);
@@ -3024,7 +2893,6 @@ mod tests {
         assert_eq!(stamp_of(match_key), None);
     }
 
-    // ---- Runtime not active: snapshots stay until their player is seen; bookkeeping goes ----
 
     /// Entries the global store holds for `match_key`:
     /// (snapshots, tick counter, duplicate-UID log entries, observe log entries, stamp).
@@ -3071,29 +2939,27 @@ mod tests {
             let match_key: MatchKey = (m.as_ptr() as usize, seed);
             let mut cfg = hero_on_cfg(&[uid]);
             let _ = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "{inactive_mode:?}: boost first");
             let boosted = players[0].clone();
 
-            // A is not in the scanned slots on the visit where the list is emptied.
             set_home_visible(&mut home, 1, false);
             cfg.players.clear();
             cfg.mode = inactive_mode;
             set_tick(&mut m, 2);
             let handled = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             let snapshots_while_unseen = entries_of(match_key).0;
             assert!(handled.is_empty());
             assert!(players[0] == boosted, "{inactive_mode:?}: an unseen player is never written");
             assert_eq!(snapshots_while_unseen, 1, "{inactive_mode:?}: A's snapshot must survive");
 
-            // A is seen again at the same pointer with the same UID.
             set_home_visible(&mut home, 1, true);
             set_tick(&mut m, 3);
             let handled = unsafe {
-                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+                apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
             };
             let left = entries_of(match_key);
             assert!(handled.is_empty());
@@ -3112,7 +2978,7 @@ mod tests {
         let match_key: MatchKey = (m.as_ptr() as usize, seed);
         let mut cfg = hero_on_cfg(&[uid]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "boost first");
 
@@ -3120,17 +2986,16 @@ mod tests {
         cfg.players.clear();
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(entries_of(match_key).0, 1, "A's snapshot survives the unseen visit");
 
-        // The engine reused the buffer for another player before it is seen again.
         players[0][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&other_uid.to_le_bytes());
         let reused = players[0].clone();
         set_home_visible(&mut home, 1, true);
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let left = entries_of(match_key);
         assert!(players[0] == reused, "another UID's buffer is never written from A's snapshot");
@@ -3147,11 +3012,10 @@ mod tests {
         let match_key: MatchKey = (m.as_ptr() as usize, seed);
         let mut cfg = hero_on_cfg(&[uid]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "boost first");
 
-        // A second hero of this match left the 26 slots; his snapshot stays behind.
         let mut unseen = make_hero_player(uid + 10, 1, 1, 20, 98, 0, 80, 10, 4, 3, 799);
         let unseen_before = unseen.clone();
         {
@@ -3171,7 +3035,7 @@ mod tests {
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 2);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         let left = entries_of(match_key);
         assert!(players[0] == vanilla, "the seen hero is restored");
@@ -3181,7 +3045,6 @@ mod tests {
 
     #[test]
     fn prune_caps_bound_bookkeeping_maps_and_keep_the_current_match() {
-        // A local store never writes the process-wide flag, so parallel tests are not affected.
         let mut s = HeroRuntimeStore::default();
         let keep: MatchKey = (0x1000, 1);
         for i in 0..40usize {
@@ -3205,14 +3068,12 @@ mod tests {
 
     #[test]
     fn local_stores_never_write_process_wide_flag() {
-        // Holding the global guard keeps every other writer of the snapshot flag out.
         let planted: PlayerSnapshotKey = (0xDEAD_1400_0000, 0x0B5E_0099, 0x30_0000);
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
         guard.snapshots.insert(planted, synthetic_snapshot(1, 5));
         guard.sync_flag();
         let before = has_active_snapshots();
 
-        // Publishing from an empty local store would clear the snapshot flag.
         let mut local = HeroRuntimeStore::default();
         local.prune_if_oversized((0x1000, 1));
         local.drop_match_unrestored((0x1000, 1));
@@ -3265,14 +3126,12 @@ mod tests {
     #[test]
     fn visit_end_keeps_bookkeeping_while_the_match_owns_a_snapshot_or_the_runtime_is_active() {
         let key: MatchKey = (0x4000, 4);
-        // Runtime not active, but the match still owns a snapshot (its player was not seen).
         let mut s = store_with_one_entry(0, key);
         fill_match(&mut s, key, 1);
         s.finish_visit(key, false, false, 9);
         assert_eq!(s.snapshots.len(), 1, "the unseen player's snapshot stays");
         assert_eq!(s.last_counted_tick.get(&key), Some(&1), "owner keeps its tick counter");
         assert_eq!(s.last_seen.get(&key), Some(&9), "owner is stamped");
-        // Runtime active, no snapshot (e.g. observe): the bookkeeping paces logs and stays.
         let mut s = store_with_one_entry(3, key);
         s.last_counted_tick.insert(key, 1);
         s.finish_visit(key, false, true, 9);
@@ -3292,26 +3151,24 @@ mod tests {
         let vanilla = players.clone();
         let mut cfg = hero_on_cfg(&[uid_a, uid_b]);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
         assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
 
-        // B leaves heroes.cfg, A stays, mode stays on.
         cfg.players.retain(|p| p.uid == uid_a);
         set_tick(&mut m, 2);
         let handled = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert_eq!(handled, vec![players[0].as_ptr() as usize]);
         assert!(players[1] == vanilla[1], "the removed hero is restored");
         assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98, "the remaining hero stays boosted");
 
-        // A's snapshot was kept: switching off gives A's vanilla bytes back.
         cfg.mode = HeroMode::Off;
         set_tick(&mut m, 3);
         let _ = unsafe {
-            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None)
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(players[0] == vanilla[0], "the remaining hero's snapshot was kept");
     }

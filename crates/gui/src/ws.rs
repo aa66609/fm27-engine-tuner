@@ -58,7 +58,7 @@ mod tests {
         edited.star_flair.t3.min_ca = 175;
         assert_eq!(setting_change_count(&edited, &base), 2);
         edited.scope = MatchScope::WatchedOnly;
-        edited.star_flair.mode = StarFlairMode::PlanA;
+        edited.star_flair.mode = StarFlairMode::VanillaCap;
         assert_eq!(setting_change_count(&edited, &base), 4);
     }
 

@@ -291,7 +291,7 @@ pub fn cell_value(sf: &StarFlairConfig, cell: CellRef) -> i64 {
         StarField::MinFlair => tier.min_flair_raw.into(),
         StarField::MinTech => tier.min_technique_raw.into(),
         StarField::FlairFloor => tier.flair_floor.into(),
-        StarField::LiveTarget => tier.plan_b_eff_flair.into(),
+        StarField::LiveTarget => tier.live_eff_flair.into(),
         StarField::Traits => tier.ppm_mask as i64,
     }
 }
@@ -312,7 +312,7 @@ fn write_cell(sf: &mut StarFlairConfig, cell: CellRef, value: i64) -> bool {
         StarField::MinFlair => tier.min_flair_raw = value as u8,
         StarField::MinTech => tier.min_technique_raw = value as u8,
         StarField::FlairFloor => tier.flair_floor = value as u8,
-        StarField::LiveTarget => tier.plan_b_eff_flair = value as i32,
+        StarField::LiveTarget => tier.live_eff_flair = value as i32,
         StarField::Traits => tier.ppm_mask = value as u64,
     }
     changed
@@ -357,7 +357,7 @@ pub fn set_mode(sf: &mut StarFlairConfig, mode: StarFlairMode) {
 
 /// The live target has no effect without the in-match boost.
 pub fn live_target_dimmed(mode: StarFlairMode) -> bool {
-    !mode.uses_plan_b()
+    !mode.uses_live_boost()
 }
 
 /// Highlights the optional carry trait on the selected tier.
@@ -419,12 +419,12 @@ mod tests {
     #[test]
     fn resetting_tiers_discards_uncommitted_values_and_errors() {
         let mut desk = StarDesk::default();
-        let mut sf = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let mut sf = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         sf.t2.min_ca = 170;
         desk.edit_draft(CA, "160");
         desk.edit_draft(REP, "10001");
         desk.reset_tiers(&mut sf);
-        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
+        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::VanillaCap));
         assert_eq!(desk.draft_text(CA), None);
         assert_eq!(desk.draft_text(REP), None);
     }
@@ -432,14 +432,14 @@ mod tests {
     #[test]
     fn resetting_default_tiers_reports_no_change_but_still_drops_drafts() {
         let mut desk = StarDesk::default();
-        let mut sf = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let mut sf = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         desk.edit_draft(CA, "160");
         assert!(!desk.reset_tiers(&mut sf));
-        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
+        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::VanillaCap));
         assert_eq!(desk.draft_text(CA), None);
         sf.t2.min_ca = 170;
         assert!(desk.reset_tiers(&mut sf));
-        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::PlanA));
+        assert_eq!(sf, StarFlairConfig::with_mode(StarFlairMode::VanillaCap));
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn config_only_modes_survive_an_edit_and_save_until_explicit_selection() {
-        for keyword in ["plan_b1", "plan_b2"] {
+        for keyword in ["commentary", "pressing"] {
             let mut cfg =
                 LeverConfig::parse_strict(&format!("star_flair_mode {keyword}\n")).unwrap();
             assert_eq!(
@@ -577,36 +577,36 @@ mod tests {
                     .star_flair,
                 cfg.star_flair
             );
-            set_mode(&mut cfg.star_flair, StarFlairMode::PlanA);
+            set_mode(&mut cfg.star_flair, StarFlairMode::VanillaCap);
             assert!(
                 cfg.serialize()
                     .lines()
-                    .any(|line| line == "star_flair_mode plan_a")
+                    .any(|line| line == "star_flair_mode vanilla_cap")
             );
             assert_eq!(cfg.star_flair.t2.min_ca, 160);
         }
         for mode in fm27_tuner_core::vocab::STAR_FLAIR_UI_MODES {
             assert_eq!(mode_selection(mode), ModeSelection::Ui(mode));
-            assert_eq!(live_target_dimmed(mode), mode != StarFlairMode::PlanBAuto);
+            assert_eq!(live_target_dimmed(mode), mode != StarFlairMode::BeyondCap);
         }
     }
 
     #[test]
     fn reset_restores_all_tiers_without_changing_config_variants() {
-        let mut sf = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
+        let mut sf = StarFlairConfig::with_mode(StarFlairMode::PressingOnly);
         sf.t1.min_ca = 0;
         sf.t2.flair_floor = 0;
-        sf.t3.plan_b_eff_flair = 0;
+        sf.t3.live_eff_flair = 0;
         reset_tiers(&mut sf);
         assert_eq!(
             sf,
-            StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing)
+            StarFlairConfig::with_mode(StarFlairMode::PressingOnly)
         );
     }
 
     #[test]
     fn rule_and_trait_edits_highlight_only_their_cell_and_reset_preserves_mode() {
-        let base = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+        let base = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
         let mut sf = base.clone();
         let rule = CellRef {
             tier: CellTier::One,

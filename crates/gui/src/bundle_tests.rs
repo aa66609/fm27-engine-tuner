@@ -563,12 +563,12 @@ fn open_deploy_tracks_star_undo_redo_without_rereading_heroes() {
     f.install(b"hero_mode on\nhero_player 7 steady");
     let mut desk = f.open();
     let mut cfg = LeverConfig::balanced();
-    cfg.star_flair.mode = StarFlairMode::PlanA;
+    cfg.star_flair.mode = StarFlairMode::VanillaCap;
     desk.refresh_deploy(Lang::En);
     f.install(b"hero_mode off");
     for (mode, expected) in [
         (StarFlairMode::Off, None),
-        (StarFlairMode::PlanA, Some(StarFlairMode::PlanA)),
+        (StarFlairMode::VanillaCap, Some(StarFlairMode::VanillaCap)),
     ] {
         cfg.star_flair.mode = mode;
         let scope = desk.deploy.as_ref().unwrap().not_limited(&cfg).unwrap();
@@ -731,7 +731,7 @@ fn selected_cfg_still_respects_existing_star_guard_in_both_actions() {
     let dll = f.root.join(FILE_NATIVE_DLL);
     fs::write(dll, synthetic_pe(&["fm27_hook_start"])).unwrap();
     let mut cfg = LeverConfig::balanced();
-    cfg.star_flair.mode = fm27_tuner_core::StarFlairMode::PlanA;
+    cfg.star_flair.mode = fm27_tuner_core::StarFlairMode::VanillaCap;
     let path = f.root.join(FILE_LEVERS_CFG);
     for at in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
         let (message, reveal) =

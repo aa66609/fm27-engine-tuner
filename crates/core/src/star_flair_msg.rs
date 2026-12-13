@@ -11,7 +11,7 @@ fn field_name(field: &'static str, lang: Lang) -> &'static str {
         "min_vflair" => vocab::game_term(GameTerm::Flair, lang),
         "min_vtech" => vocab::game_term(GameTerm::Technique, lang),
         "flair_floor" => vocab::mechanic_name(Mechanic::BaseFlairFloor, lang),
-        "plan_b_eff" => vocab::mechanic_name(Mechanic::LiveFlairTarget, lang),
+        "live_eff" => vocab::mechanic_name(Mechanic::LiveFlairTarget, lang),
         _ => field,
     }
 }

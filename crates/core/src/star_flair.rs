@@ -1,10 +1,10 @@
-//! Star-only tiered flair gate (Plan A) & stateless `eff_flair` breakthrough (Plan B)
+//! Star Boost tiered pre-match flair gate and stateless in-match `eff_flair` breakthrough
 //! configuration types, parser, validator, and serializer for `levers.cfg`.
 //!
 //! Verified against FM27 (`27.2.0+2531741`) `game_plugin.dll`:
-//! - Plan A (`GAME_MATCH_BUILDER::vtable[20]`, `0x184596750`): writes signed `i8` Flair floor
+//! - Pre-match Star Gate (`GAME_MATCH_BUILDER::vtable[20]`, `0x184596750`): writes signed `i8` Flair floor
 //!   (`<= 100`) and match-scoped PPM bits (`PMtt/PMok/PMoo`, opt-in `PMro`) onto `playing_data`.
-//! - Plan B (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` `0x184838fc0` + `COMMENTARY_SYSTEM::vtable[4]`
+//! - In-match live boost (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` `0x184838fc0` + `COMMENTARY_SYSTEM::vtable[4]`
 //!   `0x1845cbaf0`): statelessly lifts `eff_flair (+0x2280)` above the vanilla 50 cap up to
 //!   `MAX_SAFE_STAR_EFF_FLAIR = 100`, with `Flair_rolled (+0x1E68)` hard-capped at
 //!   `MAX_SAFE_STAR_FLAIR_ROLLED = 105` (strictly `< 120` to avoid negative `40 - Flair_rolled / 3`
@@ -15,28 +15,28 @@ use crate::Lang;
 pub const MAX_STAR_ABILITY: u16 = 200;
 pub const MAX_STAR_REPUTATION: u16 = 10_000;
 
-/// Hard safety ceiling for Plan B `eff_flair` (`MATCH_PLAYER + 0x2280`).
+/// Hard safety ceiling for in-match `eff_flair` (`MATCH_PLAYER + 0x2280`).
 pub const MAX_SAFE_STAR_EFF_FLAIR: i32 = 100;
-/// Hard safety ceiling for Plan B `Flair_rolled` (`MATCH_PLAYER + 0x1E68`), strictly `< 120`.
+/// Hard safety ceiling for in-match `Flair_rolled` (`MATCH_PLAYER + 0x1E68`), strictly `< 120`.
 pub const MAX_SAFE_STAR_FLAIR_ROLLED: i32 = 105;
 
 /// Verified 64-bit PPM bitmask constants (`playing_data + 0xE88` / `MATCH_PLAYER + 0x1168`).
-pub const PPM_BIT_PMOO: u64 = 1u64 << 14; // Uses Outside Of Foot
-pub const PPM_BIT_PMOK: u64 = 1u64 << 23; // Attempts Overhead Kicks
-pub const PPM_BIT_PMTT: u64 = 1u64 << 35; // Tries Tricks (eff_flair +15, RARE denom 10->6)
-pub const PPM_BIT_PMRO: u64 = 1u64 << 51; // Runs With Ball Often (OPT-IN ONLY; 4+ AI consumers)
+pub const PPM_BIT_PMOO: u64 = 1u64 << 14;
+pub const PPM_BIT_PMOK: u64 = 1u64 << 23;
+pub const PPM_BIT_PMTT: u64 = 1u64 << 35;
+pub const PPM_BIT_PMRO: u64 = 1u64 << 51;
 
 pub const ALLOWED_STAR_PPM_MASK: u64 = PPM_BIT_PMOO | PPM_BIT_PMOK | PPM_BIT_PMTT | PPM_BIT_PMRO;
 
 /// Slots of the 69-byte attribute block (`playing_data + 0x1A0`) read by the Star gate.
-pub const STAR_ATTR_IDX_GK_POS: usize = 0; // GK position rating (1..=20, never remapped)
+pub const STAR_ATTR_IDX_GK_POS: usize = 0;
 pub const STAR_ATTR_IDX_TECHNIQUE: usize = 38;
 pub const STAR_ATTR_IDX_FLAIR: usize = 41;
 
 /// A GK position rating (`attrs[0]`) at or above this value marks a goalkeeper.
 pub const GOALKEEPER_POS_MIN: u8 = 15;
 
-/// Star tier matched by Plan A / Plan B (`None` = no tier). The ladder is always evaluated
+/// Star tier matched by the pre-match or in-match stage (`None` = no tier). The ladder is always evaluated
 /// T3 -> T2 -> T1 and the first match wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StarTier {
@@ -57,11 +57,10 @@ impl StarTier {
     }
 }
 
-/// Why a Star stage (Plan A or Plan B) leaves a player untouched.
+/// Why a Star Boost stage (pre-match or in-match) leaves a player untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StarSkip {
-    /// `star_flair_mode` does not enable this stage (`off` for Plan A; a mode without any
-    /// Plan B hook for Plan B).
+    /// `star_flair_mode` does not enable this stage (`off` for pre-match; `vanilla_cap` or `off` for in-match).
     ModeDisabled,
     /// Goalkeeper (`gk_pos >= GOALKEEPER_POS_MIN`): never a star, whatever the other values are.
     Goalkeeper,
@@ -72,15 +71,13 @@ pub enum StarSkip {
     NoTierMatched,
 }
 
-/// Eligibility shared by Plan A and Plan B: goalkeepers and players whose CA / PA / Current
+/// Eligibility shared by pre-match and in-match Star Boost stages: goalkeepers and players whose CA / PA / Current
 /// Reputation fail the sanity check are never evaluated against any tier.
 #[inline]
 pub fn check_star_eligibility(gk_pos: u8, ca: u16, pa: u16, current_rep: u16) -> Result<(), StarSkip> {
-    // Hard goalkeeper exclusion: the position byte is never remapped by levers.cfg.
     if gk_pos >= GOALKEEPER_POS_MIN {
         return Err(StarSkip::Goalkeeper);
     }
-    // Sanity-check REAL CA (+0xF68), PA (+0xF4C), and Current Reputation (+0xF66).
     if ca == 0 || pa == 0 || ca > pa || pa > MAX_STAR_ABILITY || current_rep > MAX_STAR_REPUTATION {
         return Err(StarSkip::AbilityOutOfRange);
     }
@@ -93,34 +90,38 @@ pub enum StarFlairMode {
     /// Disabled (100% vanilla star-flair behavior).
     #[default]
     Off,
-    /// Plan A only (`GAME_MATCH_BUILDER::vtable[20]`; vanilla `eff_flair <= 50` ceiling).
-    PlanA,
-    /// Plan A + Plan B dual-track (`B-2 pressing` primary + `B-1 commentary` watched safety net).
-    PlanBAuto,
-    /// Plan A + Plan B-2 only (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]`).
-    PlanB2Pressing,
-    /// Plan A + Plan B-1 only (`COMMENTARY_SYSTEM::vtable[4]`, watched matches only).
-    PlanB1Commentary,
+    /// Pre-match Star Gate only (`GAME_MATCH_BUILDER::vtable[20]`; vanilla `eff_flair <= 50` ceiling).
+    VanillaCap,
+    /// Pre-match Star Gate + in-match dual hooks (`pressing` primary + `commentary` watched fallback).
+    BeyondCap,
+    /// Pre-match Star Gate + pressing hook only (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]`).
+    PressingOnly,
+    /// Pre-match Star Gate + commentary hook only (`COMMENTARY_SYSTEM::vtable[4]`, watched matches only).
+    CommentaryOnly,
 }
 
 impl StarFlairMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::PlanA => "plan_a",
-            Self::PlanBAuto => "plan_b_auto",
-            Self::PlanB2Pressing => "plan_b2",
-            Self::PlanB1Commentary => "plan_b1",
+            Self::VanillaCap => "vanilla_cap",
+            Self::BeyondCap => "beyond_cap",
+            Self::PressingOnly => "pressing",
+            Self::CommentaryOnly => "commentary",
         }
     }
 
     pub fn parse_token(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "disabled" | "none" => Some(Self::Off),
-            "plan_a" | "plana" | "a" => Some(Self::PlanA),
-            "plan_b_auto" | "plan_b" | "planb" | "b" | "auto" => Some(Self::PlanBAuto),
-            "plan_b2" | "b2" | "pressing" => Some(Self::PlanB2Pressing),
-            "plan_b1" | "b1" | "commentary" => Some(Self::PlanB1Commentary),
+            "vanilla_cap" | "vanillacap" | "prematch" | "plan_a" | "plana" | "a" => {
+                Some(Self::VanillaCap)
+            }
+            "beyond_cap" | "beyondcap" | "auto" | "plan_b_auto" | "plan_b" | "planb" | "b" => {
+                Some(Self::BeyondCap)
+            }
+            "pressing" | "pressing_only" | "plan_b2" | "b2" => Some(Self::PressingOnly),
+            "commentary" | "commentary_only" | "plan_b1" | "b1" => Some(Self::CommentaryOnly),
             _ => None,
         }
     }
@@ -131,22 +132,22 @@ impl StarFlairMode {
     }
 
     #[inline]
-    pub fn uses_plan_b2(self) -> bool {
-        matches!(self, Self::PlanBAuto | Self::PlanB2Pressing)
+    pub fn uses_pressing_hook(self) -> bool {
+        matches!(self, Self::BeyondCap | Self::PressingOnly)
     }
 
     #[inline]
-    pub fn uses_plan_b1(self) -> bool {
-        matches!(self, Self::PlanBAuto | Self::PlanB1Commentary)
+    pub fn uses_commentary_hook(self) -> bool {
+        matches!(self, Self::BeyondCap | Self::CommentaryOnly)
     }
 
     #[inline]
-    pub fn uses_plan_b(self) -> bool {
-        self.uses_plan_b2() || self.uses_plan_b1()
+    pub fn uses_live_boost(self) -> bool {
+        self.uses_pressing_hook() || self.uses_commentary_hook()
     }
 }
 
-/// Star-tier eligibility thresholds and Plan A / Plan B targets for one tier (`T1`, `T2`, or `T3`).
+/// Star-tier eligibility thresholds and pre-match / in-match targets for one tier (`T1`, `T2`, or `T3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StarTierRule {
     /// Minimum Current Ability (`playing_data + 0xF68`, `0..=200`).
@@ -159,10 +160,10 @@ pub struct StarTierRule {
     pub min_flair_raw: u8,
     /// Minimum pre-remap raw Technique (`playing_data + 0x1C6`, `0..=100`).
     pub min_technique_raw: u8,
-    /// Signed `i8` live Flair floor applied in Plan A (`0..=100`; `0` = disabled).
+    /// Signed `i8` base Flair floor applied pre-match (`0..=100`; `0` = disabled).
     pub flair_floor: u8,
-    /// Target `eff_flair (+0x2280)` applied in Plan B (`0..=100`; `0` = disabled).
-    pub plan_b_eff_flair: i32,
+    /// Target `eff_flair (+0x2280)` applied in-match (`0..=100`; `0` = disabled).
+    pub live_eff_flair: i32,
     /// Subset of `PMtt | PMok | PMoo | PMro` dynamically granted for this match only.
     pub ppm_mask: u64,
 }
@@ -175,7 +176,7 @@ impl StarTierRule {
         min_flair_raw: 75,
         min_technique_raw: 75,
         flair_floor: 80,
-        plan_b_eff_flair: 45,
+        live_eff_flair: 45,
         ppm_mask: 0,
     };
 
@@ -186,7 +187,7 @@ impl StarTierRule {
         min_flair_raw: 82,
         min_technique_raw: 80,
         flair_floor: 88,
-        plan_b_eff_flair: 65,
+        live_eff_flair: 65,
         ppm_mask: PPM_BIT_PMTT | PPM_BIT_PMOO,
     };
 
@@ -197,11 +198,11 @@ impl StarTierRule {
         min_flair_raw: 88,
         min_technique_raw: 85,
         flair_floor: 98,
-        plan_b_eff_flair: 90,
+        live_eff_flair: 90,
         ppm_mask: PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO,
     };
 
-    /// CA / Current Reputation gate shared by Plan A and Plan B (`and` / `or` comparator).
+    /// CA / Current Reputation gate shared by pre-match and in-match stages (`and` / `or` comparator).
     #[inline]
     fn ca_rep_matches(&self, ca: u16, current_rep: u16) -> bool {
         if self.require_both_ca_rep {
@@ -211,25 +212,22 @@ impl StarTierRule {
         }
     }
 
-    /// Plan A match for this tier, strictly on PRE-remap raw Flair / Technique (unsigned).
+    /// Pre-match tier match, strictly on PRE-remap raw Flair / Technique (unsigned).
     #[inline]
-    pub fn matches_plan_a(&self, vflair: u8, vtech: u8, ca: u16, current_rep: u16) -> bool {
+    pub fn matches_prematch(&self, vflair: u8, vtech: u8, ca: u16, current_rep: u16) -> bool {
         if vflair < self.min_flair_raw || vtech < self.min_technique_raw {
             return false;
         }
         self.ca_rep_matches(ca, current_rep)
     }
 
-    /// Stateless Plan B match for this tier on the SIGNED live Flair and PPM mask as they stand
-    /// after Plan A (Technique is never read).
+    /// Stateless in-match tier match on the SIGNED live Flair and PPM mask left after
+    /// pre-match setup (Technique is never read).
     #[inline]
-    pub fn matches_plan_b(&self, ca: u16, current_rep: u16, flair_signed: i8, ppm: u64) -> bool {
-        if self.plan_b_eff_flair <= 0 {
+    pub fn matches_live(&self, ca: u16, current_rep: u16, flair_signed: i8, ppm: u64) -> bool {
+        if self.live_eff_flair <= 0 {
             return false;
         }
-        // Compare against the smaller of `min_flair_raw` and `flair_floor` (when floor > 0)
-        // so Plan A's `.pkm`-preserved Flair byte always satisfies Plan B statelessly without
-        // ever reading `+0x4A6` (Technique).
         let req_flair = if self.flair_floor > 0 {
             self.min_flair_raw.min(self.flair_floor)
         } else {
@@ -245,13 +243,12 @@ impl StarTierRule {
         self.ca_rep_matches(ca, current_rep)
     }
 
-    /// Plan A effect of this tier on a matched player: returns `(live_flair, ppm)` after the
+    /// Pre-match effect of this tier on a matched player: returns `(live_flair, ppm)` after the
     /// signed `i8` Flair floor (`<= 100`; `0` = disabled) and the match-scoped PPM grant
     /// (only bits inside [`ALLOWED_STAR_PPM_MASK`]).
     #[inline]
-    pub fn plan_a_effect(&self, live_flair: i8, ppm: u64) -> (i8, u64) {
+    pub fn prematch_effect(&self, live_flair: i8, ppm: u64) -> (i8, u64) {
         let new_ppm = ppm | (self.ppm_mask & ALLOWED_STAR_PPM_MASK);
-        // Signed i8 comparison: handles negative live Flair produced by levers.cfg remaps.
         let flair_floor = self.flair_floor.min(100) as i8;
         let new_flair = if flair_floor > 0 && live_flair < flair_floor {
             flair_floor
@@ -261,10 +258,10 @@ impl StarTierRule {
         (new_flair, new_ppm)
     }
 
-    /// Plan B `eff_flair` target of this tier, clamped to `1..=MAX_SAFE_STAR_EFF_FLAIR`.
+    /// In-match `eff_flair` target of this tier, clamped to `1..=MAX_SAFE_STAR_EFF_FLAIR`.
     #[inline]
-    pub fn plan_b_target_eff(&self) -> i32 {
-        self.plan_b_eff_flair.clamp(1, MAX_SAFE_STAR_EFF_FLAIR)
+    pub fn live_target_eff(&self) -> i32 {
+        self.live_eff_flair.clamp(1, MAX_SAFE_STAR_EFF_FLAIR)
     }
 
     pub fn format_ppm_tokens(&self) -> String {
@@ -297,7 +294,7 @@ impl StarTierRule {
             self.min_flair_raw,
             self.min_technique_raw,
             self.flair_floor,
-            self.plan_b_eff_flair,
+            self.live_eff_flair,
             self.format_ppm_tokens()
         )
     }
@@ -359,10 +356,10 @@ impl StarFlairConfig {
         ]
     }
 
-    /// Plan A tier selection (T3 -> T2 -> T1) on PRE-remap raw Flair / Technique, after the mode,
+    /// Pre-match tier selection (T3 -> T2 -> T1) on PRE-remap raw Flair / Technique, after the mode,
     /// goalkeeper and CA / PA / Current Reputation checks. Returns the matched tier (never
     /// [`StarTier::None`]) with its rule, or the reason nothing applies.
-    pub fn select_plan_a(
+    pub fn select_prematch(
         &self,
         gk_pos: u8,
         vflair: u8,
@@ -377,15 +374,15 @@ impl StarFlairConfig {
         check_star_eligibility(gk_pos, ca, pa, current_rep)?;
         self.ladder()
             .into_iter()
-            .find(|(_, rule)| rule.matches_plan_a(vflair, vtech, ca, current_rep))
+            .find(|(_, rule)| rule.matches_prematch(vflair, vtech, ca, current_rep))
             .ok_or(StarSkip::NoTierMatched)
     }
 
-    /// Plan B tier selection (T3 -> T2 -> T1) on the SIGNED live Flair and PPM mask left by
-    /// Plan A, after the mode, goalkeeper and CA / PA / Current Reputation checks. Returns the
+    /// In-match tier selection (T3 -> T2 -> T1) on the SIGNED live Flair and PPM mask left after
+    /// pre-match setup, after the mode, goalkeeper and CA / PA / Current Reputation checks. Returns the
     /// matched tier (never [`StarTier::None`]) with its `eff_flair` target (`1..=100`), or the
     /// reason nothing applies.
-    pub fn select_plan_b(
+    pub fn select_live(
         &self,
         gk_pos: u8,
         flair_signed: i8,
@@ -394,14 +391,14 @@ impl StarFlairConfig {
         pa: u16,
         current_rep: u16,
     ) -> Result<(StarTier, i32), StarSkip> {
-        if !self.mode.uses_plan_b() {
+        if !self.mode.uses_live_boost() {
             return Err(StarSkip::ModeDisabled);
         }
         check_star_eligibility(gk_pos, ca, pa, current_rep)?;
         self.ladder()
             .into_iter()
-            .find(|(_, rule)| rule.matches_plan_b(ca, current_rep, flair_signed, ppm))
-            .map(|(tier, rule)| (tier, rule.plan_b_target_eff()))
+            .find(|(_, rule)| rule.matches_live(ca, current_rep, flair_signed, ppm))
+            .map(|(tier, rule)| (tier, rule.live_target_eff()))
             .ok_or(StarSkip::NoTierMatched)
     }
 
@@ -411,9 +408,9 @@ impl StarFlairConfig {
         }
         let mut out = String::new();
         if with_comments {
-            out.push_str("\n# Star-only flair ladder (Plan A: vtable[20] <=50 | Plan B: dual vtable eff_flair <=100, rolled <=105)\n");
-            out.push_str("# star_flair_mode <off|plan_a|plan_b_auto|plan_b2|plan_b1>\n");
-            out.push_str("# star_flair_tier <1|2|3> <min_ca> <min_rep> <and|or> <min_vflair> <min_vtech> <flair_floor> <plan_b_eff> <none|PMtt,PMok,PMoo[,PMro]>\n");
+            out.push_str("\n# Star Boost ladder (pre-match vtable[20] <=50 | in-match dual vtable eff_flair <=100, rolled <=105)\n");
+            out.push_str("# star_flair_mode <off|vanilla_cap|beyond_cap|pressing|commentary>\n");
+            out.push_str("# star_flair_tier <1|2|3> <min_ca> <min_rep> <and|or> <min_vflair> <min_vtech> <flair_floor> <live_eff> <none|PMtt,PMok,PMoo[,PMro]>\n");
         }
         out.push_str(&format!("star_flair_mode {}\n", self.mode.as_str()));
         out.push_str(&self.t1.format_directive(1));
@@ -429,7 +426,6 @@ impl StarFlairConfig {
         let feature = crate::vocab::star_flair_feature_name(lang);
         for (tier, t) in [(StarTier::T1, self.t1), (StarTier::T2, self.t2), (StarTier::T3, self.t3)] {
             let tier_name = crate::vocab::star_tier_name(tier, lang).unwrap_or_default();
-            // "<feature> <tier>: " in front of every diagnostic of this tier.
             let head = match lang {
                 Lang::ZhTw | Lang::ZhCn | Lang::Ja => format!("{feature} {tier_name}："),
                 Lang::En | Lang::Ko => format!("{feature} {tier_name}: "),
@@ -467,13 +463,13 @@ impl StarFlairConfig {
                     Lang::Ja => format!("{head}{flair}・{tech}の最低値および{floor}は 0～100 の範囲で指定してください"),
                 });
             }
-            if !(0..=MAX_SAFE_STAR_EFF_FLAIR).contains(&t.plan_b_eff_flair) {
+            if !(0..=MAX_SAFE_STAR_EFF_FLAIR).contains(&t.live_eff_flair) {
                 errors.push(match lang {
-                    Lang::ZhTw => format!("{head}{target}為 {}，超出安全範圍（0–{MAX_SAFE_STAR_EFF_FLAIR}）", t.plan_b_eff_flair),
-                    Lang::ZhCn => format!("{head}{target}为 {}，超出安全范围（0–{MAX_SAFE_STAR_EFF_FLAIR}）", t.plan_b_eff_flair),
-                    Lang::En => format!("{head}{target} ({}) is outside the safe range (0–{MAX_SAFE_STAR_EFF_FLAIR}).", t.plan_b_eff_flair),
-                    Lang::Ko => format!("{head}{target}({}) 값이 안전 범위(0–{MAX_SAFE_STAR_EFF_FLAIR})를 벗어났습니다", t.plan_b_eff_flair),
-                    Lang::Ja => format!("{head}{target}（{}）が安全範囲（0～{MAX_SAFE_STAR_EFF_FLAIR}）を超えています", t.plan_b_eff_flair),
+                    Lang::ZhTw => format!("{head}{target}為 {}，超出安全範圍（0–{MAX_SAFE_STAR_EFF_FLAIR}）", t.live_eff_flair),
+                    Lang::ZhCn => format!("{head}{target}为 {}，超出安全范围（0–{MAX_SAFE_STAR_EFF_FLAIR}）", t.live_eff_flair),
+                    Lang::En => format!("{head}{target} ({}) is outside the safe range (0–{MAX_SAFE_STAR_EFF_FLAIR}).", t.live_eff_flair),
+                    Lang::Ko => format!("{head}{target}({}) 값이 안전 범위(0–{MAX_SAFE_STAR_EFF_FLAIR})를 벗어났습니다", t.live_eff_flair),
+                    Lang::Ja => format!("{head}{target}（{}）が安全範囲（0～{MAX_SAFE_STAR_EFF_FLAIR}）を超えています", t.live_eff_flair),
                 });
             }
             if (t.ppm_mask & !ALLOWED_STAR_PPM_MASK) != 0 {
@@ -592,7 +588,7 @@ pub fn parse_star_tier_directive(parts: &[&str]) -> Result<(u8, StarTierRule), S
             min_flair_raw: parse_raw("min_vflair", parts[5], MAX_MIN_FLAIR_RAW)?,
             min_technique_raw: parse_raw("min_vtech", parts[6], MAX_MIN_TECHNIQUE_RAW)?,
             flair_floor: parse_raw("flair_floor", parts[7], MAX_FLAIR_FLOOR)?,
-            plan_b_eff_flair: parse_raw("plan_b_eff", parts[8], MAX_SAFE_STAR_EFF_FLAIR)?,
+            live_eff_flair: parse_raw("live_eff", parts[8], MAX_SAFE_STAR_EFF_FLAIR)?,
             ppm_mask: parse_star_ppm_tokens(parts[9])?,
         },
     ))
@@ -610,7 +606,7 @@ mod tests {
             edit(&mut cfg.t1);
             cfg
         };
-        let mut pmro = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let mut pmro = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         pmro.t2.ppm_mask |= PPM_BIT_PMRO;
         vec![
             (
@@ -632,8 +628,8 @@ mod tests {
                 "Star Boost 1-Star: Flair, Technique, and Base Flair Floor must be between 0 and 100.",
             ),
             (
-                "plan_b_eff_flair",
-                t1(|t| t.plan_b_eff_flair = 101),
+                "live_eff_flair",
+                t1(|t| t.live_eff_flair = 101),
                 false,
                 "Star Boost 1-Star: Live Flair Target (101) is outside the safe range (0–100).",
             ),
@@ -749,87 +745,75 @@ mod tests {
         }
     }
 
-    // ---- Tier predicates shared by the native hook and the preview ----
 
     #[test]
-    fn plan_a_rule_thresholds_are_inclusive_and_off_by_one_misses() {
-        // T1 default: CA 145 OR Rep 6500, raw Flair 75, raw Technique 75.
+    fn prematch_rule_thresholds_are_inclusive_and_off_by_one_misses() {
         let t1 = StarTierRule::DEFAULT_T1;
-        assert!(t1.matches_plan_a(75, 75, 145, 6500));
-        assert!(!t1.matches_plan_a(74, 75, 145, 6500), "Flair one below");
-        assert!(!t1.matches_plan_a(75, 74, 145, 6500), "Technique one below");
-        // "or": either side alone is enough, both one below is not.
-        assert!(t1.matches_plan_a(75, 75, 145, 0));
-        assert!(t1.matches_plan_a(75, 75, 144, 6500));
-        assert!(!t1.matches_plan_a(75, 75, 144, 6499));
+        assert!(t1.matches_prematch(75, 75, 145, 6500));
+        assert!(!t1.matches_prematch(74, 75, 145, 6500), "Flair one below");
+        assert!(!t1.matches_prematch(75, 74, 145, 6500), "Technique one below");
+        assert!(t1.matches_prematch(75, 75, 145, 0));
+        assert!(t1.matches_prematch(75, 75, 144, 6500));
+        assert!(!t1.matches_prematch(75, 75, 144, 6499));
 
-        // T2 default: CA 158 AND Rep 7200, raw Flair 82, raw Technique 80.
         let t2 = StarTierRule::DEFAULT_T2;
-        assert!(t2.matches_plan_a(82, 80, 158, 7200));
-        assert!(!t2.matches_plan_a(82, 80, 157, 7200), "CA one below");
-        assert!(!t2.matches_plan_a(82, 80, 158, 7199), "Rep one below");
-        assert!(!t2.matches_plan_a(81, 80, 158, 7200), "Flair one below");
-        assert!(!t2.matches_plan_a(82, 79, 158, 7200), "Technique one below");
+        assert!(t2.matches_prematch(82, 80, 158, 7200));
+        assert!(!t2.matches_prematch(82, 80, 157, 7200), "CA one below");
+        assert!(!t2.matches_prematch(82, 80, 158, 7199), "Rep one below");
+        assert!(!t2.matches_prematch(81, 80, 158, 7200), "Flair one below");
+        assert!(!t2.matches_prematch(82, 79, 158, 7200), "Technique one below");
 
-        // The same thresholds with the comparator flipped.
         let t2_or = StarTierRule {
             require_both_ca_rep: false,
             ..t2
         };
-        assert!(t2_or.matches_plan_a(82, 80, 157, 7200));
-        assert!(t2_or.matches_plan_a(82, 80, 158, 7199));
-        assert!(!t2_or.matches_plan_a(82, 80, 157, 7199));
+        assert!(t2_or.matches_prematch(82, 80, 157, 7200));
+        assert!(t2_or.matches_prematch(82, 80, 158, 7199));
+        assert!(!t2_or.matches_prematch(82, 80, 157, 7199));
         let t1_and = StarTierRule {
             require_both_ca_rep: true,
             ..t1
         };
-        assert!(t1_and.matches_plan_a(75, 75, 145, 6500));
-        assert!(!t1_and.matches_plan_a(75, 75, 145, 6499));
-        assert!(!t1_and.matches_plan_a(75, 75, 144, 6500));
+        assert!(t1_and.matches_prematch(75, 75, 145, 6500));
+        assert!(!t1_and.matches_prematch(75, 75, 145, 6499));
+        assert!(!t1_and.matches_prematch(75, 75, 144, 6500));
     }
 
     #[test]
-    fn plan_a_selection_walks_t3_then_t2_then_t1() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+    fn prematch_selection_walks_t3_then_t2_then_t1() {
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         let tier = |vflair, vtech, ca, pa, rep| {
-            cfg.select_plan_a(1, vflair, vtech, ca, pa, rep).map(|(t, _)| t)
+            cfg.select_prematch(1, vflair, vtech, ca, pa, rep).map(|(t, _)| t)
         };
-        // Exactly on every T3 threshold: T3 wins although T2 and T1 match too.
         assert_eq!(tier(88, 85, 170, 170, 8200), Ok(StarTier::T3));
-        // One below a T3 threshold falls through to T2, never straight to T1.
         assert_eq!(tier(87, 85, 170, 170, 8200), Ok(StarTier::T2));
         assert_eq!(tier(88, 84, 170, 170, 8200), Ok(StarTier::T2));
         assert_eq!(tier(88, 85, 169, 170, 8200), Ok(StarTier::T2));
         assert_eq!(tier(88, 85, 170, 170, 8199), Ok(StarTier::T2));
-        // One below a T2 threshold falls through to T1.
         assert_eq!(tier(82, 80, 158, 160, 7200), Ok(StarTier::T2));
         assert_eq!(tier(81, 80, 158, 160, 7200), Ok(StarTier::T1));
         assert_eq!(tier(82, 80, 157, 160, 7200), Ok(StarTier::T1));
-        // Below T1 on both CA and Rep: eligible, but no tier.
         assert_eq!(tier(75, 75, 145, 150, 0), Ok(StarTier::T1));
         assert_eq!(tier(75, 75, 144, 150, 6499), Err(StarSkip::NoTierMatched));
         assert_eq!(tier(74, 75, 145, 150, 6500), Err(StarSkip::NoTierMatched));
 
-        // The returned rule is the matched tier's own rule.
-        let (_, rule) = cfg.select_plan_a(1, 88, 85, 170, 170, 8200).expect("T3");
+        let (_, rule) = cfg.select_prematch(1, 88, 85, 170, 170, 8200).expect("T3");
         assert_eq!(*rule, cfg.t3);
-        let (_, rule) = cfg.select_plan_a(1, 75, 75, 145, 150, 0).expect("T1");
+        let (_, rule) = cfg.select_prematch(1, 75, 75, 145, 150, 0).expect("T1");
         assert_eq!(*rule, cfg.t1);
     }
 
     #[test]
     fn selection_excludes_goalkeepers_insane_abilities_and_disabled_modes() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
-        let a = |gk, ca, pa, rep| cfg.select_plan_a(gk, 95, 95, ca, pa, rep).map(|(t, _)| t);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
+        let a = |gk, ca, pa, rep| cfg.select_prematch(gk, 95, 95, ca, pa, rep).map(|(t, _)| t);
         let b = |gk, ca, pa, rep| {
-            cfg.select_plan_b(gk, 98, PPM_BIT_PMTT, ca, pa, rep).map(|(t, _)| t)
+            cfg.select_live(gk, 98, PPM_BIT_PMTT, ca, pa, rep).map(|(t, _)| t)
         };
 
-        // Positive twin for everything below.
         assert_eq!(a(1, 190, 195, 9200), Ok(StarTier::T3));
         assert_eq!(b(1, 190, 195, 9200), Ok(StarTier::T3));
 
-        // Goalkeeper: rating 14 still plays outfield, 15 and above never qualifies.
         assert_eq!(a(14, 190, 195, 9200), Ok(StarTier::T3));
         assert_eq!(b(14, 190, 195, 9200), Ok(StarTier::T3));
         for gk in [15, 16, 20] {
@@ -837,19 +821,15 @@ mod tests {
             assert_eq!(b(gk, 190, 195, 9200), Err(StarSkip::Goalkeeper), "gk_pos={gk}");
         }
 
-        // CA == PA is fine; CA > PA is a corrupt struct.
         assert_eq!(a(1, 195, 195, 9200), Ok(StarTier::T3));
         assert_eq!(a(1, 196, 195, 9200), Err(StarSkip::AbilityOutOfRange));
         assert_eq!(b(1, 196, 195, 9200), Err(StarSkip::AbilityOutOfRange));
-        // PA 200 is the ceiling.
         assert_eq!(a(1, 200, 200, 9200), Ok(StarTier::T3));
         assert_eq!(a(1, 200, 201, 9200), Err(StarSkip::AbilityOutOfRange));
         assert_eq!(b(1, 200, 201, 9200), Err(StarSkip::AbilityOutOfRange));
-        // Zero CA or PA.
         assert_eq!(a(1, 0, 195, 9200), Err(StarSkip::AbilityOutOfRange));
         assert_eq!(a(1, 190, 0, 9200), Err(StarSkip::AbilityOutOfRange));
         assert_eq!(b(1, 0, 195, 9200), Err(StarSkip::AbilityOutOfRange));
-        // Reputation 10000 is the ceiling.
         assert_eq!(a(1, 190, 195, 10_000), Ok(StarTier::T3));
         assert_eq!(a(1, 190, 195, 10_001), Err(StarSkip::AbilityOutOfRange));
         assert_eq!(b(1, 190, 195, 10_000), Ok(StarTier::T3));
@@ -857,36 +837,34 @@ mod tests {
 
         assert_eq!(check_star_eligibility(14, 195, 195, 10_000), Ok(()));
         assert_eq!(check_star_eligibility(15, 195, 195, 10_000), Err(StarSkip::Goalkeeper));
-        // A goalkeeper with a corrupt struct is reported as a goalkeeper first.
         assert_eq!(check_star_eligibility(20, 0, 0, 20_000), Err(StarSkip::Goalkeeper));
 
-        // Modes: `off` disables both stages; `plan_a` has no Plan B stage; every Plan B mode has both.
         let off = StarFlairConfig::default();
         assert_eq!(
-            off.select_plan_a(1, 95, 95, 190, 195, 9200).map(|(t, _)| t),
+            off.select_prematch(1, 95, 95, 190, 195, 9200).map(|(t, _)| t),
             Err(StarSkip::ModeDisabled)
         );
         assert_eq!(
-            off.select_plan_b(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
+            off.select_live(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
             Err(StarSkip::ModeDisabled)
         );
-        let only_a = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let vanilla_only = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         assert_eq!(
-            only_a.select_plan_a(1, 95, 95, 190, 195, 9200).map(|(t, _)| t),
+            vanilla_only.select_prematch(1, 95, 95, 190, 195, 9200).map(|(t, _)| t),
             Ok(StarTier::T3)
         );
         assert_eq!(
-            only_a.select_plan_b(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
+            vanilla_only.select_live(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
             Err(StarSkip::ModeDisabled)
         );
         for mode in [
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
+            StarFlairMode::BeyondCap,
+            StarFlairMode::PressingOnly,
+            StarFlairMode::CommentaryOnly,
         ] {
             let cfg = StarFlairConfig::with_mode(mode);
             assert_eq!(
-                cfg.select_plan_b(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
+                cfg.select_live(1, 98, PPM_BIT_PMTT, 190, 195, 9200),
                 Ok((StarTier::T3, 90)),
                 "{mode:?}"
             );
@@ -894,105 +872,105 @@ mod tests {
     }
 
     #[test]
-    fn plan_b_rule_reads_signed_flair_ppm_and_ignores_technique() {
-        // T3 default: min_flair_raw 88, flair_floor 98 -> required signed Flair = min(88, 98) = 88.
+    fn live_rule_reads_signed_flair_ppm_and_ignores_technique() {
         let t3 = StarTierRule::DEFAULT_T3;
-        assert!(t3.matches_plan_b(170, 8200, 88, PPM_BIT_PMTT));
-        assert!(!t3.matches_plan_b(170, 8200, 87, PPM_BIT_PMTT), "Flair one below");
-        assert!(!t3.matches_plan_b(169, 8200, 88, PPM_BIT_PMTT), "CA one below (and)");
-        assert!(!t3.matches_plan_b(170, 8199, 88, PPM_BIT_PMTT), "Rep one below (and)");
-        // A tier that grants PMtt only matches players who hold PMtt by the time Plan B runs.
-        assert!(!t3.matches_plan_b(170, 8200, 88, 0));
-        assert!(!t3.matches_plan_b(170, 8200, 88, PPM_BIT_PMOK | PPM_BIT_PMOO));
-        // A tier without PMtt in its mask does not ask for it.
+        assert!(t3.matches_live(170, 8200, 88, PPM_BIT_PMTT));
+        assert!(!t3.matches_live(170, 8200, 87, PPM_BIT_PMTT), "Flair one below");
+        assert!(!t3.matches_live(169, 8200, 88, PPM_BIT_PMTT), "CA one below (and)");
+        assert!(!t3.matches_live(170, 8199, 88, PPM_BIT_PMTT), "Rep one below (and)");
+        assert!(!t3.matches_live(170, 8200, 88, 0));
+        assert!(!t3.matches_live(170, 8200, 88, PPM_BIT_PMOK | PPM_BIT_PMOO));
         let t1 = StarTierRule::DEFAULT_T1;
-        assert!(t1.matches_plan_b(145, 0, 75, 0));
-        assert!(t1.matches_plan_b(0, 6500, 75, 0));
-        assert!(!t1.matches_plan_b(144, 6499, 75, 0));
+        assert!(t1.matches_live(145, 0, 75, 0));
+        assert!(t1.matches_live(0, 6500, 75, 0));
+        assert!(!t1.matches_live(144, 6499, 75, 0));
 
-        // Negative signed live Flair (levers.cfg remap without a Plan A floor) never matches.
-        assert!(!t1.matches_plan_b(200, 10_000, -1, 0));
-        assert!(!t1.matches_plan_b(200, 10_000, -128, 0));
+        assert!(!t1.matches_live(200, 10_000, -1, 0));
+        assert!(!t1.matches_live(200, 10_000, -128, 0));
 
-        // A floor below min_flair_raw lowers the requirement to the floor...
         let low_floor = StarTierRule {
             flair_floor: 60,
             ..t1
         };
-        assert!(low_floor.matches_plan_b(145, 0, 60, 0));
-        assert!(!low_floor.matches_plan_b(145, 0, 59, 0));
-        // ...while flair_floor = 0 (floor disabled) falls back to min_flair_raw, not to 0.
+        assert!(low_floor.matches_live(145, 0, 60, 0));
+        assert!(!low_floor.matches_live(145, 0, 59, 0));
         let no_floor = StarTierRule {
             flair_floor: 0,
             ..t1
         };
-        assert!(no_floor.matches_plan_b(145, 0, 75, 0));
-        assert!(!no_floor.matches_plan_b(145, 0, 74, 0));
+        assert!(no_floor.matches_live(145, 0, 75, 0));
+        assert!(!no_floor.matches_live(145, 0, 74, 0));
 
-        // plan_b_eff_flair = 0 switches the tier off for Plan B.
-        let b_off = StarTierRule {
-            plan_b_eff_flair: 0,
+        let live_off = StarTierRule {
+            live_eff_flair: 0,
             ..t1
         };
-        assert!(!b_off.matches_plan_b(200, 10_000, 100, PPM_BIT_PMTT));
+        assert!(!live_off.matches_live(200, 10_000, 100, PPM_BIT_PMTT));
     }
 
     #[test]
-    fn plan_b_selection_walks_the_ladder_and_clamps_the_target() {
-        let mut cfg = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
-        let pick = |cfg: &StarFlairConfig, flair, ppm, ca, rep| cfg.select_plan_b(1, flair, ppm, ca, 200, rep);
+    fn live_selection_walks_the_ladder_and_clamps_the_target() {
+        let mut cfg = StarFlairConfig::with_mode(StarFlairMode::PressingOnly);
+        let pick = |cfg: &StarFlairConfig, flair, ppm, ca, rep| cfg.select_live(1, flair, ppm, ca, 200, rep);
         assert_eq!(pick(&cfg, 98, PPM_BIT_PMTT, 170, 8200), Ok((StarTier::T3, 90)));
         assert_eq!(pick(&cfg, 98, PPM_BIT_PMTT, 169, 8200), Ok((StarTier::T2, 65)));
-        // Without PMtt neither T3 nor T2 can match; T1 (no PMtt in its mask) still does.
         assert_eq!(pick(&cfg, 98, 0, 190, 9500), Ok((StarTier::T1, 45)));
         assert_eq!(pick(&cfg, 74, PPM_BIT_PMTT, 190, 9500), Err(StarSkip::NoTierMatched));
 
-        // A hostile target above the safe ceiling is clamped to MAX_SAFE_STAR_EFF_FLAIR.
-        cfg.t3.plan_b_eff_flair = 150;
-        assert_eq!(cfg.t3.plan_b_target_eff(), MAX_SAFE_STAR_EFF_FLAIR);
+        cfg.t3.live_eff_flair = 150;
+        assert_eq!(cfg.t3.live_target_eff(), MAX_SAFE_STAR_EFF_FLAIR);
         assert_eq!(
             pick(&cfg, 98, PPM_BIT_PMTT, 170, 8200),
             Ok((StarTier::T3, MAX_SAFE_STAR_EFF_FLAIR))
         );
-        assert_eq!(StarTierRule::DEFAULT_T1.plan_b_target_eff(), 45);
-        // A Plan-B-disabled tier is skipped on the way down the ladder.
-        cfg.t3.plan_b_eff_flair = 0;
+        assert_eq!(StarTierRule::DEFAULT_T1.live_target_eff(), 45);
+        cfg.t3.live_eff_flair = 0;
         assert_eq!(pick(&cfg, 98, PPM_BIT_PMTT, 170, 8200), Ok((StarTier::T2, 65)));
     }
 
     #[test]
-    fn plan_a_effect_applies_signed_floor_and_allowed_ppm_only() {
-        let t3 = StarTierRule::DEFAULT_T3; // floor 98, PMtt | PMok | PMoo
+    fn prematch_effect_applies_signed_floor_and_allowed_ppm_only() {
+        let t3 = StarTierRule::DEFAULT_T3;
         let grant = PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO;
-        // Below the floor (one below, zero, negative signed) is lifted to exactly the floor.
-        assert_eq!(t3.plan_a_effect(97, 0), (98, grant));
-        assert_eq!(t3.plan_a_effect(0, 0), (98, grant));
-        assert_eq!(t3.plan_a_effect(-30, 0), (98, grant));
-        assert_eq!(t3.plan_a_effect(-128, 0), (98, grant));
-        // At or above the floor is never lowered.
-        assert_eq!(t3.plan_a_effect(98, 0), (98, grant));
-        assert_eq!(t3.plan_a_effect(100, 0), (100, grant));
-        // Already-owned and unrelated bits are preserved.
+        assert_eq!(t3.prematch_effect(97, 0), (98, grant));
+        assert_eq!(t3.prematch_effect(0, 0), (98, grant));
+        assert_eq!(t3.prematch_effect(-30, 0), (98, grant));
+        assert_eq!(t3.prematch_effect(-128, 0), (98, grant));
+        assert_eq!(t3.prematch_effect(98, 0), (98, grant));
+        assert_eq!(t3.prematch_effect(100, 0), (100, grant));
         assert_eq!(
-            t3.plan_a_effect(100, PPM_BIT_PMTT | 1),
+            t3.prematch_effect(100, PPM_BIT_PMTT | 1),
             (100, grant | 1)
         );
 
-        // flair_floor = 0 disables the floor, even for a negative signed live Flair.
         let no_floor = StarTierRule {
             flair_floor: 0,
             ..t3
         };
-        assert_eq!(no_floor.plan_a_effect(-30, 0), (-30, grant));
-        assert_eq!(no_floor.plan_a_effect(0, 0), (0, grant));
+        assert_eq!(no_floor.prematch_effect(-30, 0), (-30, grant));
+        assert_eq!(no_floor.prematch_effect(0, 0), (0, grant));
 
-        // A hostile floor above 100 is capped at 100; bits outside the allowed mask are dropped.
         let hostile = StarTierRule {
             flair_floor: 200,
             ppm_mask: PPM_BIT_PMRO | (1 << 3) | (1 << 63),
             ..t3
         };
-        assert_eq!(hostile.plan_a_effect(50, 0), (100, PPM_BIT_PMRO));
-        assert_eq!(hostile.plan_a_effect(127, 0), (127, PPM_BIT_PMRO));
+        assert_eq!(hostile.prematch_effect(50, 0), (100, PPM_BIT_PMRO));
+        assert_eq!(hostile.prematch_effect(127, 0), (127, PPM_BIT_PMRO));
+    }
+
+    #[test]
+    fn mode_tokens_serialize_domain_names_and_accept_legacy_aliases() {
+        for (mode, canonical, legacy) in [
+            (StarFlairMode::Off, "off", "disabled"),
+            (StarFlairMode::VanillaCap, "vanilla_cap", "plan_a"),
+            (StarFlairMode::BeyondCap, "beyond_cap", "plan_b_auto"),
+            (StarFlairMode::PressingOnly, "pressing", "plan_b2"),
+            (StarFlairMode::CommentaryOnly, "commentary", "plan_b1"),
+        ] {
+            assert_eq!(mode.as_str(), canonical);
+            assert_eq!(StarFlairMode::parse_token(canonical), Some(mode));
+            assert_eq!(StarFlairMode::parse_token(legacy), Some(mode));
+        }
     }
 }

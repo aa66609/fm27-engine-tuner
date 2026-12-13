@@ -23,16 +23,16 @@ pub const MP_STATUS_OFFSET: usize = 0x23D2;
 pub const PRESSING_MANAGER_MATCH_PTR_OFFSET: usize = 0x08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanBSource {
-    B2Pressing,
-    B1Commentary,
+pub enum MatchTickSource {
+    Pressing,
+    Commentary,
 }
 
-impl PlanBSource {
+impl MatchTickSource {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::B2Pressing => "B-2(pressing)",
-            Self::B1Commentary => "B-1(commentary)",
+            Self::Pressing => "pressing",
+            Self::Commentary => "commentary",
         }
     }
 }

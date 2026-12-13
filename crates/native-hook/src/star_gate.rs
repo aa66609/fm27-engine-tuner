@@ -1,4 +1,4 @@
-//! Plan A — Tiered Star-Only Flair Gate (`GAME_MATCH_BUILDER::vtable[20]`, `0x184596750`).
+//! Pre-match tiered Star Gate (`GAME_MATCH_BUILDER::vtable[20]`, `0x184596750`).
 //!
 //! Operates strictly on `playing_data` (`MATCH_PLAYER + 0x2E0`) immediately after
 //! `process_attr_block` finishes inside `post_vtable20_return`, using the pre-remap
@@ -27,15 +27,15 @@ use crate::logger::{self, Logger};
 use crate::win32;
 
 /// Attribute indices inside the 69-byte block at `playing_data + 0x1A0`.
-pub const ATTR_IDX_GK_POS: usize = STAR_ATTR_IDX_GK_POS; // 0: playing_data + 0x1A0 (1..=20, never remapped)
-pub const ATTR_IDX_TECHNIQUE: usize = STAR_ATTR_IDX_TECHNIQUE; // 38: playing_data + 0x1C6 (1..=100 vanilla)
-pub const ATTR_IDX_FLAIR: usize = STAR_ATTR_IDX_FLAIR; // 41: playing_data + 0x1C9 (1..=100 vanilla; signed i8 live)
+pub const ATTR_IDX_GK_POS: usize = STAR_ATTR_IDX_GK_POS;
+pub const ATTR_IDX_TECHNIQUE: usize = STAR_ATTR_IDX_TECHNIQUE;
+pub const ATTR_IDX_FLAIR: usize = STAR_ATTR_IDX_FLAIR;
 
 /// Verified extended offsets inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
-pub const PPM_BITMASK_OFFSET: usize = 0xE88; // u64 -> MATCH_PLAYER + 0x1168
-pub const PA_OFFSET: usize = 0xF4C; // u16 (1..=200) -> MATCH_PLAYER + 0x122C
-pub const CURRENT_REPUTATION_OFFSET: usize = 0xF66; // u16 (0..=10000) -> MATCH_PLAYER + 0x1246
-pub const CA_OFFSET: usize = 0xF68; // u16 (1..=200) -> MATCH_PLAYER + 0x1248
+pub const PPM_BITMASK_OFFSET: usize = 0xE88;
+pub const PA_OFFSET: usize = 0xF4C;
+pub const CURRENT_REPUTATION_OFFSET: usize = 0xF66;
+pub const CA_OFFSET: usize = 0xF68;
 
 static STAR_PLAYERS_GATED: AtomicU64 = AtomicU64::new(0);
 
@@ -51,7 +51,7 @@ pub fn star_players_gated() -> u64 {
 ///
 /// Mode, goalkeeper, sanity and tier selection, plus the floor / PPM arithmetic, are the pure
 /// functions in `fm27_tuner_core::star_flair` (shared with the GUI preview).
-pub fn apply_plan_a_star_gate_live(
+pub fn apply_prematch_star_gate_live(
     cfg: &StarFlairConfig,
     vanilla_attrs: &[u8; ATTR_BLOCK_LEN],
     live_flair: &mut u8,
@@ -63,7 +63,7 @@ pub fn apply_plan_a_star_gate_live(
     if check_attr_block_layout(vanilla_attrs) != LayoutCheck::Valid {
         return (StarTier::None, false);
     }
-    let Ok((tier, rule)) = cfg.select_plan_a(
+    let Ok((tier, rule)) = cfg.select_prematch(
         vanilla_attrs[ATTR_IDX_GK_POS],
         vanilla_attrs[ATTR_IDX_FLAIR],
         vanilla_attrs[ATTR_IDX_TECHNIQUE],
@@ -74,8 +74,7 @@ pub fn apply_plan_a_star_gate_live(
         return (StarTier::None, false);
     };
 
-    // Signed i8 view of the live Flair byte: handles negative values produced by levers.cfg remaps!
-    let (new_flair, new_ppm) = rule.plan_a_effect(*live_flair as i8, *ppm_mask);
+    let (new_flair, new_ppm) = rule.prematch_effect(*live_flair as i8, *ppm_mask);
     let mutated = new_flair as u8 != *live_flair || new_ppm != *ppm_mask;
     *live_flair = new_flair as u8;
     *ppm_mask = new_ppm;
@@ -84,11 +83,11 @@ pub fn apply_plan_a_star_gate_live(
 }
 
 /// Safely reads extended offsets from `playing_data` (guarded by both `is_range_readable` and
-/// `is_range_writable`) and applies Plan A Star Flair Gate updates in place.
+/// `is_range_writable`) and applies pre-match Star Gate updates in place.
 ///
 /// # Safety
 /// `playing_data` must be the `rdx` pointer from `GAME_MATCH_BUILDER::vtable[20]`.
-pub unsafe fn apply_plan_a_star_gate_to_playing_data(
+pub unsafe fn apply_prematch_star_gate_to_playing_data(
     playing_data: *mut u8,
     vanilla_attrs: &[u8; ATTR_BLOCK_LEN],
     cfg: &StarFlairConfig,
@@ -124,7 +123,7 @@ pub unsafe fn apply_plan_a_star_gate_to_playing_data(
     let ca = unsafe { std::ptr::read_unaligned(ca_ptr as *const u16) };
 
     let (tier, mutated) =
-        apply_plan_a_star_gate_live(cfg, vanilla_attrs, &mut live_flair, &mut ppm, ca, pa, current_rep);
+        apply_prematch_star_gate_live(cfg, vanilla_attrs, &mut live_flair, &mut ppm, ca, pa, current_rep);
 
     if mutated {
         unsafe {
@@ -134,7 +133,7 @@ pub unsafe fn apply_plan_a_star_gate_to_playing_data(
         let total = STAR_PLAYERS_GATED.fetch_add(1, Ordering::Relaxed) + 1;
         if total == 1 || total % 24 == 0 {
             let msg = format!(
-                "Plan A Star Flair Gate applied ({total} total): tier={} mode={} CA={ca} PA={pa} CurRep={current_rep} liveFlair={live_flair} ppm={ppm:#x}",
+                "Pre-match Star Gate applied ({total} total): tier={} mode={} CA={ca} PA={pa} CurRep={current_rep} liveFlair={live_flair} ppm={ppm:#x}",
                 tier.as_str(),
                 cfg.mode.as_str()
             );
@@ -167,26 +166,24 @@ mod tests {
 
     #[test]
     fn non_star_and_goalkeeper_are_never_mutated() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
 
-        // Ordinary player
         let avg = outfield_block(50, 50);
         let mut lf = 50u8;
         let mut ppm = 0u64;
         assert_eq!(
-            apply_plan_a_star_gate_live(&cfg, &avg, &mut lf, &mut ppm, 110, 120, 4500),
+            apply_prematch_star_gate_live(&cfg, &avg, &mut lf, &mut ppm, 110, 120, 4500),
             (StarTier::None, false)
         );
         assert_eq!(lf, 50);
         assert_eq!(ppm, 0);
 
-        // Elite GK (buf[0] = 20 >= 15) must NEVER be boosted even with Flair 95 / CA 190
         let mut gk = outfield_block(95, 95);
         gk[ATTR_IDX_GK_POS] = 20;
         let mut gk_lf = 95u8;
         let mut gk_ppm = 0u64;
         assert_eq!(
-            apply_plan_a_star_gate_live(&cfg, &gk, &mut gk_lf, &mut gk_ppm, 190, 195, 9200),
+            apply_prematch_star_gate_live(&cfg, &gk, &mut gk_lf, &mut gk_ppm, 190, 195, 9200),
             (StarTier::None, false)
         );
         assert_eq!(gk_lf, 95);
@@ -195,31 +192,28 @@ mod tests {
 
     #[test]
     fn rejects_low_ca_high_pa_wonderkid_and_corrupt_ca_gt_pa() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         let kid = outfield_block(92, 90);
         let mut lf = 92u8;
         let mut ppm = 0u64;
-        // CA=120, PA=190, CurRep=4000 -> must NOT match any tier!
         assert_eq!(
-            apply_plan_a_star_gate_live(&cfg, &kid, &mut lf, &mut ppm, 120, 190, 4000),
+            apply_prematch_star_gate_live(&cfg, &kid, &mut lf, &mut ppm, 120, 190, 4000),
             (StarTier::None, false)
         );
-        // Invalid CA > PA -> rejected as struct sanity failure
         assert_eq!(
-            apply_plan_a_star_gate_live(&cfg, &kid, &mut lf, &mut ppm, 195, 180, 9000),
+            apply_prematch_star_gate_live(&cfg, &kid, &mut lf, &mut ppm, 195, 180, 9000),
             (StarTier::None, false)
         );
     }
 
     #[test]
     fn signed_negative_live_flair_from_levers_cfg_is_lifted_to_floor() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
         let vanilla = outfield_block(92, 90);
-        // Simulate a negative signed i8 live flair (-30 == 0xE2 == 226u8)
         let mut live_flair = (-30i8) as u8;
         let mut ppm = 0u64;
         let (tier, mutated) =
-            apply_plan_a_star_gate_live(&cfg, &vanilla, &mut live_flair, &mut ppm, 182, 190, 8800);
+            apply_prematch_star_gate_live(&cfg, &vanilla, &mut live_flair, &mut ppm, 182, 190, 8800);
         assert_eq!(tier, StarTier::T3);
         assert!(mutated);
         assert_eq!(live_flair, 98);
@@ -228,20 +222,18 @@ mod tests {
 
     #[test]
     fn t1_t2_t3_ladder_and_synthetic_playing_data_memory_write() {
-        let cfg = StarFlairConfig::with_mode(StarFlairMode::PlanA);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::VanillaCap);
         let mut playing_data = vec![0u8; 0x1000];
-        let vanilla = outfield_block(84, 82); // T2 candidate
+        let vanilla = outfield_block(84, 82);
         playing_data[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].copy_from_slice(&vanilla);
-        // Simulate DEFAULT_BALANCED_CFG overwriting live Tech (+0x1C6) to a negative signed byte
         playing_data[ATTR_BLOCK_OFFSET + ATTR_IDX_TECHNIQUE] = (-15i8) as u8;
-        // Write PA (+0xF4C = 175), CurRep (+0xF66 = 7600), CA (+0xF68 = 162)
         playing_data[PA_OFFSET..PA_OFFSET + 2].copy_from_slice(&175u16.to_le_bytes());
         playing_data[CURRENT_REPUTATION_OFFSET..CURRENT_REPUTATION_OFFSET + 2]
             .copy_from_slice(&7600u16.to_le_bytes());
         playing_data[CA_OFFSET..CA_OFFSET + 2].copy_from_slice(&162u16.to_le_bytes());
 
         let (tier, mutated) = unsafe {
-            apply_plan_a_star_gate_to_playing_data(playing_data.as_mut_ptr(), &vanilla, &cfg, None)
+            apply_prematch_star_gate_to_playing_data(playing_data.as_mut_ptr(), &vanilla, &cfg, None)
         };
         assert_eq!(tier, StarTier::T2);
         assert!(mutated);
@@ -252,7 +244,6 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(ppm_after, PPM_BIT_PMTT | PPM_BIT_PMOO);
-        // Live Tech remap byte was NOT disturbed!
         assert_eq!(
             playing_data[ATTR_BLOCK_OFFSET + ATTR_IDX_TECHNIQUE],
             (-15i8) as u8
@@ -265,7 +256,7 @@ mod tests {
 #[cfg(test)]
 mod preview_equivalence_tests {
     use super::*;
-    use crate::flair_boost::compute_plan_b_boost;
+    use crate::flair_boost::compute_live_flair_boost;
     use fm27_tuner_core::{
         ALLOWED_STAR_PPM_MASK, LeverConfig, PPM_BIT_PMOO, PPM_BIT_PMRO, PPM_BIT_PMTT,
         PreviewInput, PreviewMatchKind, PreviewRejected, RemapPreview, StarFlairMode,
@@ -288,30 +279,28 @@ mod preview_equivalence_tests {
     fn configs() -> Vec<StarFlairConfig> {
         let mut out: Vec<StarFlairConfig> = [
             StarFlairMode::Off,
-            StarFlairMode::PlanA,
-            StarFlairMode::PlanBAuto,
-            StarFlairMode::PlanB2Pressing,
-            StarFlairMode::PlanB1Commentary,
+            StarFlairMode::VanillaCap,
+            StarFlairMode::BeyondCap,
+            StarFlairMode::PressingOnly,
+            StarFlairMode::CommentaryOnly,
         ]
         .into_iter()
         .map(StarFlairConfig::with_mode)
         .collect();
 
-        // Flipped comparators, floor disabled, PMro-only grant, hostile floor / target / mask.
-        let mut edge = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+        let mut edge = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
         edge.t1.flair_floor = 0;
         edge.t1.require_both_ca_rep = true;
         edge.t2.require_both_ca_rep = false;
         edge.t2.ppm_mask = PPM_BIT_PMRO;
         edge.t3.flair_floor = 200;
-        edge.t3.plan_b_eff_flair = 150;
+        edge.t3.live_eff_flair = 150;
         edge.t3.ppm_mask = ALLOWED_STAR_PPM_MASK | (1 << 3) | (1 << 63);
         out.push(edge);
 
-        // Plan B target 1 (never below vanilla), Plan B disabled tier, floor below min_flair_raw.
-        let mut low = StarFlairConfig::with_mode(StarFlairMode::PlanB2Pressing);
-        low.t1.plan_b_eff_flair = 1;
-        low.t2.plan_b_eff_flair = 0;
+        let mut low = StarFlairConfig::with_mode(StarFlairMode::PressingOnly);
+        low.t1.live_eff_flair = 1;
+        low.t2.live_eff_flair = 0;
         low.t3.flair_floor = 60;
         low.t3.ppm_mask = 0;
         out.push(low);
@@ -354,11 +343,11 @@ mod preview_equivalence_tests {
     }
 
     #[test]
-    fn core_preview_star_stages_equal_live_plan_a_and_plan_b_hooks_over_boundary_grid() {
-        let mut plan_a_hits = [0u64; 4];
-        let mut plan_b_hits = [0u64; 4];
-        let mut plan_b_target_one = 0u64;
-        let mut plan_b_hit_without_plan_a = 0u64;
+    fn core_preview_star_stages_equal_live_prematch_and_in_match_hooks_over_boundary_grid() {
+        let mut prematch_hits = [0u64; 4];
+        let mut live_hits = [0u64; 4];
+        let mut live_target_one = 0u64;
+        let mut live_hit_without_prematch = 0u64;
 
         for cfg in &configs() {
             for gk_pos in GK_POS {
@@ -375,10 +364,9 @@ mod preview_equivalence_tests {
                                         )
                                     };
 
-                                    // The real Plan A hook body.
                                     let mut hook_flair = live as u8;
                                     let mut hook_ppm = ppm0;
-                                    let (hook_tier, hook_mutated) = apply_plan_a_star_gate_live(
+                                    let (hook_tier, hook_mutated) = apply_prematch_star_gate_live(
                                         cfg,
                                         &vanilla,
                                         &mut hook_flair,
@@ -390,13 +378,13 @@ mod preview_equivalence_tests {
 
                                     let stages =
                                         preview_star_stages(cfg, &vanilla, live, ppm0, ca, pa, rep);
-                                    match stages.plan_a {
+                                    match stages.prematch {
                                         Ok(a) => {
                                             assert_ne!(a.tier, StarTier::None, "{}", ctx());
                                             assert_eq!(
                                                 (a.tier, a.mutated(), a.flair_after as u8, a.ppm_after),
                                                 (hook_tier, hook_mutated, hook_flair, hook_ppm),
-                                                "Plan A: {}",
+                                                "pre-match Star Gate: {}",
                                                 ctx()
                                             );
                                             assert_eq!(a.ppm_granted(), hook_ppm & !ppm0, "{}", ctx());
@@ -405,16 +393,13 @@ mod preview_equivalence_tests {
                                         Err(_) => assert_eq!(
                                             (hook_tier, hook_mutated, hook_flair, hook_ppm),
                                             (StarTier::None, false, live as u8, ppm0),
-                                            "Plan A skip: {}",
+                                            "pre-match Star Gate skip: {}",
                                             ctx()
                                         ),
                                     }
-                                    plan_a_hits[hook_tier as usize] += 1;
+                                    prematch_hits[hook_tier as usize] += 1;
 
-                                    // The real Plan B evaluator, fed with the bytes the Plan A hook
-                                    // left behind. `eff_cur = 1` is the lowest vanilla value, so the
-                                    // idempotence guard only hides a target of exactly 1.
-                                    let hook_b = compute_plan_b_boost(
+                                    let hook_live = compute_live_flair_boost(
                                         cfg,
                                         1,
                                         gk_pos,
@@ -431,27 +416,27 @@ mod preview_equivalence_tests {
                                         3,
                                     )
                                     .map(|(tier, eff, _rolled)| (tier, eff));
-                                    match stages.plan_b {
+                                    match stages.live {
                                         Ok(b) if b.eff_flair_target > 1 => {
                                             assert_eq!(
-                                                hook_b,
+                                                hook_live,
                                                 Some((b.tier, b.eff_flair_target)),
-                                                "Plan B: {}",
+                                                "in-match Star Boost: {}",
                                                 ctx()
                                             );
-                                            plan_b_hits[b.tier as usize] += 1;
-                                            if stages.plan_a.is_err() {
-                                                plan_b_hit_without_plan_a += 1;
+                                            live_hits[b.tier as usize] += 1;
+                                            if stages.prematch.is_err() {
+                                                live_hit_without_prematch += 1;
                                             }
                                         }
                                         Ok(b) => {
                                             assert_eq!(b.eff_flair_target, 1, "{}", ctx());
-                                            assert_eq!(hook_b, None, "Plan B target 1: {}", ctx());
-                                            plan_b_target_one += 1;
+                                            assert_eq!(hook_live, None, "in-match Star Boost target 1: {}", ctx());
+                                            live_target_one += 1;
                                         }
                                         Err(_) => {
-                                            assert_eq!(hook_b, None, "Plan B skip: {}", ctx());
-                                            plan_b_hits[StarTier::None as usize] += 1;
+                                            assert_eq!(hook_live, None, "in-match Star Boost skip: {}", ctx());
+                                            live_hits[StarTier::None as usize] += 1;
                                         }
                                     }
                                 }
@@ -462,17 +447,16 @@ mod preview_equivalence_tests {
             }
         }
 
-        // The grid must really exercise every outcome on both sides.
         for tier in [StarTier::None, StarTier::T1, StarTier::T2, StarTier::T3] {
-            assert!(plan_a_hits[tier as usize] > 0, "Plan A never produced {}", tier.as_str());
-            assert!(plan_b_hits[tier as usize] > 0, "Plan B never produced {}", tier.as_str());
+            assert!(prematch_hits[tier as usize] > 0, "pre-match Star Gate never produced {}", tier.as_str());
+            assert!(live_hits[tier as usize] > 0, "in-match Star Boost never produced {}", tier.as_str());
         }
-        assert!(plan_b_target_one > 0, "Plan B target-1 edge never reached");
-        assert!(plan_b_hit_without_plan_a > 0, "Plan B never hit without Plan A");
+        assert!(live_target_one > 0, "in-match Star Boost target-1 edge never reached");
+        assert!(live_hit_without_prematch > 0, "in-match Star Boost never hit without pre-match Star Gate");
     }
 
     #[test]
-    fn core_preview_player_equals_plan_a_hook_through_levers_cfg_and_layout_guard() {
+    fn core_preview_player_equals_prematch_hook_through_levers_cfg_and_layout_guard() {
         let star = |levers: &str, mode| {
             let mut cfg = LeverConfig::parse(levers);
             cfg.star_flair = StarFlairConfig::with_mode(mode);
@@ -481,14 +465,13 @@ mod preview_equivalence_tests {
         let lever_cfgs = [
             {
                 let mut cfg = LeverConfig::balanced();
-                cfg.star_flair = StarFlairConfig::with_mode(StarFlairMode::PlanBAuto);
+                cfg.star_flair = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
                 cfg
             },
-            // Live Flair dragged negative (signed) / halved / saturated before Plan A sees it.
-            star("remap 41 1.0 -122.0 -128 100\n", StarFlairMode::PlanBAuto),
-            star("remap 41 0.5 0.0 1 100\n", StarFlairMode::PlanA),
-            star("remap 41 2.0 0.0 1 127\n", StarFlairMode::PlanB1Commentary),
-            LeverConfig::balanced(), // Star ladder off
+            star("remap 41 1.0 -122.0 -128 100\n", StarFlairMode::BeyondCap),
+            star("remap 41 0.5 0.0 1 100\n", StarFlairMode::VanillaCap),
+            star("remap 41 2.0 0.0 1 127\n", StarFlairMode::CommentaryOnly),
+            LeverConfig::balanced(),
         ];
 
         let mut blocks = Vec::new();
@@ -499,7 +482,6 @@ mod preview_equivalence_tests {
                 }
             }
         }
-        // Blocks the layout guard refuses: all-zero, position rating 21, attribute 101.
         blocks.push([0u8; ATTR_BLOCK_LEN]);
         let mut bad_pos = block(1, 92, 91);
         bad_pos[3] = 21;
@@ -517,11 +499,10 @@ mod preview_equivalence_tests {
             for raw in &blocks {
                 for (ca, pa, rep) in [(182, 190, 8800), (162, 175, 7600), (148, 160, 6800), (195, 180, 9000)] {
                     for ppm0 in [0, PPM_BIT_PMTT] {
-                        // What the vtable[20] hook does: remap, then Plan A on the remapped Flair.
                         let layout = check_attr_block_layout(raw);
                         let mut hook_flair = levers.simulate_player(raw)[ATTR_IDX_FLAIR] as u8;
                         let mut hook_ppm = ppm0;
-                        let (hook_tier, hook_mutated) = apply_plan_a_star_gate_live(
+                        let (hook_tier, hook_mutated) = apply_prematch_star_gate_live(
                             &levers.star_flair,
                             raw,
                             &mut hook_flair,
@@ -563,7 +544,7 @@ mod preview_equivalence_tests {
                             }
                             Ok(preview) => {
                                 assert_eq!(layout, LayoutCheck::Valid, "{raw:?}");
-                                match preview.plan_a {
+                                match preview.prematch {
                                     Ok(a) => {
                                         assert_eq!(
                                             (a.tier, a.mutated(), a.flair_after as u8, a.ppm_after),
@@ -591,33 +572,27 @@ mod preview_equivalence_tests {
     /// The scope case of the preview, pinned against the real `vtable[20]` post-call body
     /// ([`apply_vtable20_post_call`]) on synthetic `playing_data`: for every `scope` x rules x
     /// watched-check verdict, the bytes the hook leaves in memory are the bytes the preview
-    /// reports (remap applied or skipped, then Plan A on whatever Flair the remap left).
+    /// reports (remap applied or skipped, then pre-match Star Gate on whatever Flair the remap left).
     #[test]
     fn core_preview_player_equals_vtable20_hook_when_scope_skips_the_remap() {
         use crate::hook::{ProcessOutcome, Vtable20State, apply_vtable20_post_call};
         use std::sync::atomic::AtomicBool;
 
         let lever_cfgs = [
-            // Flair is remapped too, so its byte tells which stage wrote it.
-            "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
-            // Live Flair dragged negative by the remap; raw when the remap is skipped.
-            "scope watched_only\nremap 41 1.0 -122.0 -128 100\nstar_flair_mode plan_b_auto\n",
-            // Star ladder off: a skipped call has nothing left to do.
+            "scope watched_only\nremap 22 2.25 -75.0 -55 127\nremap 41 1.0 10.0 1 100\nstar_flair_mode prematch\n",
+            "scope watched_only\nremap 41 1.0 -122.0 -128 100\nstar_flair_mode beyond_cap\n",
             "scope watched_only\nremap 22 2.25 -75.0 -55 127\n",
-            // No mix/remap rule: the hook never evaluates the scope.
-            "scope watched_only\nstar_flair_mode plan_a\n",
-            // scope all: never skipped.
-            "scope all\nremap 41 1.0 10.0 1 100\nstar_flair_mode plan_a\n",
+            "scope watched_only\nstar_flair_mode prematch\n",
+            "scope all\nremap 41 1.0 10.0 1 100\nstar_flair_mode prematch\n",
         ]
         .map(|text| LeverConfig::parse_strict(text).expect("levers.cfg parses"));
 
-        // (what the preview is told, a10, vtable[1] answer) as the hook's scope check sees them.
         let verdicts = [
             (PreviewMatchKind::Watched, 0u8, Some(1u8)),
-            (PreviewMatchKind::NotWatched, 0, Some(0)), // background Full Detail AI vs AI
-            (PreviewMatchKind::NotWatched, 1, Some(1)), // non-match build
-            (PreviewMatchKind::NotWatched, 0, None),    // getter unavailable: fails safe
-            (PreviewMatchKind::NotWatched, 0, Some(7)), // unexpected value: fails safe
+            (PreviewMatchKind::NotWatched, 0, Some(0)),
+            (PreviewMatchKind::NotWatched, 1, Some(1)),
+            (PreviewMatchKind::NotWatched, 0, None),
+            (PreviewMatchKind::NotWatched, 0, Some(7)),
         ];
 
         let mut blocks = Vec::new();
@@ -631,7 +606,7 @@ mod preview_equivalence_tests {
         bad_attr[ATTR_IDX_FLAIR] = 101;
         blocks.push(bad_attr);
 
-        let logger = Logger::new(); // never initialised: swallows the hook's warnings
+        let logger = Logger::new();
         let (mut skipped, mut applied, mut rejected) = (0u64, 0u64, 0u64);
         let (mut floor_on_raw, mut skipped_untouched) = (0u64, 0u64);
         for levers in &lever_cfgs {
@@ -648,7 +623,6 @@ mod preview_equivalence_tests {
                             vanilla[CURRENT_REPUTATION_OFFSET..CURRENT_REPUTATION_OFFSET + 2].copy_from_slice(&rep.to_le_bytes());
                             vanilla[CA_OFFSET..CA_OFFSET + 2].copy_from_slice(&ca.to_le_bytes());
 
-                            // Fresh state per call: `disabled` latches on a layout mismatch.
                             let (disabled, warned_missing, warned_invalid) =
                                 (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
                             let (remapped, skipped_scope) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -677,9 +651,6 @@ mod preview_equivalence_tests {
                             };
                             match preview_player(&player, levers, None) {
                                 Err(_) => {
-                                    // A block the layout guard refuses: the hook either stops at
-                                    // the guard or (remap skipped, nothing else to do) never
-                                    // reads it. No byte changes either way.
                                     assert_ne!(check_attr_block_layout(raw), LayoutCheck::Valid, "{}", ctx());
                                     assert_eq!(pd, vanilla, "{}", ctx());
                                     rejected += 1;
@@ -691,13 +662,11 @@ mod preview_equivalence_tests {
                                         "hook outcome {outcome:?}: {}",
                                         ctx()
                                     );
-                                    // Expected memory: the preview's slots, then Plan A's Flair
-                                    // floor and PPM grant on top.
                                     let mut expected = vanilla.clone();
                                     for (i, slot) in preview.slots.iter().enumerate() {
                                         expected[ATTR_BLOCK_OFFSET + i] = slot.after as u8;
                                     }
-                                    if let Ok(a) = preview.plan_a {
+                                    if let Ok(a) = preview.prematch {
                                         assert_eq!(a.flair_before, preview.slots[ATTR_IDX_FLAIR].after, "{}", ctx());
                                         expected[ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR] = a.flair_after as u8;
                                         expected[PPM_BITMASK_OFFSET..PPM_BITMASK_OFFSET + 8]
@@ -710,7 +679,7 @@ mod preview_equivalence_tests {
                                         for (i, slot) in preview.slots.iter().enumerate() {
                                             assert_eq!(slot.after as i16, raw[i] as i16, "slot {i}: {}", ctx());
                                         }
-                                        match preview.plan_a {
+                                        match preview.prematch {
                                             Ok(a) if a.flair_after != a.flair_before => {
                                                 assert_eq!(a.flair_before, raw[ATTR_IDX_FLAIR] as i8, "{}", ctx());
                                                 floor_on_raw += 1;
@@ -731,14 +700,11 @@ mod preview_equivalence_tests {
                 }
             }
         }
-        // The grid must really reach every branch it claims to pin.
         assert!(skipped > 0, "no cell was skipped by scope");
         assert!(applied > 0, "no cell was remapped");
         assert!(rejected > 0, "no block was rejected");
-        assert!(floor_on_raw > 0, "Plan A never floored the raw Flair of a scope-skipped player");
+        assert!(floor_on_raw > 0, "pre-match Star Gate never floored the raw Flair of a scope-skipped player");
         assert!(skipped_untouched > 0, "no scope-skipped player was left entirely untouched");
-        // Skipped cells are exactly: the three watched_only configs with a mix/remap rule, the
-        // four not-watched verdicts, every valid block.
         let valid_blocks = blocks.iter().filter(|b| check_attr_block_layout(b) == LayoutCheck::Valid).count() as u64;
         assert_eq!(skipped, 3 * 4 * valid_blocks * 3 * 2);
     }

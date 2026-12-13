@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::apply_plan_b_post_call;
+use crate::hook::apply_in_match_post_call;
 use fm27_tuner_core::LeverConfig;
 use std::sync::Arc;
 
@@ -39,11 +39,11 @@ impl Game {
     fn post(
         &mut self,
         cfg: &Arc<HeroConfig>,
-        source: PlanBSource,
+        source: MatchTickSource,
         levers: Option<&LeverConfig>,
         log: Option<&Logger>,
     ) {
-        unsafe { apply_plan_b_post_call(self.m.as_mut_ptr(), source, levers, Some(cfg), log) };
+        unsafe { apply_in_match_post_call(self.m.as_mut_ptr(), source, levers, Some(cfg), log) };
         assert!(
             self.players
                 .iter()
@@ -52,7 +52,7 @@ impl Game {
     }
 
     fn visit(&mut self, cfg: &Arc<HeroConfig>) {
-        self.post(cfg, PlanBSource::B2Pressing, None, None);
+        self.post(cfg, MatchTickSource::Pressing, None, None);
     }
 
     fn off(&mut self) {
@@ -91,9 +91,9 @@ fn main_match_off_restores_only_surviving_vanilla_bits() {
     game.visit(&Arc::new(overload_on_cfg(UID)));
     assert_eq!(game.ppm(), P1);
     unsafe {
-        apply_plan_b_post_call(
+        apply_in_match_post_call(
             game.m.as_mut_ptr(),
-            PlanBSource::B1Commentary,
+            MatchTickSource::Commentary,
             None,
             None,
             None,
@@ -250,7 +250,7 @@ fn same_tick_misses_take_one_lock_and_scan() {
             let mut cfg = overload_on_cfg(UID);
             cfg.mode = mode;
             let cfg = Arc::new(cfg);
-            game.post(&cfg, PlanBSource::B1Commentary, None, None);
+            game.post(&cfg, MatchTickSource::Commentary, None, None);
             for _ in 0..6 {
                 game.visit(&cfg);
             }
@@ -294,7 +294,7 @@ fn every_miss_key_change_rescans_once() {
         pair(&mut game, &cfg);
         let mut other = Game::new(UID, P0, 40);
         unsafe {
-            apply_hero_mode_to_match(other.m.as_mut_ptr(), &cfg, PlanBSource::B2Pressing, None);
+            apply_hero_mode_to_match(other.m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None);
         }
         assert_eq!(other.ppm(), P1);
         assert!(read_i32(&other.players[0], MP_FLAIR_ROLLED_OFFSET) <= 105);
@@ -366,16 +366,16 @@ fn listed_sub_and_starter_are_scanned_on_every_same_tick_call() {
         game.visit(&unrelated);
         game.visit(&unrelated);
         let cfg = Arc::new(overload_on_cfg(UID));
-        let star = LeverConfig::parse_strict("star_flair_mode plan_b_auto\n").unwrap();
+        let star = LeverConfig::parse_strict("star_flair_mode beyond_cap\n").unwrap();
         game.make_star();
         game.players[0][MP_STATUS_OFFSET] = 0;
         game.visit(&cfg);
         assert_eq!(game.ppm(), P0);
         game.players[0][MP_STATUS_OFFSET] = 1;
         for source in [
-            PlanBSource::B1Commentary,
-            PlanBSource::B2Pressing,
-            PlanBSource::B2Pressing,
+            MatchTickSource::Commentary,
+            MatchTickSource::Pressing,
+            MatchTickSource::Pressing,
         ] {
             game.set_ppm(P0);
             game.post(&cfg, source, Some(&star), None);
@@ -393,18 +393,18 @@ fn star_boosts_when_hero_scan_is_skipped() {
     isolated_store(|| {
         let mut game = Game::new(8904, P0, 98);
         let cfg = Arc::new(overload_on_cfg(UID));
-        let star = LeverConfig::parse_strict("star_flair_mode plan_b_auto\n").unwrap();
+        let star = LeverConfig::parse_strict("star_flair_mode beyond_cap\n").unwrap();
         game.make_star();
-        game.post(&cfg, PlanBSource::B1Commentary, None, None);
+        game.post(&cfg, MatchTickSource::Commentary, None, None);
         assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 50);
-        game.post(&cfg, PlanBSource::B2Pressing, Some(&star), None);
+        game.post(&cfg, MatchTickSource::Pressing, Some(&star), None);
         assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 90);
         assert_eq!(visits(), (1, 1));
     });
 }
 
 #[test]
-fn same_tick_b2_writes_log_independently_of_tick_totals() {
+fn same_tick_pressing_writes_log_independently_of_tick_totals() {
     isolated_store(|| {
         let log = Logger::new();
         let path =
@@ -430,21 +430,21 @@ fn same_tick_b2_writes_log_independently_of_tick_totals() {
         ));
         let before = hero_stats();
         let original = game.players.clone();
-        game.post(&cfg, PlanBSource::B1Commentary, None, Some(&log));
+        game.post(&cfg, MatchTickSource::Commentary, None, Some(&log));
         assert!(game.players == original);
         let mut checkpoints = Vec::new();
         for i in 1..=200 {
             game.players[0][MP_DRIB_ROLLED_OFFSET] = 1;
             game.players[1][MP_DRIB_ROLLED_OFFSET] = 1;
-            game.post(&cfg, PlanBSource::B2Pressing, None, Some(&log));
+            game.post(&cfg, MatchTickSource::Pressing, None, Some(&log));
             assert!(game.players == original);
             if i == 1 || i == 199 {
                 checkpoints.push(std::fs::read_to_string(&path).unwrap().lines().count());
             }
             if i == 1 {
-                game.post(&cfg, PlanBSource::B2Pressing, None, Some(&log));
+                game.post(&cfg, MatchTickSource::Pressing, None, Some(&log));
                 game.players[0][MP_DRIB_ROLLED_OFFSET] = 1;
-                game.post(&cfg, PlanBSource::B1Commentary, None, Some(&log));
+                game.post(&cfg, MatchTickSource::Commentary, None, Some(&log));
             }
         }
         assert_eq!(hero_stats(), before);
@@ -461,7 +461,7 @@ fn same_tick_b2_writes_log_independently_of_tick_totals() {
         for (line, source) in
             lines
                 .iter()
-                .zip(["B-2(pressing)", "B-1(commentary)", "B-2(pressing)"])
+                .zip(["pressing", "commentary", "pressing"])
         {
             assert!(line.contains(&format!("Hero Mode [{source}] UID {UID}")));
             assert!(line.contains(&format!("total_hero_boosts={}", before.hero_boosts)));

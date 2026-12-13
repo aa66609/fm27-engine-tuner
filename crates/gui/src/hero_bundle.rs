@@ -252,10 +252,10 @@ mod tests {
         let observe = scope(&cfg, &heroes).unwrap();
         assert_eq!(observe.hero, Some((HeroMode::Observe, 1)));
         assert_eq!(observe.star, None);
-        cfg.star_flair.mode = StarFlairMode::PlanBAuto;
+        cfg.star_flair.mode = StarFlairMode::BeyondCap;
         heroes.mode = HeroMode::On;
         let both = scope(&cfg, &heroes).unwrap();
-        assert_eq!(both.star, Some(StarFlairMode::PlanBAuto));
+        assert_eq!(both.star, Some(StarFlairMode::BeyondCap));
         assert_eq!(both.hero, Some((HeroMode::On, 1)));
         let no_folder = DeployHeroes::read(None, None, Lang::En);
         assert_eq!(no_folder.not_limited(&cfg).unwrap().hero, None);
