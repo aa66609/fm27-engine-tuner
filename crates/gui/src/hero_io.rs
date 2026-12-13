@@ -1,4 +1,4 @@
-use crate::app::{EditState, TunerApp};
+use crate::app::{EditState, OpenModal, TunerApp};
 use crate::hero_desk::HeroModal;
 use crate::hero_file_view::{Completion, ReadJob, WriteJob};
 use gpui::{Bounds, Context, Pixels};
@@ -30,6 +30,9 @@ impl TunerApp {
             Completion::Ignored => {}
             Completion::Done => {
                 self.finish_edit_for_hero_modal();
+                if matches!(self.modal, Some(OpenModal::DeployConfirm(_))) {
+                    self.ws.hero.refresh_deploy(self.lang);
+                }
                 cx.notify();
             }
             Completion::Read(read) => self.read_heroes(read, cx),
@@ -44,6 +47,9 @@ impl TunerApp {
 
     pub(crate) fn read_heroes(&mut self, job: ReadJob, cx: &mut Context<Self>) {
         close_hero_editor(&mut self.editing, &self.active_edit_bounds);
+        if matches!(self.modal, Some(OpenModal::DeployConfirm(_))) && self.ws.hero.deploy.is_none() {
+            self.ws.hero.refresh_deploy(self.lang);
+        }
         let lang = self.lang;
         let task = cx.background_executor().spawn(async move {
             let load = job.run(lang);

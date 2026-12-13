@@ -1,9 +1,11 @@
+use crate::hero_bundle::{DeployHeroes, HeroActivity, HeroEditStatus};
 use crate::hero_feedback::{Feedback, HeroToast};
 use crate::hero_file_view::{
     CREATE_MODE, Completion, DeskFile, HeroFileView, Load, ReadJob, ReadReason, ReadRequest, Request,
     WriteJob, WriteRequest, heroes_path,
 };
 use crate::hero_roster::{ArmedRemoval, Edit, RemovedInfo, RosterUi, UidCheck, note_fits};
+use crate::profiles::format_short_time;
 use crate::star_desk::normalize_fullwidth_digits;
 use fm27_tuner_core::{
     HeroConfig, HeroFileError, HeroFileFingerprint, HeroFileIoStep, HeroFileOutcome, HeroMode,
@@ -26,11 +28,44 @@ pub struct HeroDesk<F = HeroFileFingerprint> {
     pub pending_folder: Option<PathBuf>,
     pub roster: RosterUi,
     pub feedback: Feedback,
+    pub deploy: Option<DeployHeroes>,
 }
 
 impl Default for HeroDesk {
     fn default() -> Self {
         Self::for_game_dir(None)
+    }
+}
+
+impl HeroDesk {
+    pub fn edit_status(&self) -> HeroEditStatus {
+        let activity = self.busy().map(|job| match job {
+            Request::Read(_) => HeroActivity::Reading,
+            Request::Write(_) => HeroActivity::Writing,
+        });
+        HeroEditStatus { activity, has_draft: self.roster.has_pending_input() }
+    }
+
+    pub fn refresh_deploy(&mut self, lang: Lang) {
+        let previous = self.view.version.as_ref().map(|(fingerprint, at)| {
+            let secs = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let stamp = format_short_time(secs);
+            (fingerprint, stamp.rsplit(' ').next().unwrap().to_owned())
+        });
+        self.deploy = Some(DeployHeroes::read(self.path(), previous, lang));
+    }
+
+    #[must_use]
+    pub fn after_deploy(&mut self, lang: Lang) -> Option<ReadJob> {
+        let path = self.path()?;
+        let read = match self.view.state {
+            DeskFile::NoPluginDir | DeskFile::Pending if path.parent()?.is_dir() => {
+                Some(self.read(path.to_owned(), ReadReason::Reload))
+            }
+            _ => None,
+        };
+        self.refresh_deploy(lang);
+        read
     }
 }
 
@@ -48,6 +83,7 @@ impl<F: Clone> HeroDesk<F> {
             pending_folder: None,
             roster: RosterUi::default(),
             feedback: Feedback::default(),
+            deploy: None,
         }
     }
 

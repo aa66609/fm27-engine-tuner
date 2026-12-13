@@ -481,7 +481,7 @@ fn import_from_zip_lang(
             Some((3u8, false))
         } else if base.ends_with(".rfpreset.json") {
             Some((4u8, true))
-        } else if base.ends_with(".cfg") {
+        } else if base.ends_with(".cfg") && !matches!(base, "heroes.cfg" | "heroes.import.cfg") {
             Some((5u8, false))
         } else {
             None
@@ -1139,7 +1139,7 @@ mod tests {
         } else {
             ModAssetOrigin::External(mock_root.clone())
         };
-        package_mod_zip(&origin, &cfg_text, &tmp_zip).unwrap();
+        package_mod_zip(&origin, &cfg_text, &tmp_zip, None, fm27_tuner_core::Lang::En).unwrap();
 
         let imported = import_from_file(&tmp_zip).unwrap();
         assert_eq!(imported.channel_count, 22);

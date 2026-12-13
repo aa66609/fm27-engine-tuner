@@ -1,15 +1,19 @@
+use crate::deploy_text::{DeployText, text};
+use crate::export_gate::{ExportKind, check_export_target};
+pub use crate::hero_bundle::FILE_NATIVE_DLL;
+use crate::hero_bundle::{REL_HEROES_IMPORT, ZipHeroes, zip_heroes};
+pub use crate::zip_atomic::PackageSummary;
+use crate::zip_atomic::{ZipEntry, write_zip_atomically};
 use anyhow::{Context, Result, bail};
+use fm27_tuner_core::{Lang, read_snapshot};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_plugin.rs"));
 
 pub const PLUGIN_DIR_NAME: &str = "FM27EngineTuner";
 pub const FILE_CSHARP_DLL: &str = "FM27EngineTuner.dll";
-pub const FILE_NATIVE_DLL: &str = "fm27_engine_hook.dll";
 pub const FILE_LEVERS_CFG: &str = "levers.cfg";
 #[allow(dead_code)]
 pub const FILE_LOG_NAME: &str = "FM27EngineTuner.log";
@@ -237,7 +241,18 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
     }
 }
 
-/// Saves `levers.cfg` atomically to any chosen path (creates parent dirs if needed).
+pub fn export_share_json(path: &Path, json: &str, lang: Lang) -> Result<()> {
+    check_export_target(path, ExportKind::Share, lang)?;
+    fs::write(path, json).map_err(|e| anyhow::Error::msg(match lang {
+        Lang::ZhTw => format!("寫入失敗：{e}"),
+        Lang::ZhCn => format!("写入失败：{e}"),
+        Lang::En => format!("Write failed: {e}"),
+        Lang::Ko => format!("저장 실패: {e}"),
+        Lang::Ja => format!("書き込み失敗：{e}"),
+    }))
+}
+
+/// Saves `levers.cfg` by rename, falling back to a non-atomic copy if rename fails.
 pub fn export_levers_to_path(target_path: &Path, cfg_text: &str) -> Result<PathBuf> {
     if let Some(parent) = target_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -272,13 +287,6 @@ pub fn save_levers_in_place(mod_root: &Path, cfg_text: &str) -> Result<PathBuf> 
     export_levers_to_path(&target, cfg_text)
 }
 
-#[derive(Debug, Clone)]
-pub struct PackageSummary {
-    pub output_path: PathBuf,
-    pub entry_count: usize,
-    pub total_bytes: u64,
-}
-
 /// Packages the complete installable Mod `.zip` containing:
 /// - `BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll`
 /// - `BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll`
@@ -289,9 +297,13 @@ pub fn package_mod_zip(
     origin: &ModAssetOrigin,
     cfg_text: &str,
     output_zip_path: &Path,
-) -> Result<PackageSummary> {
-    // Validate required DLL payloads before creating the output archive on disk
-    let mut dll_payloads: Vec<(&'static str, Vec<u8>)> = Vec::with_capacity(2);
+    heroes_path: Option<&Path>,
+    lang: Lang,
+) -> Result<(PackageSummary, ZipHeroes)> {
+    let plugin = heroes_path.and_then(Path::parent);
+    check_export_target(output_zip_path, ExportKind::Zip(plugin), lang)?;
+    let heroes = zip_heroes(heroes_path.map(|p| read_snapshot(p, lang)));
+    let mut entries = Vec::new();
     for rel in [REL_CSHARP_DLL, REL_NATIVE_DLL] {
         let Some(buf) = load_asset_bytes(origin, rel)? else {
             bail!(
@@ -301,57 +313,22 @@ pub fn package_mod_zip(
         if buf.is_empty() {
             bail!("Plugin binary `{rel}` is empty");
         }
-        dll_payloads.push((rel, buf));
+        entries.push(ZipEntry { path: rel, bytes: buf });
     }
-
-    if let Some(parent) = output_zip_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
-    let file = File::create(output_zip_path)
-        .with_context(|| format!("Failed to create ZIP archive: {}", output_zip_path.display()))?;
-    let mut zip = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    // 1. Required self-owned plugin DLLs
-    for (rel, buf) in dll_payloads {
-        zip.start_file(rel, opts)?;
-        zip.write_all(&buf)?;
-    }
-
-    // 2. Custom tuned levers.cfg
-    zip.start_file(REL_LEVERS_CFG, opts)?;
-    zip.write_all(cfg_text.as_bytes())?;
-
-    // 3. Docs (README.md, LICENSE)
+    entries.push(ZipEntry { path: REL_LEVERS_CFG, bytes: cfg_text.as_bytes().to_vec() });
     for rel in [REL_README_MD, REL_LICENSE] {
-        if let Some(buf) = load_asset_bytes(origin, rel)? {
-            zip.start_file(rel, opts)?;
-            zip.write_all(&buf)?;
+        if let Some(bytes) = load_asset_bytes(origin, rel)? {
+            entries.push(ZipEntry { path: rel, bytes });
         }
     }
-
-    zip.finish()?;
-
-    // Verify archive integrity immediately
-    let verify_file = File::open(output_zip_path)?;
-    let meta_bytes = verify_file.metadata()?.len();
-    let mut archive = ZipArchive::new(verify_file)?;
-    let entry_count = archive.len();
-    for i in 0..entry_count {
-        let entry = archive.by_index(i)?;
-        if entry.name().ends_with(".dll") && entry.size() == 0 {
-            bail!("Verification failed: packaged {} is 0 bytes", entry.name());
-        }
-    }
-
-    Ok(PackageSummary {
-        output_path: output_zip_path.to_path_buf(),
-        entry_count,
-        total_bytes: meta_bytes,
-    })
+    let comment = if let ZipHeroes::Include(copy) = &heroes {
+        entries.push(ZipEntry { path: REL_HEROES_IMPORT, bytes: copy.as_bytes().to_vec() });
+        Some(text(DeployText::ZipHeroesImportNote, lang))
+    } else {
+        None
+    };
+    let summary = write_zip_atomically(output_zip_path, &entries, comment)?;
+    Ok((summary, heroes))
 }
 
 #[derive(Debug, Clone)]
@@ -457,7 +434,7 @@ pub fn has_bepinex_il2cpp(dir: &Path) -> bool {
 ///   `levers.cfg` hot-reload even while FM27 holds the DLLs loaded in memory.
 /// - If an existing DLL is locked/read-only (e.g., FM27 running with an older DLL), sets
 ///   `skipped_locked_dlls = true` and `wrote_dlls = false` while still updating `levers.cfg`.
-/// - Atomically overwrites `levers.cfg` cleanly without creating backup files or folders.
+/// - Overwrites `levers.cfg` without backups. If rename fails, the fallback copy can leave a partial file.
 /// - In source-only unbundled builds (where plugin DLLs were not embedded), writes `levers.cfg`
 ///   cleanly and reports `wrote_dlls = false` so the UI can surface a clear localized hint.
 pub fn deploy_to_fm27_folder(
@@ -968,6 +945,7 @@ mod tests {
     use super::*;
     use crate::model::LeverConfig;
     use crate::pe_exports::synthetic_pe;
+    use zip::ZipArchive;
 
     /// Exports of the v2.2.0 hook (scope, no Star).
     const V220_EXPORTS: [&str; 3] = [
@@ -1044,7 +1022,8 @@ mod tests {
         } else {
             ModAssetOrigin::External(mock_root.clone())
         };
-        let summary = package_mod_zip(&origin, &cfg_text, &tmp_zip).unwrap();
+        let (summary, heroes) = package_mod_zip(&origin, &cfg_text, &tmp_zip, None, Lang::En).unwrap();
+        assert_eq!(heroes, ZipHeroes::SkipNoFolder);
         assert_eq!(summary.entry_count, 5);
         assert!(summary.total_bytes > 500);
 
@@ -1147,7 +1126,7 @@ mod tests {
         );
 
         // Package ZIP refuses to emit a broken archive without DLLs
-        let err = package_mod_zip(&origin, &cfg, &tmp_zip).unwrap_err();
+        let err = package_mod_zip(&origin, &cfg, &tmp_zip, None, Lang::En).unwrap_err();
         assert!(err.to_string().contains("bundle-plugin"));
         assert!(!tmp_zip.exists());
 

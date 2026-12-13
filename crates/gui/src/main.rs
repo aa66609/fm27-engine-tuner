@@ -4,9 +4,11 @@ mod app;
 mod compare_desk;
 mod copy_app;
 mod curve_canvas;
+mod deploy_text;
 mod engine;
 mod engine_i18n;
 mod export_gate;
+mod hero_bundle;
 mod hero_desk;
 mod hero_feedback;
 mod hero_file_view;
@@ -48,6 +50,7 @@ mod ui_star_table;
 mod ui_tip;
 mod ui_ws_switch;
 mod ws;
+mod zip_atomic;
 
 use app::TunerApp;
 use gpui::{
@@ -83,3 +86,6 @@ fn main() {
         cx.activate(true);
     });
 }
+
+#[cfg(test)]
+mod bundle_tests;

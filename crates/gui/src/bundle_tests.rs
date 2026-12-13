@@ -1,0 +1,789 @@
+use crate::app::export_selected_cfg;
+use crate::deploy_text::{DeployText, text};
+use crate::hero_bundle::{
+    DeployHeroesRow, HeroActivity, HookHeroSupport, REL_HEROES_IMPORT, ZipHeroes,
+};
+use crate::hero_desk::HeroDesk;
+use crate::hero_file_view::{Completion, DeskFile, heroes_path};
+use crate::i18n::HookRefusal;
+use crate::packager::*;
+use crate::pe_exports::synthetic_pe;
+use crate::profiles::import_from_file_lang;
+use fm27_tuner_core::{
+    HeroConfig, HeroFileError, HeroMode, HeroPresetKind, Lang, LeverConfig, vocab,
+};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+pub struct Fixture {
+    pub root: PathBuf,
+    game: PathBuf,
+    pub heroes: PathBuf,
+    origin: ModAssetOrigin,
+    out: PathBuf,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fm27-p6-{}-{:?}-{nanos}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let game = root.join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("fm.exe"), b"").unwrap();
+        let heroes = heroes_path(&game);
+        let source = root.join("source");
+        fs::create_dir_all(source.join(REL_NATIVE_DLL).parent().unwrap()).unwrap();
+        for name in [REL_CSHARP_DLL, REL_NATIVE_DLL, REL_README_MD, REL_LICENSE] {
+            fs::write(source.join(name), name).unwrap();
+        }
+        let origin = ModAssetOrigin::External(source);
+        let out = root.join("mod.zip");
+        Self {
+            root,
+            game,
+            heroes,
+            origin,
+            out,
+        }
+    }
+
+    pub fn install(&self, bytes: &[u8]) {
+        fs::create_dir_all(self.heroes.parent().unwrap()).unwrap();
+        fs::write(&self.heroes, bytes).unwrap();
+        File::options()
+            .write(true)
+            .open(&self.heroes)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+    }
+
+    fn assert_untouched(&self, before: &[u8], modified: SystemTime) {
+        assert_eq!(fs::read(&self.heroes).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&self.heroes).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(!self.heroes.with_extension("cfg.bak").exists());
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+#[test]
+fn deploy_and_zip_preserve_all_four_hero_files_or_their_absence() {
+    let f = Fixture::new();
+    let files = ["cfg", "cfg.tmp", "cfg.bak", "cfg.lock"].map(|ext| f.heroes.with_extension(ext));
+    let snapshot = || files.each_ref().map(|path| {
+        path.try_exists().unwrap().then(|| (
+            fs::read(path).unwrap(),
+            fs::metadata(path).unwrap().modified().unwrap(),
+        ))
+    });
+    for present in [false, true] {
+        if present {
+            for (path, content) in files.iter().zip(["hero_player 7 steady", "temp", "backup", "lock"]) {
+                fs::write(path, content).unwrap();
+                File::options().write(true).open(path).unwrap()
+                    .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+            }
+        }
+        let before = snapshot();
+        assert!(before.iter().all(|file| file.is_some() == present));
+        deploy_to_fm27_folder(&f.origin, &LeverConfig::balanced().serialize(), &f.game).unwrap();
+        assert_eq!(snapshot(), before);
+        f.export(&f.out, Lang::En).unwrap();
+        assert_eq!(snapshot(), before);
+    }
+}
+
+#[test]
+fn deploy_preserves_on_off_invalid_and_absent_hero_files() {
+    let f = Fixture::new();
+    let cfg = LeverConfig::balanced().serialize();
+    for text in [
+        "hero_mode on\nhero_player 7 steady",
+        "hero_mode off\nhero_player 8 overload",
+        "unknown 7",
+    ] {
+        assert_eq!(
+            HeroConfig::parse_strict(text).is_ok(),
+            text.starts_with("hero_mode")
+        );
+        f.install(text.as_bytes());
+        let modified = fs::metadata(&f.heroes).unwrap().modified().unwrap();
+        let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
+        assert_eq!(
+            fs::read_to_string(out.plugin_dir.join(FILE_LEVERS_CFG)).unwrap(),
+            cfg
+        );
+        f.assert_untouched(text.as_bytes(), modified);
+    }
+    fs::remove_file(&f.heroes).unwrap();
+    deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
+    assert!(!f.heroes.exists());
+    assert!(!f.heroes.with_extension("cfg.bak").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn unreadable_readme_leaves_existing_or_absent_zip_untouched() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let _lock = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(f.root.join("source/README.md"))
+        .unwrap();
+    for old in [true, false] {
+        if old {
+            fs::write(&f.out, b"previous").unwrap();
+        }
+        let err = package_mod_zip(&f.origin, "", &f.out, None, Lang::En).unwrap_err();
+        assert!(err.to_string().contains("README.md"), "{err}");
+        if old {
+            assert_eq!(fs::metadata(&f.out).unwrap().len(), 8);
+            assert_eq!(fs::read(&f.out).unwrap(), b"previous");
+            fs::remove_file(&f.out).unwrap();
+        } else {
+            assert!(!f.out.exists());
+        }
+    }
+}
+
+fn make_zip(out: &Path, entries: &[(&str, &str)]) {
+    let mut zip = ZipWriter::new(File::create(out).unwrap());
+    for &(name, value) in entries {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(value.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn zip_fallback_excludes_only_reserved_hero_names() {
+    let f = Fixture::new();
+    let legacy = "remap 38 2.25 -75.0 -55 100\n";
+    let read = || import_from_file_lang(&f.out, Lang::En);
+    for name in [
+        "heroes.import.cfg",
+        "nested/HEROES.CFG",
+        "HeRoEs.ImPoRt.CfG",
+        "nested\\heroes.import.cfg",
+    ] {
+        make_zip(&f.out, &[(name, legacy)]);
+        let err = read().unwrap_err();
+        assert!(err.lines[0].contains("no levers.cfg"), "{err:?}");
+    }
+    let expected = LeverConfig::parse_strict(legacy).unwrap().serialize();
+    for name in [
+        "levers.cfg",
+        "heroes-custom.cfg",
+        "heroes.cfg.bak.cfg",
+        "my/heroes.import.custom.cfg",
+    ] {
+        make_zip(&f.out, &[(name, legacy)]);
+        assert_eq!(read().unwrap().config.serialize(), expected);
+        make_zip(
+            &f.out,
+            &[("heroes.import.cfg", "hero_mode on"), (name, legacy)],
+        );
+        assert_eq!(read().unwrap().config.serialize(), expected);
+    }
+}
+
+impl Fixture {
+    fn open(&self) -> HeroDesk {
+        let mut desk = HeroDesk::for_game_dir(Some(&self.game));
+        let read = desk.begin_reload().unwrap();
+        desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+        desk
+    }
+
+    fn export(&self, out: &Path, lang: Lang) -> anyhow::Result<ZipHeroes> {
+        let (_, decision) = package_mod_zip(
+            &self.origin,
+            "remap 38 2 -65 -50 100\n",
+            out,
+            Some(&self.heroes),
+            lang,
+        )?;
+        Ok(decision)
+    }
+
+    fn archive(&self) -> ZipArchive<File> {
+        ZipArchive::new(File::open(&self.out).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn all_four_exports_reject_reserved_targets_before_any_writes() {
+    let f = Fixture::new();
+    let dir = f.root.join("target");
+    for lang in Lang::ALL {
+        for name in [
+            "heroes.cfg",
+            "HEROES.CFG",
+            "heroes.cfg.tmp",
+            "heroes.cfg.bak",
+            "heroes.cfg.lock",
+            "Heroes.CfG.LoCk",
+        ] {
+            for parent in [dir.clone(), dir.join("never-created/..")] {
+                let path = parent.join(name);
+                let destination = dir.join(name);
+                let denied = || {
+                    let expected = text(DeployText::ProtectedTarget, lang);
+                    for kind in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
+                        let err = export_selected_cfg(&path, "cfg", lang, kind).unwrap_err();
+                        assert_eq!(err.0, expected);
+                    }
+                    assert_eq!(
+                        export_share_json(&path, "{}", lang)
+                            .unwrap_err()
+                            .to_string(),
+                        expected
+                    );
+                    assert_eq!(f.export(&path, lang).unwrap_err().to_string(), expected);
+                    assert!(!dir.join("never-created").exists());
+                };
+                denied();
+                assert!(!dir.exists());
+                fs::create_dir(&dir).unwrap();
+                fs::write(&destination, b"keep").unwrap();
+                let modified = fs::metadata(&destination).unwrap().modified().unwrap();
+                denied();
+                assert_eq!(fs::read(&destination).unwrap(), b"keep");
+                assert_eq!(
+                    fs::metadata(destination).unwrap().modified().unwrap(),
+                    modified
+                );
+                assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+                fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn zip_without_game_folder_rejects_plugin_components_but_exports_elsewhere() {
+    let f = Fixture::new();
+    let plugin = f.game.join("bEpInEX/PLUGINS/fM27EngineTUNER");
+    let out = plugin.join("x.zip");
+    let export = |path: &Path| package_mod_zip(&f.origin, "", path, None, Lang::En);
+    let (_, decision) = export(&f.out).unwrap();
+    assert_eq!(decision, ZipHeroes::SkipNoFolder);
+    assert!(f.archive().by_name(REL_HEROES_IMPORT).is_err());
+    assert_eq!(export(&out).unwrap_err().to_string(), text(DeployText::PluginTarget, Lang::En));
+    assert!(!plugin.exists());
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(&out, b"original").unwrap();
+    assert!(export(&out).is_err());
+    assert_eq!(fs::read(&out).unwrap(), b"original");
+    let other = f.root.join("other/BePINEx/skip/../plugins/FM27EngineTuner/sub/x.zip");
+    assert!(f.export(&other, Lang::En).is_err());
+    assert!(!f.root.join("other").exists());
+}
+
+#[test]
+fn share_rejection_matches_both_cfg_messages_and_io_errors_keep_their_prefix() {
+    let f = Fixture::new();
+    for lang in Lang::ALL {
+        let share = export_share_json(&f.heroes, "{}", lang).unwrap_err().to_string();
+        for at in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
+            let (message, _) = export_selected_cfg(&f.heroes, "", lang, at).unwrap_err();
+            assert_eq!(share, message);
+        }
+    }
+    let error = export_share_json(&f.root, "{}", Lang::En).unwrap_err();
+    assert!(error.to_string().starts_with("Write failed: "));
+}
+
+#[test]
+fn zip_attribute_warning_starts_its_own_line_after_hero_notice() {
+    let heroes = ZipHeroes::Include("hero_player 7 steady".into());
+    for lang in Lang::ALL {
+        let msg = heroes.completion(lang, 6, 70, HeroDesk::default().edit_status(), Some("warning".into()));
+        let note = heroes.notice(lang).unwrap();
+        assert!(msg.ends_with(&format!("\n{note}\nwarning")), "{msg}");
+    }
+}
+
+#[test]
+fn zip_rejects_plugin_tree_even_before_installation_and_cfg_protects_derived_temp() {
+    let f = Fixture::new();
+    let plugin = f.heroes.parent().unwrap();
+    let out = plugin.join("mod.zip");
+    for path in [
+        &out,
+        &plugin.join("child/another.zip"),
+        &f.game
+            .join("BepInEx/plugins/other/../FM27ENGINETUNER/test.zip"),
+    ] {
+        let err = f.export(path, Lang::En).unwrap_err();
+        assert_eq!(err.to_string(), text(DeployText::PluginTarget, Lang::En));
+        assert!(!plugin.exists());
+    }
+    f.install(b"hero_mode off");
+    fs::write(&out, b"original").unwrap();
+    assert!(f.export(&out, Lang::En).is_err());
+    assert_eq!(fs::read(&out).unwrap(), b"original");
+    let temp = f.heroes.with_extension("cfg.tmp");
+    fs::write(&temp, b"editing").unwrap();
+    for at in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
+        assert!(export_selected_cfg(&plugin.join("heroes.txt"), "bad", Lang::En, at).is_err());
+        assert_eq!(fs::read(&temp).unwrap(), b"editing");
+        let safe = plugin.join("heroes-custom.cfg");
+        export_selected_cfg(&safe, "cfg", Lang::En, at).unwrap();
+        assert_eq!(fs::read(safe).unwrap(), b"cfg");
+    }
+    let json = plugin.join("heroes.json");
+    export_share_json(&json, "{}", Lang::En).unwrap();
+    assert_eq!(fs::read(json).unwrap(), b"{}");
+    let near = plugin
+        .with_file_name("FM27EngineTuner-copy")
+        .join("heroes.cfg.zip");
+    f.export(&near, Lang::En).unwrap();
+    assert!(near.is_file());
+}
+
+#[test]
+fn zip_uses_only_a_canonical_copy_including_when_off_and_localizes_its_comment() {
+    let f = Fixture::new();
+    for mode in ["on", "off"] {
+        let original =
+            format!("# preface\nhero_mode {mode}\nhero_player 7 steady drib=30 # my notes\n");
+        f.install(original.as_bytes());
+        let modified = fs::metadata(&f.heroes).unwrap().modified().unwrap();
+        let canonical = HeroConfig::parse_strict(&original).unwrap().serialize();
+        for lang in Lang::ALL {
+            let result = f.export(&f.out, lang).unwrap();
+            assert_eq!(result, ZipHeroes::Include(canonical.clone()));
+            assert!(
+                result
+                    .notice(lang)
+                    .unwrap()
+                    .contains(vocab::player_id_label(lang))
+            );
+            let mut zip = f.archive();
+            assert_eq!(zip.len(), 6);
+            assert_eq!(
+                zip.comment(),
+                text(DeployText::ZipHeroesImportNote, lang).as_bytes()
+            );
+            let mut read = |path| {
+                let mut s = String::new();
+                zip.by_name(path).unwrap().read_to_string(&mut s).unwrap();
+                s
+            };
+            assert_eq!(
+                read("BepInEx/plugins/FM27EngineTuner/heroes.import.cfg"),
+                canonical
+            );
+            assert_eq!(read(REL_LEVERS_CFG), "remap 38 2 -65 -50 100\n");
+            for path in [REL_CSHARP_DLL, REL_NATIVE_DLL, REL_README_MD, REL_LICENSE] {
+                assert_eq!(read(path), path);
+            }
+            f.assert_untouched(original.as_bytes(), modified);
+        }
+    }
+}
+
+#[test]
+fn zip_omits_empty_missing_invalid_and_unreadable_without_using_backups() {
+    let f = Fixture::new();
+    let check = |expected: ZipHeroes, notice| {
+        let got = f.export(&f.out, Lang::En).unwrap();
+        assert_eq!(got, expected);
+        assert_eq!(got.notice(Lang::En), notice);
+        let mut zip = f.archive();
+        assert!(zip.comment().is_empty());
+        assert!(zip.by_name(REL_HEROES_IMPORT).is_err());
+        assert_eq!(zip.len(), 5);
+    };
+    let (_, no_folder) = package_mod_zip(&f.origin, "", &f.out, None, Lang::En).unwrap();
+    assert_eq!(no_folder, ZipHeroes::SkipNoFolder);
+    assert!(no_folder.notice(Lang::En).is_none());
+    assert_eq!(f.archive().len(), 5);
+    check(ZipHeroes::SkipEmpty, None);
+    assert!(!f.heroes.parent().unwrap().exists());
+    f.install(b"hero_mode on\nhero_preset showman 98 70 70 25 6 off 33 none PMtt\n");
+    check(ZipHeroes::SkipEmpty, None);
+    let backup = f.heroes.with_extension("cfg.bak");
+    fs::write(&backup, b"hero_player 9 steady").unwrap();
+    for bytes in [b"unknown 7".as_slice(), b"\xff\xfe"] {
+        f.install(bytes);
+        check(
+            ZipHeroes::SkipInvalid,
+            Some(text(DeployText::ZipHeroesSkippedInvalid, Lang::En).into()),
+        );
+        assert_eq!(fs::read(&f.heroes).unwrap(), bytes);
+    }
+    fs::remove_file(&f.heroes).unwrap();
+    check(ZipHeroes::SkipEmpty, None);
+    assert!(!f.heroes.exists());
+    fs::create_dir(&f.heroes).unwrap();
+    check(
+        ZipHeroes::SkipReadFailed,
+        Some(text(DeployText::ZipHeroesReadFailed, Lang::En).into()),
+    );
+    assert!(f.heroes.is_dir());
+    assert_eq!(fs::read(backup).unwrap(), b"hero_player 9 steady");
+}
+
+#[test]
+fn one_fresh_snapshot_drives_summary_and_export_but_does_not_rebase_edits() {
+    let f = Fixture::new();
+    f.install(b"hero_mode off\nhero_player 7 steady # original\n");
+    let cfg = LeverConfig::balanced();
+    let mut desk = f.open();
+    let a = desk.fingerprint().unwrap().clone();
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(
+        desk.deploy.as_ref().unwrap().row,
+        DeployHeroesRow::Kept {
+            players: 1,
+            mode: HeroMode::Off
+        }
+    );
+    let mut b = String::from("hero_mode on\n");
+    for id in 11..17 {
+        b.push_str(&format!("hero_player {id} steady carry=1 # changed\n"));
+    }
+    f.install(b.as_bytes());
+    let current = HeroConfig::parse_strict(&b).unwrap();
+    desk.refresh_deploy(Lang::En);
+    let summary = desk.deploy.as_ref().unwrap();
+    assert!(
+        matches!(&summary.row, DeployHeroesRow::ChangedSinceRead {read_at} if !read_at.is_empty())
+    );
+    assert_eq!(
+        summary.match_change_note,
+        crate::hero_text::fill(crate::hero_text::HeroText::MatchChangeNote, Lang::En, &[])
+    );
+    assert_eq!(
+        summary.not_limited(&cfg).unwrap().hero,
+        Some((HeroMode::On, 6))
+    );
+    assert_eq!(
+        summary.warnings,
+        current.validate_lang(Lang::En).warnings[..4]
+    );
+    assert_eq!(
+        f.export(&f.out, Lang::En).unwrap(),
+        ZipHeroes::Include(current.serialize())
+    );
+    let mut copy = String::new();
+    f.archive()
+        .by_name(REL_HEROES_IMPORT)
+        .unwrap()
+        .read_to_string(&mut copy)
+        .unwrap();
+    assert_eq!(copy, current.serialize());
+    assert_eq!(desk.fingerprint(), Some(&a));
+    assert_eq!(desk.config().unwrap().players[0].uid, 7);
+    let edit = desk.plan_set_note(7, "based on A").unwrap();
+    assert_eq!(edit.run(Lang::En).unwrap_err(), HeroFileError::Conflict);
+    assert_eq!(fs::read_to_string(&f.heroes).unwrap(), b);
+}
+
+#[test]
+fn zip_reports_drafts_and_background_work_at_snapshot_time() {
+    let f = Fixture::new();
+    f.install(b"hero_mode on\nhero_player 7 steady # saved");
+    let mut desk = f.open();
+    let export = |desk: &HeroDesk| {
+        let edits = desk.edit_status();
+        let (summary, heroes) = package_mod_zip(&f.origin, "", &f.out, desk.path(), Lang::En).unwrap();
+        let msg = heroes.completion(Lang::En, summary.entry_count, 1, edits, None);
+        let mut copy = String::new();
+        f.archive().by_name(REL_HEROES_IMPORT).unwrap().read_to_string(&mut copy).unwrap();
+        assert!(copy.contains("saved") && !copy.contains("draft"));
+        msg
+    };
+    assert_eq!(export(&desk).lines().count(), 2);
+    desk.roster.row_note = Some((7, "draft".into()));
+    let draft = export(&desk);
+    assert!(draft.contains("unsaved") && draft.contains("only saved"), "{draft}");
+    assert_eq!(desk.note_seed(7), "draft");
+    assert_eq!(fs::read(&f.heroes).unwrap(), b"hero_mode on\nhero_player 7 steady # saved");
+    let read = desk.begin_reload().unwrap();
+    let both = export(&desk);
+    let line = both.lines().nth(2).unwrap();
+    assert!(line.contains("reloading") && line.contains("unsaved") && line.contains("only saved"));
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.roster.row_note = None;
+    let read = desk.begin_reload().unwrap();
+    let reading = export(&desk);
+    assert!(reading.contains("reloading") && reading.contains("only saved"), "{reading}");
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    let _write = desk.plan_set_mode(HeroMode::Observe).unwrap();
+    let writing = export(&desk);
+    assert!(writing.contains("being saved") && writing.contains("only saved"), "{writing}");
+}
+
+#[test]
+fn open_deploy_tracks_write_and_followup_read_without_refresh() {
+    let f = Fixture::new();
+    f.install(b"hero_mode on\nhero_player 7 steady");
+    let mut desk = f.open();
+    desk.refresh_deploy(Lang::En);
+    let job = desk.plan_set_mode(HeroMode::Observe).unwrap();
+    assert_eq!(desk.edit_status().activity, Some(HeroActivity::Writing));
+    let Completion::Read(read) = desk.finish_write(&job, job.run(Lang::En)) else { panic!() };
+    assert_eq!(desk.edit_status().activity, Some(HeroActivity::Reading));
+    assert_eq!(desk.deploy.as_ref().unwrap().row, DeployHeroesRow::Kept {
+        players: 1,
+        mode: HeroMode::On,
+    });
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.edit_status().activity, None);
+}
+
+#[test]
+fn open_deploy_tracks_star_undo_redo_without_rereading_heroes() {
+    use fm27_tuner_core::StarFlairMode;
+    let f = Fixture::new();
+    f.install(b"hero_mode on\nhero_player 7 steady");
+    let mut desk = f.open();
+    let mut cfg = LeverConfig::balanced();
+    cfg.star_flair.mode = StarFlairMode::PlanA;
+    desk.refresh_deploy(Lang::En);
+    f.install(b"hero_mode off");
+    for (mode, expected) in [
+        (StarFlairMode::Off, None),
+        (StarFlairMode::PlanA, Some(StarFlairMode::PlanA)),
+    ] {
+        cfg.star_flair.mode = mode;
+        let scope = desk.deploy.as_ref().unwrap().not_limited(&cfg).unwrap();
+        assert_eq!(scope.star, expected);
+        assert_eq!(scope.hero, Some((HeroMode::On, 1)));
+    }
+}
+
+#[test]
+fn summary_separates_missing_invalid_read_error_drafts_and_pending_jobs() {
+    let f = Fixture::new();
+    let cfg = LeverConfig::balanced();
+    let mut desk = HeroDesk::default();
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(desk.deploy.as_ref().unwrap().row, DeployHeroesRow::NoFolder);
+    f.install(b"hero_mode on\nhero_player 7 steady carry=1");
+    assert!(desk.change_folder(&f.game, false));
+    let read = desk.begin_reload().unwrap();
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(
+        desk.edit_status().activity,
+        Some(HeroActivity::Reading)
+    );
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.roster.row_note = Some((7, "draft".into()));
+    let job = desk.plan_set_mode(HeroMode::Observe).unwrap();
+    desk.refresh_deploy(Lang::En);
+    let pending = desk.deploy.as_ref().unwrap();
+    assert_eq!(desk.edit_status().activity, Some(HeroActivity::Writing));
+    assert!(desk.edit_status().has_draft);
+    assert_eq!(pending.warnings.len(), 1);
+    let Completion::Read(read) = desk.finish_write(&job, job.run(Lang::En)) else {
+        panic!()
+    };
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(
+        desk.edit_status().activity,
+        Some(HeroActivity::Reading)
+    );
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    desk.refresh_deploy(Lang::En);
+    let summary = desk.deploy.as_ref().unwrap();
+    assert_eq!(
+        summary.row,
+        DeployHeroesRow::Kept {
+            players: 1,
+            mode: HeroMode::Observe
+        }
+    );
+    assert_eq!(desk.edit_status().activity, None);
+    assert!(desk.edit_status().has_draft);
+    f.install(b"unknown directive");
+    desk.refresh_deploy(Lang::En);
+    let invalid = desk.deploy.as_ref().unwrap();
+    assert_eq!(invalid.row, DeployHeroesRow::Invalid);
+    assert!(invalid.warnings.is_empty());
+    assert!(invalid.not_limited(&cfg).is_none());
+    fs::remove_file(&f.heroes).unwrap();
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(desk.deploy.as_ref().unwrap().row, DeployHeroesRow::NoFile);
+    fs::create_dir(&f.heroes).unwrap();
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(
+        desk.deploy.as_ref().unwrap().row,
+        DeployHeroesRow::ReadFailed
+    );
+}
+
+#[test]
+fn first_deploy_requests_a_read_and_only_adding_a_player_creates_the_file() {
+    let f = Fixture::new();
+    let mut desk = f.open();
+    assert_eq!(desk.file(), &DeskFile::NoPluginDir);
+    let cfg = LeverConfig::balanced();
+    deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game).unwrap();
+    let job = desk.after_deploy(Lang::En).unwrap();
+    desk.finish_read(&job, job.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.file(), &DeskFile::Missing);
+    assert!(desk.after_deploy(Lang::En).is_none());
+    assert!(!f.heroes.exists());
+    let add = desk
+        .plan_add("21", "first", HeroPresetKind::Steady)
+        .unwrap();
+    assert!(add.run(Lang::En).unwrap().created);
+    assert!(
+        fs::read_to_string(&f.heroes)
+            .unwrap()
+            .contains("hero_player 21")
+    );
+}
+
+#[test]
+fn old_hook_accepts_legacy_cfg_and_the_post_deploy_check_reads_the_actual_dll() {
+    let f = Fixture::new();
+    let original = b"hero_mode on\nhero_player 7 steady\n";
+    f.install(original);
+    let dll = f.game.join(REL_NATIVE_DLL);
+    fs::write(
+        &dll,
+        synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]),
+    )
+    .unwrap();
+    let mut desk = f.open();
+    let cfg = LeverConfig::balanced();
+    let legacy = cfg.serialize();
+    let old = ModAssetOrigin::External(f.root.join("empty"));
+    let outcome = deploy_to_fm27_folder(&old, &legacy, &f.game).unwrap();
+    assert!(outcome.hook_missing_features.is_empty());
+    assert_eq!(
+        fs::read_to_string(f.game.join(REL_LEVERS_CFG)).unwrap(),
+        legacy
+    );
+    assert!(desk.after_deploy(Lang::En).is_none());
+    assert_eq!(desk.deploy.as_ref().unwrap().hook, HookHeroSupport::Missing);
+    fs::write(
+        f.root.join("source").join(REL_NATIVE_DLL),
+        synthetic_pe(&["fm27_hook_hero_boosts"]),
+    )
+    .unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _lock = File::options().read(true).share_mode(1).open(&dll).unwrap();
+        let outcome = deploy_to_fm27_folder(&f.origin, &legacy, &f.game).unwrap();
+        assert!(outcome.skipped_locked_dlls);
+        assert!(desk.after_deploy(Lang::En).is_none());
+        assert_eq!(desk.deploy.as_ref().unwrap().hook, HookHeroSupport::Missing);
+    }
+    deploy_to_fm27_folder(&f.origin, &legacy, &f.game).unwrap();
+    assert!(desk.after_deploy(Lang::En).is_none());
+    assert_eq!(
+        desk.deploy.as_ref().unwrap().hook,
+        HookHeroSupport::Supported
+    );
+    assert_eq!(fs::read(&f.heroes).unwrap(), original);
+}
+
+#[test]
+fn initial_read_from_before_install_cannot_undo_the_post_install_read() {
+    let f = Fixture::new();
+    let cfg = LeverConfig::balanced();
+    let mut desk = HeroDesk::for_game_dir(Some(&f.game));
+    let old = desk.begin_reload().unwrap();
+    let load = old.run(Lang::En);
+    deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game).unwrap();
+    let new = desk.after_deploy(Lang::En).unwrap();
+    assert!(matches!(
+        desk.finish_read(&old, load, SystemTime::now()),
+        Completion::Ignored
+    ));
+    desk.finish_read(&new, new.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.file(), &DeskFile::Missing);
+    assert!(!f.heroes.exists());
+}
+
+#[test]
+fn selected_cfg_still_respects_existing_star_guard_in_both_actions() {
+    let f = Fixture::new();
+    let dll = f.root.join(FILE_NATIVE_DLL);
+    fs::write(dll, synthetic_pe(&["fm27_hook_start"])).unwrap();
+    let mut cfg = LeverConfig::balanced();
+    cfg.star_flair.mode = fm27_tuner_core::StarFlairMode::PlanA;
+    let path = f.root.join(FILE_LEVERS_CFG);
+    for at in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
+        let (message, reveal) =
+            export_selected_cfg(&path, &cfg.serialize(), Lang::En, at).unwrap_err();
+        assert!(message.contains(vocab::star_flair_feature_name(Lang::En)));
+        assert_eq!(reveal.as_ref(), Some(&f.root));
+        assert!(!path.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_paths_for_the_same_plugin_or_hero_file_are_protected() {
+    let f = Fixture::new();
+    f.install(b"hero_mode off");
+    let plugin = f.heroes.parent().unwrap();
+    let verbatim = plugin.canonicalize().unwrap();
+    let network = Path::new(r"\\server\share\plugins");
+    let network_out = Path::new(r"\\?\UNC\SERVER\share\plugins\mod.zip");
+    let kind = crate::export_gate::ExportKind::Zip(Some(network));
+    assert!(crate::export_gate::check_export_target(network_out, kind, Lang::En).is_err());
+    let target = verbatim.join("mod.zip");
+    assert!(f.export(&target, Lang::En).is_err());
+    assert!(!target.exists());
+    let dotted = plugin.join("heroes.cfg.");
+    assert_eq!(fs::read(&dotted).unwrap(), b"hero_mode off");
+    assert!(export_share_json(&dotted, "{}", Lang::En).is_err());
+    assert_eq!(fs::read(&f.heroes).unwrap(), b"hero_mode off");
+}
+
+#[cfg(windows)]
+#[test]
+fn post_deploy_read_depends_on_folder_creation_even_on_dll_failure() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let mut desk = f.open();
+    let cfg = LeverConfig::balanced();
+    let deploy = || deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game);
+    let blocked = f.game.join("BepInEx");
+    fs::write(&blocked, b"occupied").unwrap();
+    assert!(deploy().is_err());
+    assert!(desk.after_deploy(Lang::En).is_none());
+    assert!(!f.heroes.exists());
+    fs::remove_file(blocked).unwrap();
+    let _lock = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(f.root.join("source").join(REL_NATIVE_DLL))
+        .unwrap();
+    assert!(deploy().is_err());
+    assert!(f.heroes.parent().unwrap().is_dir());
+    let read = desk.after_deploy(Lang::En).unwrap();
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.file(), &DeskFile::Missing);
+    assert!(!f.heroes.exists());
+}

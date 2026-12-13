@@ -1,6 +1,51 @@
+use crate::deploy_text::{DeployText, text};
 use crate::star_desk::{DraftError, StarDesk};
 use crate::star_text::star_draft_err;
+use anyhow::{Result, bail};
 use fm27_tuner_core::{Lang, LeverConfig, MatchScope};
+use std::path::{Component, Path, PathBuf};
+
+pub enum ExportKind<'a> {
+    Config,
+    Share,
+    Zip(Option<&'a Path>),
+}
+
+fn normalized(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy().to_lowercase();
+    let raw = raw.replacen(r"\\?\unc\", r"\\", 1);
+    let path = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(&raw));
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => { result.pop(); }
+            Component::Normal(name) => result.push(name.to_string_lossy().trim_end_matches(['.', ' '])),
+            _ => result.push(component),
+        }
+    }
+    result
+}
+
+fn reserved(path: &Path) -> bool {
+    matches!(path.file_name().and_then(|name| name.to_str()),
+        Some("heroes.cfg" | "heroes.cfg.tmp" | "heroes.cfg.bak" | "heroes.cfg.lock"))
+}
+
+pub fn check_export_target(path: &Path, kind: ExportKind<'_>, lang: Lang) -> Result<()> {
+    let target = normalized(path);
+    if reserved(&target)
+        || matches!(kind, ExportKind::Config) && reserved(&target.with_extension("cfg.tmp"))
+    {
+        bail!("{}", text(DeployText::ProtectedTarget, lang));
+    }
+    if let ExportKind::Zip(plugin) = kind
+        && (plugin.is_some_and(|dir| target.starts_with(normalized(dir)))
+            || target.ancestors().any(|dir| dir.ends_with("bepinex/plugins/fm27enginetuner")))
+    {
+        bail!("{}", text(DeployText::PluginTarget, lang));
+    }
+    Ok(())
+}
 
 /// Draft and core diagnostics in the order shown on export.
 #[derive(Debug, PartialEq, Eq)]

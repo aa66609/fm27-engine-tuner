@@ -1,10 +1,12 @@
 use crate::{copy_app, export_gate, star_desk::{CellRef, StepKind}, star_text, ws::Workspaces};
 use crate::curve_canvas::{EngineCurveData, render_engine_curve};
+use crate::deploy_text::{self, DeployText};
 use crate::engine::{
     AttrFilter, GlossaryTab, attr_category_filter_matches, axis_max, curve_compact, engine_attr,
     engine_effective_raw, eval_engine, gap_slider_range, glossary_short_label, heat_log_max,
     is_speed_attr, trace_attr,
 };
+use crate::hero_bundle::{HookHeroSupport, ZipHeroes};
 use crate::hero_desk::HeroDesk;
 use crate::hero_text::{self, HeroText};
 use crate::i18n::{
@@ -18,7 +20,7 @@ use crate::model::{
 };
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder,
-    discover_fm27_install, export_levers_to_path, inspect_fm27_dir, is_valid_fm27_dir,
+    discover_fm27_install, export_levers_to_path, export_share_json, inspect_fm27_dir, is_valid_fm27_dir,
     normalize_fm27_dir, package_mod_zip, target_dir_missing_hook_features,
 };
 use crate::profiles::{
@@ -44,7 +46,7 @@ use gpui::{
 use std::cell::Cell;
 use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -463,6 +465,21 @@ fn submit_drafts(app: &mut TunerApp, scope: Option<MatchScope>) -> (LeverConfig,
         app.config.star_flair = cfg.star_flair.clone();
     }
     (cfg, report)
+}
+
+pub(crate) fn export_selected_cfg(
+    path: &Path,
+    cfg: &str,
+    lang: Lang,
+    at: HookRefusal,
+) -> Result<PathBuf, (String, Option<PathBuf>)> {
+    export_gate::check_export_target(path, export_gate::ExportKind::Config, lang)
+        .map_err(|e| (e.to_string(), None))?;
+    let missing = target_dir_missing_hook_features(path, cfg);
+    if !missing.is_empty() {
+        return Err((incompatible_hook_message(lang, at, &missing), path.parent().map(PathBuf::from)));
+    }
+    export_levers_to_path(path, cfg).map_err(|e| (e.to_string(), None))
 }
 
 fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Context<TunerApp>) -> Option<(LeverConfig, export_gate::GateReport)> {
@@ -1309,14 +1326,7 @@ impl TunerApp {
         else {
             return;
         };
-        let missing = target_dir_missing_hook_features(&path, &p.cfg_text);
-        if !missing.is_empty() {
-            let msg = incompatible_hook_message(self.lang, HookRefusal::ExportProfileCfg, &missing);
-            self.set_toast(ToastKind::Error, msg, path.parent().map(PathBuf::from));
-            cx.notify();
-            return;
-        }
-        match export_levers_to_path(&path, &p.cfg_text) {
+        match export_selected_cfg(&path, &p.cfg_text, self.lang, HookRefusal::ExportProfileCfg) {
             Ok(out) => {
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已匯出 {fname}（放入 FM27 的 FM27EngineTuner 資料夾時請改名為 levers.cfg）"),
@@ -1327,7 +1337,7 @@ impl TunerApp {
                 };
                 self.set_toast(ToastKind::Success, msg, Some(out));
             }
-            Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
+            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir),
         }
         cx.notify();
     }
@@ -1352,7 +1362,7 @@ impl TunerApp {
             return;
         };
         let json = serialize_share_json(&p);
-        match fs::write(&path, json.as_bytes()) {
+        match export_share_json(&path, &json, self.lang) {
             Ok(()) => {
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已匯出分享檔 {fname} · 對方在「匯入設定」選擇此檔案即可"),
@@ -1363,17 +1373,7 @@ impl TunerApp {
                 };
                 self.set_toast(ToastKind::Success, msg, Some(path));
             }
-            Err(e) => self.set_toast(
-                ToastKind::Error,
-                match self.lang {
-                    Lang::ZhTw => format!("寫入失敗：{e}"),
-                    Lang::ZhCn => format!("写入失败：{e}"),
-                    Lang::En => format!("Write failed: {e}"),
-                    Lang::Ko => format!("저장 실패: {e}"),
-                    Lang::Ja => format!("書き込み失敗：{e}"),
-                },
-                None,
-            ),
+            Err(e) => self.set_toast(ToastKind::Error, e.to_string(), None),
         }
         cx.notify();
     }
@@ -1631,14 +1631,7 @@ impl TunerApp {
             return;
         };
         let text = self.config.serialize();
-        let missing = target_dir_missing_hook_features(&out_path, &text);
-        if !missing.is_empty() {
-            let msg = incompatible_hook_message(self.lang, HookRefusal::ExportLevers, &missing);
-            self.set_toast(ToastKind::Error, msg, out_path.parent().map(PathBuf::from));
-            cx.notify();
-            return;
-        }
-        match export_levers_to_path(&out_path, &text) {
+        match export_selected_cfg(&out_path, &text, self.lang, HookRefusal::ExportLevers) {
             Ok(p) => {
                 let wrote_fm27_cfg = self
                     .fm27_info
@@ -1675,7 +1668,7 @@ impl TunerApp {
                     self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), Some(p));
                 }
             }
-            Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
+            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir),
         }
         cx.notify();
     }
@@ -1683,6 +1676,7 @@ impl TunerApp {
     fn open_deploy_confirm(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         submit_drafts(self, None);
+        self.ws.hero.refresh_deploy(self.lang);
         self.modal = Some(OpenModal::DeployConfirm(self.config.scope));
         cx.notify();
     }
@@ -1780,7 +1774,11 @@ impl TunerApp {
             return;
         }
         let text = deploy_cfg.serialize();
-        match deploy_to_fm27_folder(&self.mod_status.origin, &text, &game_dir) {
+        let result = deploy_to_fm27_folder(&self.mod_status.origin, &text, &game_dir);
+        if let Some(read) = self.ws.hero.after_deploy(self.lang) {
+            self.read_heroes(read, cx);
+        }
+        match result {
             Ok(outcome) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
                 if !outcome.hook_missing_features.is_empty() {
@@ -1849,6 +1847,13 @@ impl TunerApp {
                         );
                     }
                 }
+                if self.ws.hero.deploy.as_ref().is_some_and(|s| s.hook == HookHeroSupport::Missing)
+                    && let Some(toast) = &mut self.toast
+                {
+                    toast.kind = ToastKind::Warning;
+                    toast.message.push('\n');
+                    toast.message.push_str(&deploy_text::fill(DeployText::HookMissing, self.lang, &[]));
+                }
             }
             Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
         }
@@ -1895,31 +1900,22 @@ impl TunerApp {
             return;
         };
         let text = self.config.serialize();
-        match package_mod_zip(&self.mod_status.origin, &text, &out_path) {
-            Ok(summary) => {
+        let edits = self.ws.hero.edit_status();
+        match package_mod_zip(&self.mod_status.origin, &text, &out_path, self.ws.hero.path(), self.lang) {
+            Ok((summary, heroes)) => {
                 if self.fm27_info.is_none() {
                     self.saved_config = self.config.clone();
                     self.has_deployed_or_exported = true;
                 }
                 let kb = (summary.total_bytes + 512) / 1024;
                 let n = summary.entry_count;
-                let msg = match self.lang {
-                    Lang::ZhTw => format!("已建立 Mod 壓縮包（{n} 個檔案、{kb} KB），可直接分享或解壓縮至 FM27"),
-                    Lang::ZhCn => format!("已创建 Mod 压缩包（{n} 个文件、{kb} KB），可直接分享或解压至 FM27"),
-                    Lang::En => format!("Built Mod ZIP ({n} files, {kb} KB) — ready to share or extract into FM27"),
-                    Lang::Ko => format!("Mod ZIP 생성 완료 ({n}개 파일, {kb} KB) — 공유하거나 FM27에 압축 해제하세요"),
-                    Lang::Ja => format!("Mod ZIP を作成しました（{n}ファイル・{kb} KB）。共有または FM27 へ展開可能"),
-                };
-                if rep.warnings.is_empty() {
-                    self.set_toast(ToastKind::Success, msg, Some(summary.output_path));
-                } else {
-                    let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
-                    self.set_toast(
-                        ToastKind::Warning,
-                        format!("{msg} · {warn_s}"),
-                        Some(summary.output_path),
-                    );
-                }
+                let warn = (!rep.warnings.is_empty())
+                    .then(|| Self::validation_warning_summary(self.lang, &rep.warnings));
+                let warning = warn.is_some()
+                    || matches!(heroes, ZipHeroes::SkipInvalid | ZipHeroes::SkipReadFailed);
+                let msg = heroes.completion(self.lang, n, kb, edits, warn);
+                let kind = if warning { ToastKind::Warning } else { ToastKind::Success };
+                self.set_toast(kind, msg, Some(summary.output_path));
             }
             Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
         }
