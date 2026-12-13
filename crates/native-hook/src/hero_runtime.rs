@@ -21,7 +21,8 @@
 //! - `MATCH_PLAYER + 0x1EC8` (`i32`): `salt` (`0..99999`, refreshed ~every 480 ticks at `0x18003DDE9`)
 //! - `MATCH_PLAYER + 0x2148` (`usize`): current ball-carrier self-pointer (`*(usize*)(p+0x2148) == p as usize`)
 //! - `MATCH_PLAYER + 0x2174` (`i32`): `crowdPressure` (stale off-ball; strictly gated by on-ball check!)
-//! - `MATCH_PLAYER + 0x237C` (`i32`): `last_refresh_tick`
+//! - `MATCH_PLAYER + 0x2378` (`i32`): `last_t3_roll_tick` (`0x18003dd80 @ 0x180040f07`; updated by PK shootouts `0x182938be0` too, never `-5000`)
+//! - `MATCH_PLAYER + 0x237C` (`i32`): `last_refresh_tick` (`0x180033810`; `-5000` written by `0x1800b0550`)
 //! - `MATCH_PLAYER + 0x23D2` (`u8`): active status (`matches!(status, 1 | 4 | 7)`)
 //! - `MATCH_PLAYER + 0x23D5` (`u8`): `oppsWithinRadius` (strictly gated by on-ball check!)
 
@@ -38,7 +39,7 @@ use fm27_tuner_core::{
 use crate::flair_boost::{
     MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET,
     MP_CA_OFFSET, MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET,
-    MP_LAST_REFRESH_TICK_OFFSET, MP_PPM_OFFSET, PlanBSource, splitmix64,
+    MP_LAST_T3_ROLL_TICK_OFFSET, MP_PPM_OFFSET, PlanBSource, splitmix64,
 };
 use crate::logger::{self, Logger};
 #[cfg(windows)]
@@ -67,9 +68,9 @@ const ATTACKING_POS_INDICES: [usize; 6] = [6, 8, 9, 10, 11, 12];
 pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
 
 /// `last_refresh_tick` (`+0x237C`) value `-5000` (`0xFFFFEC78`) that the engine writes to mark a
-/// pending Tier-3 / salt rebuild (`0x1800b0738`, `0x1800b0a09`, `0x18484db75`). While it is there
-/// the Tier-3 caches still hold whatever was written last (often the Hero band), so it is not a
-/// new refresh. The tuner only compares against this value and never writes it.
+/// pending Tier-3 / salt rebuild (`0x1800b0738`, `0x1800b0a09`, called via `0x18484db85`). While
+/// it is there the Tier-3 caches still hold whatever was written last (often the Hero band), so
+/// it is not a new refresh. The tuner only compares against this value and never writes it.
 pub const MP_REFRESH_PENDING_TICK: i32 = -5000;
 
 type MatchKey = (usize, u32);
@@ -81,7 +82,7 @@ mod snapshot;
 mod write_log;
 pub use scan::{MP_UID_OFFSET, TEAM_GOALS_OFFSET};
 use scan::{Lookup, Teams, ptr_plausible, range_readable};
-pub use snapshot::HeroSnapshot;
+pub use snapshot::{HeroSnapshot, RefreshTicks};
 
 /// Output of the pure Hero evaluator for one active player on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,7 +340,7 @@ pub fn compute_hero_update(
     snapshot: &mut HeroSnapshot,
     match_seed: u32,
     match_tick: i32,
-    last_refresh_tick: i32,
+    refresh_ticks: RefreshTicks,
     match_clock: i32,
     team_goals: i8,
     opp_goals: i8,
@@ -351,19 +352,12 @@ pub fn compute_hero_update(
         return None;
     }
 
-    // Detect vanilla ~480-tick refresh (0x18003dd80) and re-capture fresh vanilla Tier-3 rolls & salt.
-    // A pending refresh (-5000) is not a refresh: the caches still hold the last written values,
-    // so the baseline and its tick stay as captured until the next real tick shows up.
-    if last_refresh_tick != MP_REFRESH_PENDING_TICK
-        && snapshot.last_refresh_tick != last_refresh_tick
-    {
-        snapshot.orig_flair_rolled = cur_flair_rolled;
-        snapshot.orig_drib_rolled = cur_drib_rolled;
-        snapshot.orig_ft_rolled = cur_ft_rolled;
-        snapshot.orig_salt = cur_salt;
-        snapshot.last_refresh_tick = last_refresh_tick;
-        snapshot.salt_modified = false;
-    }
+    snapshot::sync_refresh(
+        snapshot,
+        refresh_ticks,
+        (cur_flair_rolled, cur_drib_rolled, cur_ft_rolled, cur_salt),
+        MP_REFRESH_PENDING_TICK,
+    );
 
     // Zone awakening (strictly on-ball gated for crowd_1vn to avoid stale off-ball pressure)
     let zm = resolved.spec.zone_mask;
@@ -401,7 +395,7 @@ pub fn compute_hero_update(
         let span = (hi - lo + 1) as u64;
         let h = splitmix64(
             ((match_seed as u64) << 32)
-                ^ (((last_refresh_tick as u32) as u64) << 16)
+                ^ (((refresh_ticks.t3_roll as u32) as u64) << 16)
                 ^ (resolved.uid as u64)
                 ^ 0xF1A1_0001,
         );
@@ -482,26 +476,17 @@ unsafe fn restore_player_from_snapshot(player_ptr: *mut u8, snap: HeroSnapshot) 
     let p_addr = player_ptr as usize;
     if !range_writable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
         || !range_writable(p_addr + MP_PPM_OFFSET, 8)
-        || !range_readable(p_addr + MP_LAST_REFRESH_TICK_OFFSET, 4)
+        || !range_readable(p_addr + MP_LAST_T3_ROLL_TICK_OFFSET, 8)
         || !range_writable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
         || !range_writable(p_addr + MP_DRIB_ROLLED_OFFSET, 8)
         || !range_writable(p_addr + MP_SALT_OFFSET, 4)
     {
         return false;
     }
-    let cur_last_refresh_tick = unsafe {
-        std::ptr::read_unaligned(player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
-    };
+    let cur_ticks = unsafe { snapshot::read_refresh_ticks(player_ptr) };
     unsafe {
         snap.restore_raw_and_ppm(player_ptr);
-        // Only restore Tier-3 rolled caches and salt if vanilla 0x18003dd80 has not rotated
-        // to a newer 480-tick refresh cycle; otherwise preserve the fresh vanilla values.
-        // Inside a pending-refresh window (-5000) the caches still hold the Hero values, so the
-        // last real capture is written back. Every value written here was read from this
-        // player's own fields earlier; +0x237C itself is never written.
-        if cur_last_refresh_tick == snap.last_refresh_tick
-            || cur_last_refresh_tick == MP_REFRESH_PENDING_TICK
-        {
+        if snapshot::should_restore_tier3(&snap, cur_ticks, MP_REFRESH_PENDING_TICK) {
             std::ptr::write_unaligned(
                 player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32,
                 snap.orig_flair_rolled,
@@ -788,7 +773,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             || !range_readable(p_addr + MP_SALT_OFFSET, 4)
             || !range_readable(p_addr + MP_BALL_CARRIER_OFFSET, std::mem::size_of::<usize>())
             || !range_readable(p_addr + MP_CROWD_PRESSURE_OFFSET, 4)
-            || !range_readable(p_addr + MP_LAST_REFRESH_TICK_OFFSET, 4)
+            || !range_readable(p_addr + MP_LAST_T3_ROLL_TICK_OFFSET, 8)
             || !range_readable(p_addr + MP_OPPS_RADIUS_OFFSET, 1)
             || !range_writable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
             || !range_writable(p_addr + MP_PPM_OFFSET, 8)
@@ -850,9 +835,7 @@ unsafe fn apply_hero_mode_to_match_inner(
         } else {
             0
         };
-        let last_refresh_tick = unsafe {
-            std::ptr::read_unaligned(sp.player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
-        };
+        let refresh_ticks = unsafe { snapshot::read_refresh_ticks(sp.player_ptr) };
 
         let snapshot = guard.snapshots.entry(snap_key).or_insert_with(|| {
             scan::snapshot_created();
@@ -865,7 +848,8 @@ unsafe fn apply_hero_mode_to_match_inner(
                 orig_drib_rolled: cur_drib_rolled,
                 orig_ft_rolled: cur_ft_rolled,
                 orig_salt: cur_salt,
-                last_refresh_tick,
+                last_t3_roll_tick: refresh_ticks.t3_roll,
+                last_refresh_tick: refresh_ticks.t2_refresh,
                 salt_modified: false,
             }
         });
@@ -886,7 +870,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             snapshot,
             match_seed,
             match_tick,
-            last_refresh_tick,
+            refresh_ticks,
             match_clock,
             my_goals,
             opp_goals,
@@ -1031,11 +1015,13 @@ pub unsafe fn apply_hero_mode_to_match(
 #[cfg(test)]
 mod tests {
     mod hookfix_tests;
+    mod pk_refresh_tests;
 
     use super::*;
     use crate::flair_boost::{
-        MATCH_AWAY_TEAM_OFFSET, MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET, MP_PA_OFFSET,
-        MP_STATUS_OFFSET, TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET,
+        MATCH_AWAY_TEAM_OFFSET, MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET,
+        MP_LAST_REFRESH_TICK_OFFSET, MP_PA_OFFSET, MP_STATUS_OFFSET, TEAM_COUNT_OFFSET,
+        TEAM_PLAYERS_OFFSET,
     };
     use fm27_tuner_core::{
         HERO_PPM_PMBM, HERO_PPM_PMOO, HERO_PPM_PMPO, HERO_PPM_PMTT, HeroArchetype, HeroPlayerEntry,
@@ -1071,6 +1057,8 @@ mod tests {
         p[MP_FT_ROLLED_OFFSET..MP_FT_ROLLED_OFFSET + 4].copy_from_slice(&ft_rolled.to_le_bytes());
         p[MP_SALT_OFFSET..MP_SALT_OFFSET + 4].copy_from_slice(&salt.to_le_bytes());
         p[MP_EFF_FLAIR_OFFSET..MP_EFF_FLAIR_OFFSET + 4].copy_from_slice(&15i32.to_le_bytes());
+        p[MP_LAST_T3_ROLL_TICK_OFFSET..MP_LAST_T3_ROLL_TICK_OFFSET + 4]
+            .copy_from_slice(&480i32.to_le_bytes());
         p[MP_LAST_REFRESH_TICK_OFFSET..MP_LAST_REFRESH_TICK_OFFSET + 4]
             .copy_from_slice(&480i32.to_le_bytes());
         p[MP_STATUS_OFFSET] = status;
@@ -1266,6 +1254,7 @@ mod tests {
             orig_drib_rolled: 4,
             orig_ft_rolled: 4,
             orig_salt: 1234,
+            last_t3_roll_tick: 480,
             last_refresh_tick: 480,
             salt_modified: false,
         };
@@ -1279,15 +1268,15 @@ mod tests {
 
         // GK excluded by default
         assert!(compute_hero_update(
-            resolved, true, false, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50, 480, 100, 0, 0, true,
-            200, 3
+            resolved, true, false, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
+            RefreshTicks::same(480), 100, 0, 0, true, 200, 3
         )
         .is_none());
 
         // Off-ball stale crowd=200 & opps=3 must NOT trigger Zone!
         let plan = compute_hero_update(
-            resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50, 480, 100, 0, 0, false,
-            200, 3,
+            resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
+            RefreshTicks::same(480), 100, 0, 0, false, 200, 3,
         )
         .unwrap();
         assert!(!plan.zone_active);
@@ -1295,8 +1284,8 @@ mod tests {
 
         // On-ball crowd=137 triggers Zone cleanly!
         let plan_on = compute_hero_update(
-            resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50, 480, 100, 0, 0, true,
-            137, 2,
+            resolved, false, true, 30, 0, 10, 4, 4, 1234, &mut snap, 1, 50,
+            RefreshTicks::same(480), 100, 0, 0, true, 137, 2,
         )
         .unwrap();
         assert!(plan_on.zone_active);
@@ -1703,6 +1692,7 @@ mod tests {
             orig_drib_rolled: 1,
             orig_ft_rolled: 1,
             orig_salt: 1,
+            last_t3_roll_tick: 480,
             last_refresh_tick: 480,
             salt_modified: true,
         }
@@ -2325,6 +2315,7 @@ mod tests {
             orig_drib_rolled: 4,
             orig_ft_rolled: 4,
             orig_salt: 1234,
+            last_t3_roll_tick: 480,
             last_refresh_tick: 480,
             salt_modified: false,
         }
@@ -2349,7 +2340,10 @@ mod tests {
             &mut snap,
             1,
             600,
-            MP_REFRESH_PENDING_TICK,
+            RefreshTicks {
+                t3_roll: 480,
+                t2_refresh: MP_REFRESH_PENDING_TICK,
+            },
             100,
             0,
             0,
@@ -2362,6 +2356,7 @@ mod tests {
         assert_eq!(snap.orig_drib_rolled, 4);
         assert_eq!(snap.orig_ft_rolled, 4);
         assert_eq!(snap.orig_salt, 1234);
+        assert_eq!(snap.last_t3_roll_tick, 480);
         assert_eq!(snap.last_refresh_tick, 480);
     }
 
@@ -2369,7 +2364,7 @@ mod tests {
     fn pending_window_ends_then_recapture_resumes() {
         let resolved = overload_spec(9998);
         let mut snap = snapshot_captured_at_480();
-        let mut visit = |last_refresh_tick: i32, rolled: i32, drib: i32, ft: i32, salt: i32| {
+        let mut visit = |ticks: RefreshTicks, rolled: i32, drib: i32, ft: i32, salt: i32| {
             let _ = compute_hero_update(
                 resolved,
                 false,
@@ -2383,7 +2378,7 @@ mod tests {
                 &mut snap,
                 1,
                 600,
-                last_refresh_tick,
+                ticks,
                 100,
                 0,
                 0,
@@ -2393,13 +2388,23 @@ mod tests {
             )
             .unwrap();
         };
-        visit(MP_REFRESH_PENDING_TICK, 101, 30, 6, 1234);
+        visit(
+            RefreshTicks {
+                t3_roll: 480,
+                t2_refresh: MP_REFRESH_PENDING_TICK,
+            },
+            101,
+            30,
+            6,
+            1234,
+        );
         // The engine rebuilds: a real tick with fresh vanilla rolls and salt.
-        visit(960, 33, 14, 11, 55555);
+        visit(RefreshTicks::same(960), 33, 14, 11, 55555);
         assert_eq!(snap.orig_flair_rolled, 33);
         assert_eq!(snap.orig_drib_rolled, 14);
         assert_eq!(snap.orig_ft_rolled, 11);
         assert_eq!(snap.orig_salt, 55555);
+        assert_eq!(snap.last_t3_roll_tick, 960);
         assert_eq!(snap.last_refresh_tick, 960);
     }
 
@@ -2618,6 +2623,8 @@ mod tests {
         p[MP_DRIB_ROLLED_OFFSET..MP_DRIB_ROLLED_OFFSET + 4].copy_from_slice(&14i32.to_le_bytes());
         p[MP_FT_ROLLED_OFFSET..MP_FT_ROLLED_OFFSET + 4].copy_from_slice(&11i32.to_le_bytes());
         p[MP_SALT_OFFSET..MP_SALT_OFFSET + 4].copy_from_slice(&55555i32.to_le_bytes());
+        p[MP_LAST_T3_ROLL_TICK_OFFSET..MP_LAST_T3_ROLL_TICK_OFFSET + 4]
+            .copy_from_slice(&tick.to_le_bytes());
         set_last_refresh_tick(p, tick);
     }
 

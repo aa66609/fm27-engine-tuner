@@ -16,6 +16,7 @@ pub const MP_CURRENT_REP_OFFSET: usize = 0x1246;
 pub const MP_CA_OFFSET: usize = 0x1248;
 pub const MP_FLAIR_ROLLED_OFFSET: usize = 0x1E68;
 pub const MP_EFF_FLAIR_OFFSET: usize = 0x2280;
+pub const MP_LAST_T3_ROLL_TICK_OFFSET: usize = 0x2378;
 pub const MP_LAST_REFRESH_TICK_OFFSET: usize = 0x237C;
 pub const MP_STATUS_OFFSET: usize = 0x23D2;
 
