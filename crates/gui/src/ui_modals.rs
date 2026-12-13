@@ -1,9 +1,10 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
 use crate::copy_app;
+use crate::deploy_text::{self, DeployText};
 use crate::{star_text::{star_diff_label, star_mode_chip}, ws::{Workspace, setting_change_count}};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
-    Lang, attr_name, format_plain_diff, match_scope_desc, match_scope_pill_label,
+    Lang, attr_name, format_plain_diff, match_scope_pill_label,
     match_scope_short_badge, preset_label, zoom_auto_label, zoom_breakdown, zoom_popover_title,
     zoom_reset_label,
 };
@@ -12,6 +13,7 @@ use crate::packager::{Fm27DetectSource, has_bundled_plugin, open_in_explorer};
 use crate::profiles::format_short_time;
 use crate::settings::LangPref;
 use crate::tokens::{FONT_MONO, c, ca, floating_shadow_scaled, tok, u};
+use crate::ui_deploy_heroes::scope_notes;
 use crate::ui_scale::{MAX_UI_ZOOM, MIN_UI_ZOOM};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, div,
@@ -1860,8 +1862,8 @@ impl TunerApp {
             Fm27DetectSource::Manual => self.t("手動指定", "手动指定", "Manual", "수동 지정", "手動指定"),
         });
 
-        let env_note = self.fm27_info.as_ref().map(|i| copy_app::deployment_environment(self.lang, i));
-        let deploy_warnings = self.config.validate_lang(self.lang).warnings;
+        let env_note = self.fm27_info.as_ref().map(|i| self.deploy_environment(i));
+        let (deploy_warnings, warning_rows) = self.deploy_warnings();
         let watched_only = pending_scope == MatchScope::WatchedOnly;
         let next_scope = match pending_scope {
             MatchScope::All => MatchScope::WatchedOnly,
@@ -1884,6 +1886,7 @@ impl TunerApp {
                 div()
                     .id("deploy-modal")
                     .w(u(500.))
+                    .max_h(u(680.))
                     .bg(c(tok::SURFACE))
                     .border_1()
                     .border_color(c(tok::LINE))
@@ -1904,214 +1907,211 @@ impl TunerApp {
                                     .text_size(u(16.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(tok::INK))
-                                    .child(self.t("套用至 Football Manager 27", "应用至 Football Manager 27", "Apply to Football Manager 27", "Football Manager 27에 적용", "Football Manager 27 へ反映")),
+                                    .child(deploy_text::text(DeployText::Title, self.lang)),
                             )
                             .child(self.render_close_x("dep-close", cx)),
                     )
                     .child(
                         div()
-                            .p(u(10.))
-                            .rounded(u(8.))
-                            .bg(c(tok::SURFACE_SUBTLE))
-                            .border_1()
-                            .border_color(c(tok::LINE))
+                            .id("dep-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(u(4.))
+                            .gap(u(12.))
                             .child(
                                 div()
+                                    .flex_none()
+                                    .p(u(10.))
+                                    .rounded(u(8.))
+                                    .bg(c(tok::SURFACE_SUBTLE))
+                                    .border_1()
+                                    .border_color(c(tok::LINE))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
+                                    .flex_col()
+                                    .gap(u(4.))
                                     .child(
                                         div()
-                                            .text_size(u(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(tok::MUTED))
-                                            .child(self.t("目標遊戲資料夾", "目标游戏文件夹", "Target FM27 Folder", "대상 FM27 폴더", "対象 FM27 フォルダ")),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(u(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(tok::MUTED))
+                                                    .child(self.t("目標遊戲資料夾", "目标游戏文件夹", "Target FM27 Folder", "대상 FM27 폴더", "対象 FM27 フォルダ")),
+                                            )
+                                            .when_some(src_tag, |d, tag| {
+                                                d.child(
+                                                    div()
+                                                        .px(u(6.))
+                                                        .py(u(1.))
+                                                        .rounded(u(999.))
+                                                        .bg(c(tok::PRIMARY_SOFT))
+                                                        .text_size(u(10.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(c(tok::PRIMARY))
+                                                        .child(tag),
+                                                )
+                                            }),
                                     )
-                                    .when_some(src_tag, |d, tag| {
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(u(11.5))
+                                            .text_color(c(tok::INK))
+                                            .child(path_str),
+                                    )
+                                    .when_some(env_note, |d, note| {
                                         d.child(
                                             div()
-                                                .px(u(6.))
-                                                .py(u(1.))
-                                                .rounded(u(999.))
-                                                .bg(c(tok::PRIMARY_SOFT))
-                                                .text_size(u(10.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(c(tok::PRIMARY))
-                                                .child(tag),
+                                                .text_size(u(11.))
+                                                .text_color(c(tok::MUTED))
+                                                .child(note),
                                         )
                                     }),
                             )
                             .child(
                                 div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(u(11.5))
-                                    .text_color(c(tok::INK))
-                                    .child(path_str),
-                            )
-                            .when_some(env_note, |d, note| {
-                                d.child(
-                                    div()
-                                        .text_size(u(11.))
-                                        .text_color(c(tok::MUTED))
-                                        .child(note),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("dep-scope-toggle")
-                            .p(u(10.))
-                            .rounded(u(8.))
-                            .bg(c(if watched_only {
-                                tok::PRIMARY_SOFT
-                            } else {
-                                tok::SURFACE_SUBTLE
-                            }))
-                            .border_1()
-                            .border_color(c(if watched_only {
-                                tok::PRIMARY
-                            } else {
-                                tok::LINE
-                            }))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = Some(OpenModal::DeployConfirm(next_scope));
-                                cx.notify();
-                            }))
-                            .flex()
-                            .flex_col()
-                            .gap(u(4.))
-                            .child(
-                                div()
+                                    .id("dep-scope-toggle")
+                                    .flex_none()
+                                    .p(u(10.))
+                                    .rounded(u(8.))
+                                    .bg(c(if watched_only {
+                                        tok::PRIMARY_SOFT
+                                    } else {
+                                        tok::SURFACE_SUBTLE
+                                    }))
+                                    .border_1()
+                                    .border_color(c(if watched_only {
+                                        tok::PRIMARY
+                                    } else {
+                                        tok::LINE
+                                    }))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = Some(OpenModal::DeployConfirm(next_scope));
+                                        cx.notify();
+                                    }))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(u(8.))
+                                    .flex_col()
+                                    .gap(u(4.))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(u(6.))
+                                            .justify_between()
+                                            .gap(u(8.))
                                             .child(
                                                 div()
-                                                    .text_size(u(12.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(c(tok::INK))
-                                                    .child(fm27_tuner_core::vocab::scope_label(self.lang)),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(u(6.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(u(12.))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(c(tok::INK))
+                                                            .child(deploy_text::fill(DeployText::ScopeTitle, self.lang, &[])),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(u(6.))
+                                                            .py(u(1.))
+                                                            .rounded(u(999.))
+                                                            .bg(c(if watched_only {
+                                                                tok::SURFACE
+                                                            } else {
+                                                                tok::FILL
+                                                            }))
+                                                            .text_size(u(10.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(c(if watched_only {
+                                                                tok::PRIMARY
+                                                            } else {
+                                                                tok::MUTED
+                                                            }))
+                                                            .child(match_scope_pill_label(
+                                                                pending_scope,
+                                                                self.lang,
+                                                            )),
+                                                    ),
                                             )
                                             .child(
                                                 div()
-                                                    .px(u(6.))
-                                                    .py(u(1.))
+                                                    .flex_none()
+                                                    .w(u(34.))
+                                                    .h(u(18.))
                                                     .rounded(u(999.))
-                                                    .bg(c(if watched_only {
-                                                        tok::SURFACE
-                                                    } else {
-                                                        tok::FILL
-                                                    }))
-                                                    .text_size(u(10.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(c(if watched_only {
-                                                        tok::PRIMARY
-                                                    } else {
-                                                        tok::MUTED
-                                                    }))
-                                                    .child(match_scope_pill_label(
-                                                        pending_scope,
-                                                        self.lang,
-                                                    )),
+                                                    .p(u(2.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .when(watched_only, |d| {
+                                                        d.bg(c(tok::PRIMARY)).justify_end()
+                                                    })
+                                                    .when(!watched_only, |d| {
+                                                        d.bg(c(tok::TRACK)).justify_start()
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .w(u(14.))
+                                                            .h(u(14.))
+                                                            .rounded(u(999.))
+                                                            .bg(c(tok::SURFACE)),
+                                                    ),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .w(u(34.))
-                                            .h(u(18.))
-                                            .rounded(u(999.))
-                                            .p(u(2.))
-                                            .flex()
-                                            .items_center()
-                                            .when(watched_only, |d| {
-                                                d.bg(c(tok::PRIMARY)).justify_end()
-                                            })
-                                            .when(!watched_only, |d| {
-                                                d.bg(c(tok::TRACK)).justify_start()
-                                            })
-                                            .child(
-                                                div()
-                                                    .w(u(14.))
-                                                    .h(u(14.))
-                                                    .rounded(u(999.))
-                                                    .bg(c(tok::SURFACE)),
-                                            ),
-                                    ),
+                                    .child(scope_notes(pending_scope, self.lang)),
                             )
+                            .children(self.render_deploy_always())
+                            .when(unbundled_missing_dll, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .px(u(10.))
+                                        .py(u(7.))
+                                        .rounded(u(7.))
+                                        .bg(c(tok::CODE_BG))
+                                        .border_1()
+                                        .border_color(c(tok::LINE))
+                                        .text_size(u(11.))
+                                        .line_height(u(16.))
+                                        .text_color(c(tok::MUTED))
+                                        .child(self.t(
+                                            "提示：目前為純原始碼開發建置（未內嵌引擎外掛 DLL），本次套用僅寫入 levers.cfg；發布版請以 scripts/build-release.ps1（--features bundle-plugin）建置。",
+                                            "提示：当前为纯源码开发构建（未内嵌引擎插件 DLL），本次应用仅写入 levers.cfg；发布版请以 scripts/build-release.ps1（--features bundle-plugin）构建。",
+                                            "Note: source-only dev build (Match Plugin DLLs not embedded) — Apply to FM27 writes levers.cfg only. Build with scripts/build-release.ps1 (--features bundle-plugin) for a full standalone build.",
+                                            "참고: 소스 개발 빌드(매치 플러그인 DLL 미포함)이므로 levers.cfg만 적용됩니다. 전체 버전은 scripts/build-release.ps1(--features bundle-plugin)로 빌드하세요.",
+                                            "注記：ソース開発ビルド（試合プラグイン DLL 未同梱）のため levers.cfg のみ配置します。完全版は scripts/build-release.ps1（--features bundle-plugin）でビルドしてください。",
+                                        )),
+                                )
+                            })
+                            .children(self.render_deploy_files(cx))
+                            .when(!deploy_warnings.is_empty(), |d| {
+                                d.child(self.render_validation_warnings_box(&deploy_warnings, warning_rows))
+                            })
                             .child(
                                 div()
+                                    .flex_none()
+                                    .px(u(10.))
+                                    .py(u(7.))
+                                    .rounded(u(7.))
+                                    .bg(c(tok::SURFACE_SUBTLE))
+                                    .border_1()
+                                    .border_color(c(tok::LINE))
                                     .text_size(u(11.))
-                                    .line_height(u(15.5))
+                                    .line_height(u(16.))
                                     .text_color(c(tok::MUTED))
-                                    .child(match_scope_desc(pending_scope, self.lang)),
-                            ),
-                    )
-                    .when(unbundled_missing_dll, |d| {
-                        d.child(
-                            div()
-                                .px(u(10.))
-                                .py(u(7.))
-                                .rounded(u(7.))
-                                .bg(c(tok::CODE_BG))
-                                .border_1()
-                                .border_color(c(tok::LINE))
-                                .text_size(u(11.))
-                                .line_height(u(16.))
-                                .text_color(c(tok::MUTED))
-                                .child(self.t(
-                                    "提示：目前為純原始碼開發建置（未內嵌引擎外掛 DLL），本次套用僅寫入 levers.cfg；發布版請以 scripts/build-release.ps1（--features bundle-plugin）建置。",
-                                    "提示：当前为纯源码开发构建（未内嵌引擎插件 DLL），本次应用仅写入 levers.cfg；发布版请以 scripts/build-release.ps1（--features bundle-plugin）构建。",
-                                    "Note: source-only dev build (Match Plugin DLLs not embedded) — Apply to FM27 writes levers.cfg only. Build with scripts/build-release.ps1 (--features bundle-plugin) for a full standalone build.",
-                                    "참고: 소스 개발 빌드(매치 플러그인 DLL 미포함)이므로 levers.cfg만 적용됩니다. 전체 버전은 scripts/build-release.ps1(--features bundle-plugin)로 빌드하세요.",
-                                    "注記：ソース開発ビルド（試合プラグイン DLL 未同梱）のため levers.cfg のみ配置します。完全版は scripts/build-release.ps1（--features bundle-plugin）でビルドしてください。",
-                                )),
-                        )
-                    })
-                    .when(!deploy_warnings.is_empty(), |d| {
-                        d.child(self.render_validation_warnings_box(&deploy_warnings, 4))
-                    })
-                    .child(
-                        div()
-                            .text_size(u(12.))
-                            .line_height(u(18.))
-                            .text_color(c(tok::MUTED))
-                            .child(self.t(
-                                "將會寫入 FM27EngineTuner.dll、fm27_engine_hook.dll 與目前的 levers.cfg 到 BepInEx/plugins/FM27EngineTuner/（會直接覆蓋既有 levers.cfg）。支援比賽間自動熱重載，首次安裝後重開 FM27 一次即可免重開即時微調。",
-                                "将会写入 FM27EngineTuner.dll、fm27_engine_hook.dll 与当前的 levers.cfg 到 BepInEx/plugins/FM27EngineTuner/（会直接覆盖既有 levers.cfg）。支持比赛间自动热重载，首次安装后重开 FM27 一次即可免重开即时微调。",
-                                "Writes FM27EngineTuner.dll, fm27_engine_hook.dll, and your current levers.cfg into BepInEx/plugins/FM27EngineTuner/ (overwrites any existing levers.cfg). Supports match-to-match hot-reload — no FM27 restart needed after first install.",
-                                "FM27EngineTuner.dll, fm27_engine_hook.dll 및 현재 levers.cfg를 BepInEx/plugins/FM27EngineTuner/에 기록합니다(기존 levers.cfg는 덮어씁니다). 경기 간 자동 핫 리로드를 지원해 최초 설치 후에는 FM27 재시작 없이 바로 반영됩니다.",
-                                "FM27EngineTuner.dll、fm27_engine_hook.dll、現在の levers.cfg を BepInEx/plugins/FM27EngineTuner/ へ配置します（既存の levers.cfg は上書きされます）。試合間の自動ホットリロードに対応し、初回導入後は FM27 の再起動不要で反映されます。",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px(u(10.))
-                            .py(u(7.))
-                            .rounded(u(7.))
-                            .bg(c(tok::SURFACE_SUBTLE))
-                            .border_1()
-                            .border_color(c(tok::LINE))
-                            .text_size(u(11.))
-                            .line_height(u(16.))
-                            .text_color(c(tok::MUTED))
-                            .child(self.t(
-                                "提醒：若先前曾安裝過其他修改比賽引擎的模組，請先從 BepInEx/plugins/ 移除，以免發生衝突或重複套用。",
-                                "提示：如果之前安装过其他修改比赛引擎的模组，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
-                                "Note: If you previously installed any other match-engine-modifying mod, remove it from BepInEx/plugins/ first to avoid conflicts.",
-                                "안내: 이전에 다른 경기 엔진 수정 모드를 설치한 적이 있다면 충돌을 피하기 위해 BepInEx/plugins/에서 먼저 제거하세요.",
-                                "注意：他の試合エンジン改変 Mod を導入している場合は、競合を防ぐため先に BepInEx/plugins/ から削除してください。",
-                            )),
+                                    .child(self.t(
+                                        "提醒：若先前曾安裝過其他修改比賽引擎的模組，請先從 BepInEx/plugins/ 移除，以免發生衝突或重複套用。",
+                                        "提示：如果之前安装过其他修改比赛引擎的模组，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
+                                        "Note: If you previously installed any other match-engine-modifying mod, remove it from BepInEx/plugins/ first to avoid conflicts.",
+                                        "안내: 이전에 다른 경기 엔진 수정 모드를 설치한 적이 있다면 충돌을 피하기 위해 BepInEx/plugins/에서 먼저 제거하세요.",
+                                        "注意：他の試合エンジン改変 Mod を導入している場合は、競合を防ぐため先に BepInEx/plugins/ から削除してください。",
+                                    )),
+                            )
                     )
                     .child(
                         div()

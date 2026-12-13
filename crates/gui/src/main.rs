@@ -32,6 +32,7 @@ mod status_text;
 mod tokens;
 mod ui_compare;
 mod ui_compare_result;
+mod ui_deploy_heroes;
 mod ui_dossier;
 mod ui_hero;
 mod ui_hero_dialogs;

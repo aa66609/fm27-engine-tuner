@@ -3,6 +3,7 @@ mod more;
 
 use crate::star_desk::{DraftError, StarField};
 use crate::star_text_fields::field_label;
+use fm27_tuner_core::vocab::Mechanic;
 use fm27_tuner_core::{Lang, MatchScope, StarFlairConfig, StarFlairMode, StarTier, vocab};
 
 /// Workspace, star mode, validation and preview copy.
@@ -69,6 +70,7 @@ pub enum StarText {
     FieldRange,
     FieldDefault,
     PreviewSub,
+    StarMatchChangeNote,
     AppliesAllMatches,
     AppliesAllNarrow,
     StarTitle,
@@ -79,7 +81,7 @@ pub enum StarText {
 
 /// All labels and templates in declaration order.
 #[cfg(test)]
-pub const ALL: [StarText; 67] = [
+pub const ALL: [StarText; 68] = [
     StarText::WsAttr,
     StarText::WsStar,
     StarText::WsHero,
@@ -141,6 +143,7 @@ pub const ALL: [StarText; 67] = [
     StarText::FieldRange,
     StarText::FieldDefault,
     StarText::PreviewSub,
+    StarText::StarMatchChangeNote,
     StarText::AppliesAllMatches,
     StarText::AppliesAllNarrow,
     StarText::StarTitle,
@@ -261,11 +264,11 @@ const TABLE: [[&str; 5]; 38] = [
         "相手チームのスター選手にも適用されます。",
     ],
     [
-        "比賽中改設定時，場上才華目標立即生效，基礎才華下限下一場才生效。",
-        "比赛中更改设置时，场上才华目标立即生效，基础才华下限下一场才生效。",
-        "During a match, changes to the live target apply immediately. The base floor changes next match.",
-        "경기 중 변경하면 경기 중 천재성 목표는 즉시, 기본 천재성 하한은 다음 경기부터 적용됩니다.",
-        "試合中に変更すると試合中直観力目標はすぐに、基礎直観力下限は次の試合から適用されます。",
+        "比賽中修改{floor}或{target}，可能在這場比賽中途就改變球員的數值，之後也不一定回到修改前的狀態。建議賽後再改。",
+        "比赛中修改{floor}或{target}，可能在本场比赛中途就改变球员的数值，之后也不一定回到修改前的状态。建议赛后再改。",
+        "Changing {floor} or {target} during a match can alter players' values in the current match, and they may not return to how they were before the change. It is safer to change them after the match.",
+        "경기 중에 {floor}이나 {target}를 변경하면 진행 중인 경기에서 선수의 수치가 바뀔 수 있으며, 이후에도 변경 전 상태로 돌아가지 않을 수 있습니다. 경기 후에 변경하는 것이 좋습니다.",
+        "試合中に{floor}や{target}を変更すると、進行中の試合で選手の数値が変わることがあり、その後も変更前の状態に戻らない場合があります。変更は試合後をおすすめします。",
     ],
     ["前後對照", "前后对照", "Compare", "비교", "前後比較"],
     ["欄位說明", "字段说明", "Field guide", "항목 설명", "項目の説明"],
@@ -356,6 +359,17 @@ pub fn text(key: StarText, lang: Lang) -> &'static str {
 
 pub fn field_guide(field: StarField, lang: Lang) -> [&'static str; 3] {
     more::GUIDE[field as usize].map(|part| part[lang as usize])
+}
+
+pub fn star_timing(lang: Lang) -> String {
+    fill(
+        StarText::StarTiming,
+        lang,
+        &[
+            ("floor", vocab::mechanic_name(Mechanic::BaseFlairFloor, lang)),
+            ("target", vocab::mechanic_name(Mechanic::LiveFlairTarget, lang)),
+        ],
+    )
 }
 
 /// Substitutes each named placeholder once, keeping braces in user input literal.
@@ -694,5 +708,26 @@ mod tests {
             assert!(status.contains(vocab::star_flair_feature_name(lang)));
             assert!(status.contains(&star_mode_chip(sf.mode, lang)));
         }
+    }
+
+    #[test]
+    fn in_match_notes_only_say_values_may_change_and_may_not_return() {
+        let not_yet = ["可能在這場比賽中途就改變", "可能在本场比赛中途就改变", "can alter players' values in the current match", "선수의 수치가 바뀔 수 있으며", "選手の数値が変わることがあり"];
+        let promised = ["原版值", "重新計算", "重新计算", "recalculat", "立刻", "right away", "game's own value", "다시 계산", "再計算", "元の値"];
+        let next = ["不一定回到修改前", "不一定回到修改前", "may not return to how they were", "돌아가지 않을 수 있습니다", "戻らない場合があります"];
+        for lang in Lang::ALL {
+            let star = vocab::star_flair_feature_name(lang);
+            let note = fill(StarText::StarMatchChangeNote, lang, &[("star", star)]);
+            assert!(note.contains(star), "{lang:?} {note}");
+            let timing = star_timing(lang);
+            assert!(timing.contains(not_yet[lang as usize]), "{lang:?} {timing}");
+            assert!(timing.contains(next[lang as usize]), "{lang:?} {timing}");
+            assert!(!promised.iter().any(|p| timing.contains(p)), "{lang:?} {timing}");
+            assert!(timing.contains(vocab::mechanic_name(Mechanic::BaseFlairFloor, lang)), "{timing}");
+            assert!(timing.contains(vocab::mechanic_name(Mechanic::LiveFlairTarget, lang)), "{timing}");
+            assert!(!timing.contains(['{', '}']), "{timing}");
+        }
+        assert!(text(StarText::StarTiming, Lang::En).contains("{floor}"));
+        assert!(text(StarText::StarTiming, Lang::En).contains("{target}"));
     }
 }

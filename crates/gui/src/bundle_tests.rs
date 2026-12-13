@@ -526,12 +526,12 @@ fn zip_reports_drafts_and_background_work_at_snapshot_time() {
     let read = desk.begin_reload().unwrap();
     let both = export(&desk);
     let line = both.lines().nth(2).unwrap();
-    assert!(line.contains("reloading") && line.contains("unsaved") && line.contains("only saved"));
+    assert!(line.contains("being read") && line.contains("unsaved") && line.contains("only saved"));
     desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
     desk.roster.row_note = None;
     let read = desk.begin_reload().unwrap();
     let reading = export(&desk);
-    assert!(reading.contains("reloading") && reading.contains("only saved"), "{reading}");
+    assert!(reading.contains("being read") && reading.contains("only saved"), "{reading}");
     desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
     let _write = desk.plan_set_mode(HeroMode::Observe).unwrap();
     let writing = export(&desk);

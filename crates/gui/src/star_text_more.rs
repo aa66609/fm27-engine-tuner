@@ -1,4 +1,4 @@
-pub(super) const TABLE: [[&str; 5]; 23] = [
+pub(super) const TABLE: [[&str; 5]; 24] = [
     [
         "目前的模式只能在設定檔指定。選任一選項會取代它。",
         "当前模式只能在配置文件中指定。选择任一选项都会替换它。",
@@ -75,6 +75,13 @@ pub(super) const TABLE: [[&str; 5]; 23] = [
         "Compare the same player before and after applying levers.cfg, Star Boost and the hero list.",
         "같은 선수에게 levers.cfg, 스타 부스트, 히어로 명단을 적용하기 전과 후를 비교합니다.",
         "同じ選手について、levers.cfg、スターブースト、ヒーローリストの適用前後を比較します。",
+    ],
+    [
+        "比賽進行中變更{star}，畫面可能與正式紀錄不一致，建議賽後再改；改過設定後，舊比賽的重播可能與賽果不同。",
+        "比赛进行中更改{star}，画面可能与正式记录不一致，建议赛后再改；更改设置后，旧比赛的回放可能与赛果不同。",
+        "Changing {star} during a match may make what you see differ from the official record. We recommend waiting until the match ends. After you change settings, replays of earlier matches may differ from the recorded results.",
+        "경기 중에 {star}를 바꾸면 화면이 공식 기록과 다를 수 있으니 경기 후에 바꾸세요. 설정을 바꾼 뒤에는 이전 경기의 리플레이가 실제 결과와 다를 수 있습니다.",
+        "試合中に{star}を変更すると、画面が公式記録と一致しないことがあるため、試合後に変更してください。設定変更後は、過去の試合のリプレイが結果と異なる場合があります。",
     ],
 ];
 

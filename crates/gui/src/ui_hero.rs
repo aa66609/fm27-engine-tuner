@@ -21,6 +21,10 @@ fn clock(at: SystemTime) -> String {
     format_short_time(secs).rsplit(' ').next().unwrap_or_default().to_owned()
 }
 
+fn note_at_limit(note: &str) -> bool {
+    note.chars().count() >= MAX_HERO_NOTE_CHARS
+}
+
 fn stack(gap: f32) -> Div {
     div().flex_none().flex().flex_col().gap(u(gap))
 }
@@ -321,6 +325,7 @@ impl TunerApp {
         let off = locked || full || !writable;
         let note_error = (!note_fits(&roster.note_input))
             .then(|| fill(HeroText::NoteLimit, self.lang, &[("max", &MAX_HERO_NOTE_CHARS.to_string())]));
+        let at_limit = note_error.is_none() && note_at_limit(&roster.note_input);
         let can_add = !off && matches!(check, UidCheck::Ok(_)) && note_error.is_none();
         let uid_field = HeroField {
             id: "hero-uid".into(),
@@ -377,6 +382,22 @@ impl TunerApp {
             )
             .children(error.map(field_err))
             .children(note_error.map(|message| field_err(message).ml(u(126.))))
+            .when(at_limit, |d| {
+                d.child(note(fill(HeroText::NoteLimit, self.lang, &[("max", &MAX_HERO_NOTE_CHARS.to_string())]), tok::MUTED).ml(u(126.)))
+            })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_limit_hint_shows_once_the_note_reaches_the_cap() {
+        let at = "é".repeat(MAX_HERO_NOTE_CHARS);
+        assert!(!note_at_limit(&"é".repeat(MAX_HERO_NOTE_CHARS - 1)));
+        assert!(note_at_limit(&at));
+        assert!(note_fits(&at));
     }
 }

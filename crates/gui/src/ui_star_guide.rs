@@ -3,7 +3,7 @@ use crate::compare_desk::DossierTab;
 use crate::preview_samples::SAMPLES;
 use crate::preview_vm::{CompareResult, CompareRowKind, CompareValue, sample_tier};
 use crate::star_desk::{CellRef, STAR_TRAITS, StarField, cell_value, live_target_dimmed};
-use crate::star_text::{StarText, field_guide, fill, star_draft_err, text};
+use crate::star_text::{StarText, field_guide, fill, star_draft_err, star_timing, text};
 use crate::star_text_fields::{FieldText, field_label, text as field_text};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_compare::{row_label, sample_name, trait_cell, value_text};
@@ -100,7 +100,7 @@ impl TunerApp {
                         tok::WARN,
                     ))
                 })
-                .when(timing, |d| d.child(note(text(StarText::StarTiming, self.lang).to_owned(), tok::MUTED)))
+                .when(timing, |d| d.child(note(star_timing(self.lang), tok::MUTED)))
         });
         div()
             .flex()

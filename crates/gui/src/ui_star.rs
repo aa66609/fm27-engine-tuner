@@ -105,13 +105,17 @@ impl TunerApp {
                     .items_start()
                     .gap(u(6.))
                     .child(allm_pill(text(StarText::AppliesAllMatches, self.lang)))
-                    .children([StarText::AppliesAllNote, StarText::StarOpponents, StarText::StarExclusions].map(|key| {
-                        div()
-                            .text_size(u(11.))
-                            .line_height(u(16.))
-                            .text_color(c(tok::MUTED))
-                            .child(text(key, self.lang))
-                    })),
+                    .children(
+                        [StarText::AppliesAllNote, StarText::StarOpponents, StarText::StarExclusions]
+                            .map(|key| text(key, self.lang).to_owned())
+                            .into_iter()
+                            .chain([fill(
+                                StarText::StarMatchChangeNote,
+                                self.lang,
+                                &[("star", text(StarText::StarTitle, self.lang))],
+                            )])
+                            .map(|line| div().text_size(u(11.)).line_height(u(16.)).text_color(c(tok::MUTED)).child(line)),
+                    ),
             )
             .into_any_element()
     }

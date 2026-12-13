@@ -13,7 +13,7 @@ macro_rules! deploy_strings {
 deploy_strings! {
     Title => [
         "套用至 Football Manager 27", "应用至 Football Manager 27", "Apply to Football Manager 27",
-        "Football Manager 27에 적용", "Football Manager 27 に反映",
+        "Football Manager 27에 적용", "Football Manager 27 へ反映",
     ],
     HasHeroes => [
         "已有 heroes.cfg", "已有 heroes.cfg", "heroes.cfg exists", "heroes.cfg 있음", "heroes.cfg あり",
@@ -62,6 +62,41 @@ deploy_strings! {
         "게임 폴더의 heroes.cfg가 {time}에 읽은 후 변경되었습니다. 설정을 적용해도 이 파일은 유지됩니다.",
         "ゲームフォルダーの heroes.cfg は {time} の読み込み後に変更されました。設定を適用しても上書きされません。",
     ],
+    HeroesChangedRow => [
+        "不覆蓋 · 檔案在讀取後被改過，名單需要重新讀取",
+        "不覆盖 · 文件在读取后被修改过，名单需要重新读取",
+        "Keep the file. It changed after it was read, so reload the list.",
+        "파일 유지 · 읽은 후 변경되었으므로 명단을 다시 불러와야 합니다.",
+        "上書きなし · 読み込み後に変更されたため、名簿の再読み込みが必要です。",
+    ],
+    HeroesChangedStale => [
+        "這個對話框顯示的是剛讀到的檔案；英雄工作區顯示的仍是先前讀取的內容，請重新讀取。",
+        "此对话框显示的是刚读取的文件；英雄工作区显示的仍是之前读取的内容，请重新读取。",
+        "This dialog shows the file as just read. The Heroes workspace still shows what was read earlier, so reload it.",
+        "이 창에는 방금 읽은 파일이 표시됩니다. 히어로 작업 공간에는 아직 이전에 읽은 내용이 표시되므로 다시 불러오세요.",
+        "このダイアログには読み込んだばかりのファイルが表示されています。ヒーロー画面には以前に読み込んだ内容が表示されたままなので、再読み込みしてください。",
+    ],
+    ApplyNotes => [
+        "會直接覆蓋既有的 levers.cfg。之後改設定會自動重新載入，屬性調校從下一場比賽生效。首次安裝後要重開 FM27 一次。",
+        "会直接覆盖现有的 levers.cfg。之后更改设置会自动重新加载，属性调校从下一场比赛生效。首次安装后需要重启 FM27 一次。",
+        "Overwrites any existing levers.cfg. Later changes reload automatically; attribute tuning applies from the next match. Restart FM27 once after the first install.",
+        "기존 levers.cfg를 덮어씁니다. 이후 변경은 자동으로 다시 불러오며, 능력치 조정은 다음 경기부터 적용됩니다. 최초 설치 후에는 FM27을 한 번 다시 시작하세요.",
+        "既存の levers.cfg は上書きされます。以降の変更は自動で再読み込みされ、能力調整は次の試合から適用されます。初回導入後は FM27 を一度再起動してください。",
+    ],
+    ReloadHeroes => [
+        "重新讀取 heroes.cfg", "重新读取 heroes.cfg", "Reload heroes.cfg",
+        "heroes.cfg 다시 불러오기", "heroes.cfg を再読み込み",
+    ],
+    HeroesNoFolder => [
+        "尚未選擇遊戲資料夾 · 套用時不覆蓋也不建立這個檔案",
+        "尚未选择游戏文件夹 · 应用时不会覆盖或创建此文件",
+        "No game folder selected yet. Applying settings never overwrites or creates this file.",
+        "게임 폴더를 아직 선택하지 않았습니다 · 설정을 적용해도 이 파일을 덮어쓰거나 만들지 않습니다.",
+        "ゲームフォルダー未選択 · 設定を適用してもこのファイルの上書きや作成は行いません。",
+    ],
+    AlwaysHero => [
+        "{mode} · {n} 人", "{mode} · {n} 人", "{mode} · {n} selected", "{mode} · {n}명", "{mode} · {n}人",
+    ],
     HeroesInvalid => [
         "不覆蓋 · 檔案有錯誤，英雄名單目前無法讀取",
         "不覆盖 · 文件有错误，当前无法读取英雄名单",
@@ -88,11 +123,11 @@ deploy_strings! {
         "ヒーロー名簿を保存中です。概要には読み込み時のファイルの内容が表示されます。",
     ],
     HeroesReading => [
-        "正在重新讀取英雄名單，摘要可能會更新。",
-        "正在重新读取英雄名单，摘要可能会更新。",
-        "The hero list is reloading. The summary may change.",
-        "히어로 명단을 다시 읽는 중입니다. 요약이 변경될 수 있습니다.",
-        "ヒーロー名簿を再読み込み中です。概要が更新される場合があります。",
+        "正在讀取英雄名單，摘要可能會更新。",
+        "正在读取英雄名单，摘要可能会更新。",
+        "The hero list is being read. The summary may change.",
+        "히어로 명단을 읽는 중입니다. 요약이 변경될 수 있습니다.",
+        "ヒーロー名簿を読み込み中です。概要が更新される場合があります。",
     ],
     HeroesDraft => [
         "英雄名單有未儲存的修改，摘要只列出已儲存的內容。",
@@ -116,11 +151,11 @@ deploy_strings! {
         "このファイル名はヒーロー名簿とその関連ファイル用です。別の名前で出力してください。",
     ],
     PluginTarget => [
-        "請將 ZIP 存在遊戲的 FM27EngineTuner 外掛資料夾以外的位置。",
-        "请将 ZIP 保存在游戏的 FM27EngineTuner 插件文件夹之外。",
-        "Save the ZIP outside the game's FM27EngineTuner plugin folder.",
-        "게임의 FM27EngineTuner 플러그인 폴더 외부에 ZIP을 저장하세요.",
-        "ゲームの FM27EngineTuner プラグインフォルダーの外に ZIP を保存してください。",
+        "ZIP 不能存放在任何 BepInEx/plugins/FM27EngineTuner 資料夾內。請換個位置。",
+        "ZIP 不能保存在任何 BepInEx/plugins/FM27EngineTuner 文件夹内。请换个位置。",
+        "Save the ZIP outside every BepInEx/plugins/FM27EngineTuner folder.",
+        "ZIP은 BepInEx/plugins/FM27EngineTuner 폴더 안에 저장할 수 없습니다. 다른 위치를 선택하세요.",
+        "ZIP は BepInEx/plugins/FM27EngineTuner フォルダーの中には保存できません。別の場所を選んでください。",
     ],
     ZipBuilt => [
         "已建立 Mod 壓縮包（{n} 個檔案、{kb} KB），可直接分享或解壓縮至 FM27",
@@ -130,19 +165,19 @@ deploy_strings! {
         "Mod ZIP を作成しました（{n}ファイル・{kb} KB）。共有または FM27 へ展開可能",
     ],
     ZipReading => [
-        "匯出時正在重新讀取{hero}名單。", "导出时正在重新读取{hero}名单。",
-        "The {hero} roster was reloading during export.",
-        "내보낼 때 {hero} 명단을 다시 읽는 중이었습니다.", "出力時に{hero}の名簿を再読み込み中でした。",
+        "匯出時正在讀取英雄名單。", "导出时正在读取英雄名单。",
+        "The hero list was being read during export.",
+        "내보낼 때 히어로 명단을 읽는 중이었습니다.", "出力時にヒーロー名簿を読み込み中でした。",
     ],
     ZipWriting => [
-        "匯出時正在儲存{hero}名單。", "导出时正在保存{hero}名单。",
-        "The {hero} roster was being saved during export.",
-        "내보낼 때 {hero} 명단을 저장 중이었습니다.", "出力時に{hero}の名簿を保存中でした。",
+        "匯出時正在儲存英雄名單。", "导出时正在保存英雄名单。",
+        "The hero list was being saved during export.",
+        "내보낼 때 히어로 명단을 저장 중이었습니다.", "出力時にヒーロー名簿を保存中でした。",
     ],
     ZipDraft => [
-        "{hero}名單有未儲存的修改。", "{hero}名单有未保存的修改。",
-        "The {hero} roster has unsaved changes.",
-        "{hero} 명단에 저장하지 않은 변경 사항이 있습니다.", "{hero}の名簿に未保存の変更があります。",
+        "英雄名單有未儲存的修改。", "英雄名单有未保存的修改。",
+        "The hero list has unsaved changes.",
+        "히어로 명단에 저장하지 않은 변경 사항이 있습니다.", "ヒーロー名簿に未保存の変更があります。",
     ],
     ZipSavedOnly => [
         "ZIP 只採用讀取當下已儲存的內容。", "ZIP 只使用读取时已保存的内容。",
@@ -220,6 +255,63 @@ mod tests {
         ] {
             assert_eq!(fill(DeployText::ZipBuilt, lang, &[("n", "6"), ("kb", "77")]), expected);
         }
+    }
+
+    #[test]
+    fn zip_and_deploy_notes_use_one_list_name_and_hold_for_any_read() {
+        let list = ["英雄名單", "英雄名单", "hero list", "히어로 명단", "ヒーロー名簿"];
+        let reread = ["重新", "重新", "reload", "다시", "再読み込み"];
+        for lang in Lang::ALL {
+            let label = |key| fill(key, lang, &[]).to_lowercase();
+            for key in [DeployText::ZipReading, DeployText::ZipWriting, DeployText::ZipDraft] {
+                assert!(label(key).contains(list[lang as usize]), "{lang:?} {key:?}");
+                assert!(!label(key).contains(&hero_text::text(HeroText::Title, lang).to_lowercase()));
+            }
+            for key in [DeployText::ZipReading, DeployText::HeroesReading] {
+                assert!(!label(key).contains(reread[lang as usize]), "{lang:?} {key:?}");
+            }
+            let plugin = label(DeployText::PluginTarget);
+            assert!(plugin.contains("bepinex/plugins/fm27enginetuner"), "{plugin}");
+        }
+        assert!(!text(DeployText::PluginTarget, Lang::ZhTw).contains("遊戲的"));
+        assert!(!text(DeployText::PluginTarget, Lang::En).contains("game's"));
+    }
+
+    #[test]
+    fn apply_notes_say_overwrite_reload_and_restart_once() {
+        let overwrite = ["覆蓋既有的 levers.cfg", "覆盖现有的 levers.cfg", "Overwrites any existing levers.cfg", "기존 levers.cfg를 덮어씁니다", "既存の levers.cfg は上書き"];
+        let reload = ["屬性調校從下一場比賽生效", "属性调校从下一场比赛生效", "attribute tuning applies from the next match", "능력치 조정은 다음 경기부터 적용", "能力調整は次の試合から適用"];
+        let restart = ["重開 FM27 一次", "重启 FM27 一次", "Restart FM27 once", "FM27을 한 번 다시 시작", "FM27 を一度再起動"];
+        for lang in Lang::ALL {
+            let notes = text(DeployText::ApplyNotes, lang);
+            for anchor in [overwrite, reload, restart] {
+                assert!(notes.contains(anchor[lang as usize]), "{lang:?} {notes}");
+            }
+        }
+    }
+
+    #[test]
+    fn stale_note_points_at_the_heroes_workspace_not_this_dialog() {
+        let fresh = ["剛讀到的檔案", "刚读取的文件", "file as just read", "방금 읽은 파일", "読み込んだばかりのファイル"];
+        let workspace = ["英雄工作區", "英雄工作区", "Heroes workspace", "히어로 작업 공간", "ヒーロー画面"];
+        let reload = ["請重新讀取", "请重新读取", "reload", "다시 불러오세요", "再読み込みしてください"];
+        for lang in Lang::ALL {
+            let stale = text(DeployText::HeroesChangedStale, lang);
+            for anchor in [fresh, workspace, reload] {
+                assert!(stale.contains(anchor[lang as usize]), "{lang:?} {stale}");
+            }
+        }
+        assert!(!text(DeployText::HeroesChangedStale, Lang::ZhTw).contains("可能是舊的"));
+    }
+
+    #[test]
+    fn title_matches_the_apply_action_and_zip_rule_reads_as_storage() {
+        for lang in Lang::ALL {
+            let action = vocab::deploy_action(lang).replace("FM27", "Football Manager 27").replace(' ', "");
+            assert_eq!(text(DeployText::Title, lang).replace(' ', ""), action, "{lang:?}");
+        }
+        let plugin = text(DeployText::PluginTarget, Lang::ZhTw);
+        assert!(plugin.contains("不能存放在") && !plugin.contains("不能存在"), "{plugin}");
     }
 
     #[test]

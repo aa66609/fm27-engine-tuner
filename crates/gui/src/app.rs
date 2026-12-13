@@ -948,6 +948,9 @@ impl TunerApp {
                 _ => {}
             }
         }
+        if self.modal.is_some_and(OpenModal::holds_settings) {
+            return;
+        }
         if ctrl && key.eq_ignore_ascii_case("z") {
             if ev.keystroke.modifiers.shift {
                 self.redo(cx);
@@ -1665,7 +1668,7 @@ impl TunerApp {
                     self.set_toast(ToastKind::Success, msg, Some(p));
                 } else {
                     let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
-                    self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), Some(p));
+                    self.set_toast(ToastKind::Warning, format!("{msg}\n{warn_s}"), Some(p));
                 }
             }
             Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir),
@@ -1842,7 +1845,7 @@ impl TunerApp {
                         let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
                         self.set_toast(
                             ToastKind::Warning,
-                            format!("{msg} · {warn_s}"),
+                            format!("{msg}\n{warn_s}"),
                             Some(outcome.plugin_dir),
                         );
                     }
