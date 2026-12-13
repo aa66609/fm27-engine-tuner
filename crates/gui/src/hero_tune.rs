@@ -1,10 +1,44 @@
 use crate::hero_text::{HeroText, fill, pack_name, text};
 use fm27_tuner_core::{
-    HeroArchetype, HeroConfig, HeroPlayerEntry, HeroSaltLockMode, Lang, MAX_SAFE_HERO_DRIB_FLOOR,
+    HeroArchetype, HeroConfig, HeroPlayerEntry, HeroPresetSpec, HeroSaltLockMode, Lang, MAX_SAFE_HERO_DRIB_FLOOR,
     MAX_SAFE_HERO_FLAIR_ROLLED, MAX_SAFE_HERO_FT_FLOOR, MAX_SAFE_HERO_RAW_FLAIR, ResolvedHeroSpec,
     vocab::{self, GameTerm, Mechanic, PlayerTrait},
 };
 use std::collections::BTreeMap;
+
+pub fn clutch_rare_pct(resolved: &ResolvedHeroSpec) -> Option<u8> {
+    let spec = &resolved.spec;
+    (spec.zone_mask != 0 && spec.salt_lock == HeroSaltLockMode::OnBallMod3)
+        .then(|| crate::preview_vm::rare_rate_target_pct(spec.salt_lock_probability(true)))
+}
+
+pub fn preset_card_lines(spec: &HeroPresetSpec, lang: Lang) -> Vec<String> {
+    use TuneField::*;
+    let off = vocab::hero_mode_name(fm27_tuner_core::HeroMode::Off, lang);
+    let band = format!("{} {}–{}", Flair.label(lang), spec.flair_rolled_min, spec.flair_rolled_max);
+    let drib = format!("{} {}", Drib.label(lang), spec.drib_rolled_floor);
+    let base = format!("{} {}", RawFlair.label(lang), spec.raw_flair_floor);
+    let touch = format!("{} {}", Ft.label(lang), spec.ft_rolled_floor);
+    let mut boosts = match spec.salt_lock {
+        HeroSaltLockMode::Off => format!("{} {off}", Salt.label(lang)),
+        HeroSaltLockMode::OnBallMod3 => format!("{} {}%", Rare.label(lang), spec.rare_prob_pct),
+    };
+    if spec.zone_mask != 0 {
+        boosts.push_str(" · ");
+        boosts.push_str(Zone.label(lang));
+    }
+    let traits = if spec.ppm_mask == 0 {
+        format!("{} {off}", Ppm.label(lang))
+    } else {
+        PlayerTrait::ALL
+            .into_iter()
+            .filter(|t| spec.ppm_mask & t.bit() != 0)
+            .map(|t| vocab::player_trait_name(t, lang))
+            .collect::<Vec<_>>()
+            .join(text(HeroText::FieldSeparator, lang))
+    };
+    vec![format!("{band} · {drib}"), format!("{base} · {touch}"), boosts, traits]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TuneField {

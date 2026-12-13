@@ -65,7 +65,6 @@ pub enum StarText {
     PreviewRosterKept,
     PreviewScopeSkipped,
     StarExclusions,
-    HeroPlaceholder,
     OpenStars,
     FieldRange,
     FieldDefault,
@@ -80,7 +79,7 @@ pub enum StarText {
 
 /// All labels and templates in declaration order.
 #[cfg(test)]
-pub const ALL: [StarText; 68] = [
+pub const ALL: [StarText; 67] = [
     StarText::WsAttr,
     StarText::WsStar,
     StarText::WsHero,
@@ -138,7 +137,6 @@ pub const ALL: [StarText; 68] = [
     StarText::PreviewRosterKept,
     StarText::PreviewScopeSkipped,
     StarText::StarExclusions,
-    StarText::HeroPlaceholder,
     StarText::OpenStars,
     StarText::FieldRange,
     StarText::FieldDefault,

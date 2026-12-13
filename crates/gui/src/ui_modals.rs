@@ -26,7 +26,7 @@ impl TunerApp {
             // Subtle click-away backdrop
             let dim_bg = matches!(
                 modal,
-                OpenModal::DeployConfirm(_) | OpenModal::AddMixSource
+                OpenModal::DeployConfirm(_) | OpenModal::AddMixSource | OpenModal::HeroDiscard(_)
             );
             out.push(
                 div()
@@ -54,6 +54,7 @@ impl TunerApp {
                     out.push(self.render_deploy_modal(pending_scope, cx))
                 }
                 OpenModal::AddMixSource => out.push(self.render_add_mix_modal(cx)),
+                OpenModal::HeroDiscard(_) => out.push(self.render_hero_discard(cx)),
             }
         }
 
@@ -105,6 +106,8 @@ impl TunerApp {
                 );
             }
         }
+
+        out.extend(self.render_hero_overlays(cx));
 
         // Toast bar
         if let Some(ref toast) = self.toast {

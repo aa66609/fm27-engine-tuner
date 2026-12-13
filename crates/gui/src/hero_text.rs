@@ -1,3 +1,6 @@
+#[path = "hero_text_more.rs"]
+mod more;
+
 use fm27_tuner_core::{
     HeroArchetype, HeroMode, HeroPresetKind, HeroSaltLockMode, Lang,
     vocab::{self, ClutchTrigger, GameTerm, Mechanic, PlayerTrait},
@@ -95,9 +98,37 @@ hero_text_keys! {
     TuneSkipped,
     TuneRefreshed,
     FolderBusy,
+    SaveOverrides,
+    BackToPreset,
+    SaveNote,
+    StyleHint,
+    CarryHint,
+    ApplyKeeperHint,
+    BaseFlairFloorHint,
+    FlairBandHint,
+    DribFloorHint,
+    TouchFloorHint,
+    RareBoostHint,
+    RareRateHint,
+    ClutchBoostHint,
+    PlayerTraitsHint,
+    DiscardTuneTitle,
+    DrawerSub,
+    UnsavedCount,
+    BusyContext,
+    ConflictContext,
+    MatchChangeNote,
+    NoteHeader,
+    RailOnNote,
+    RailInvalid,
+    Reveal,
+    InvalidHookHead,
+    InvalidZipHead,
+    InvalidZip,
+    ChipInvalid,
 }
 
-const TABLE: [[&str; 5]; ALL.len()] = [
+const TABLE: [[&str; 5]; HeroText::SaveOverrides as usize] = [
     ["英雄模式", "英雄模式", "Hero Mode", "히어로 모드", "ヒーローモード"],
     [
         "開啟後，名單球員在比賽中套用指定預設組。",
@@ -436,7 +467,13 @@ const TABLE: [[&str; 5]; ALL.len()] = [
 ];
 
 pub fn text(key: HeroText, lang: Lang) -> &'static str {
-    TABLE[key as usize][lang as usize]
+    let index = key as usize;
+    let row = if index < TABLE.len() {
+        &TABLE[index]
+    } else {
+        &more::TABLE[index - TABLE.len()]
+    };
+    row[lang as usize]
 }
 
 pub fn pack_name(style: HeroArchetype, lang: Lang) -> &'static str {
@@ -465,6 +502,15 @@ pub fn fill(key: HeroText, lang: Lang, args: &[(&str, &str)]) -> String {
             "player" => vocab::player_id_label(lang),
             "plugin" => vocab::engine_plugin_name(lang),
             "title" => text(HeroText::Title, lang),
+            "star" => vocab::star_flair_feature_name(lang),
+            "on" => vocab::hero_mode_name(HeroMode::On, lang),
+            "inherit" => text(HeroText::Inherit, lang),
+            "pack" => text(HeroText::TraitPack, lang),
+            "on_ball" => text(HeroText::OnBall, lang),
+            "carry" => vocab::player_trait_name(PlayerTrait::RunsWithBallOften, lang),
+            "flair_attr" => vocab::game_term(GameTerm::Flair, lang),
+            "touch" => vocab::game_term(GameTerm::FirstTouch, lang),
+            "traits_lower" => &vocab::game_term(GameTerm::PlayerTraits, lang).to_ascii_lowercase(),
             "traits" => vocab::game_term(GameTerm::PlayerTraits, lang),
             "trait" => vocab::player_trait_name(PlayerTrait::TriesTricks, lang),
             "flair" => vocab::mechanic_name(Mechanic::LiveFlair, lang),
@@ -507,7 +553,7 @@ mod tests {
             assert_eq!(key as usize, index);
             assert_localized(|lang| text(key, lang));
         }
-        assert_eq!(ALL.last(), Some(&HeroText::FolderBusy));
+        assert_eq!(ALL.last(), Some(&HeroText::ChipInvalid));
         assert_eq!(
             fill(HeroText::Removed, Lang::En, &[("uid", "42"), ("name", "{uid}")]),
             "Removed {uid} (Player ID 42)."
@@ -555,3 +601,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hero_text_tests.rs"]
+mod hero_text_tests;

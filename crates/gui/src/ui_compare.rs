@@ -70,7 +70,7 @@ pub(crate) fn trait_cell(tags: &[TraitTag], lang: Lang) -> Div {
 impl TunerApp {
     pub(crate) fn star_preview(&self, id: SampleId) -> CompareResult {
         let paused = self.ws.star.has_invalid_drafts(&self.config.star_flair);
-        compare(&self.ws.compare.input(id), &self.config, None, paused)
+        compare(&self.ws.compare.input(id), &self.config, self.ws.hero.config(), paused)
     }
 
     pub(crate) fn render_star_dossier(&self, cx: &mut Context<Self>) -> AnyElement {

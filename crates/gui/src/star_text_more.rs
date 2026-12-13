@@ -1,4 +1,4 @@
-pub(super) const TABLE: [[&str; 5]; 24] = [
+pub(super) const TABLE: [[&str; 5]; 23] = [
     [
         "目前的模式只能在設定檔指定。選任一選項會取代它。",
         "当前模式只能在配置文件中指定。选择任一选项都会替换它。",
@@ -65,13 +65,6 @@ pub(super) const TABLE: [[&str; 5]; 24] = [
         "Goalkeepers and players with invalid ability values are always skipped.",
         "골키퍼와 능력 수치가 유효하지 않은 선수는 항상 제외됩니다.",
         "ゴールキーパーと能力値に異常がある選手は常に対象外です。",
-    ],
-    [
-        "英雄工作區尚未開放。",
-        "英雄工作区暂未开放。",
-        "The Heroes workspace is not available yet.",
-        "히어로 작업 공간은 아직 사용할 수 없습니다.",
-        "ヒーローのワークスペースはまだ利用できません。",
     ],
     ["到明星工作區查看", "到明星工作区查看", "View in Stars", "스타 작업 공간에서 보기", "スターで確認"],
     ["範圍", "范围", "Range", "범위", "範囲"],

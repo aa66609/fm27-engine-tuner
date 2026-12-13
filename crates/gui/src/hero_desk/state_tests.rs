@@ -322,6 +322,25 @@ fn folder_confirmation_is_atomic_and_old_results_never_follow_a_b_a() {
 }
 
 #[test]
+fn only_error_and_folder_dialogs_capture_input_across_workspaces() {
+    use crate::ui_hero_dialogs::Act;
+
+    let mut desk = loaded("hero_mode off");
+    let job = desk.plan_set_mode(HeroMode::On).unwrap();
+    assert!(desk.modal_close_action().is_none());
+    desk.finish_write(&job, Err(HeroFileError::Busy));
+    assert!(matches!(desk.modal_close_action(), Some(Act::Close)));
+    assert!(desk.close_dialog().is_none());
+    assert!(desk.modal_close_action().is_none());
+
+    desk.roster.uid_input = "7".into();
+    assert!(!desk.change_folder(Path::new("B"), false));
+    assert!(matches!(desk.modal_close_action(), Some(Act::KeepFolder)));
+    assert_eq!(desk.take_folder(), Some(PathBuf::from("B")));
+    assert!(desk.modal_close_action().is_none());
+}
+
+#[test]
 fn pending_input_needs_folder_consent_after_the_dialog_is_closed() {
     for input in 0..3 {
         let mut desk = loaded("hero_player 7 steady # first");
@@ -1307,6 +1326,34 @@ fn a_second_removal_replaces_the_action_only_once_it_succeeds() {
         (restored.players[0].uid, restored.players[0].note.as_deref()),
         (8, Some("new"))
     );
+}
+
+#[test]
+fn removals_in_fresh_desks_for_the_same_folder_have_distinct_ids() {
+    let first = removed_player();
+    let second = removed_player();
+    assert_eq!(first.path(), second.path());
+    assert_ne!(first.roster.removal_id(), second.roster.removal_id());
+}
+
+#[test]
+fn removing_the_same_player_again_after_readd_counts_as_a_new_removal() {
+    let mut desk = removed_player();
+    let first = (desk.roster.removal_id(), desk.roster.last_removed.clone());
+    let job = desk.readd_op().unwrap();
+    let read = desk
+        .finish_write(&job, Ok(success(&job, HeroBackup::Created)))
+        .refresh();
+    desk.finish_read(&read, snapshot("hero_player 7 overload # back", "C"), UNIX_EPOCH);
+    let now = Instant::now();
+    desk.press_remove(7, now);
+    let rm = desk.press_remove(7, now).unwrap();
+    let read = desk
+        .finish_write(&rm, Ok(success(&rm, HeroBackup::Created)))
+        .refresh();
+    desk.finish_read(&read, snapshot("", "D"), UNIX_EPOCH);
+    assert_eq!(desk.roster.last_removed, first.1);
+    assert_ne!(desk.roster.removal_id(), first.0);
 }
 
 #[test]

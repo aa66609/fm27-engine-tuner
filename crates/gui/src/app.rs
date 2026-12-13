@@ -70,6 +70,7 @@ pub enum ActiveDrag {
     DossierScroll,
     RailScroll,
     StarHold(CellRef, StepKind),
+    HeroHold(crate::ui_hero_tune_ctl::HeroStep),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,6 +333,7 @@ pub enum OpenModal {
     DeployConfirm(MatchScope),
     AddMixSource,
     ZoomPopover,
+    HeroDiscard(Option<u32>),
 }
 
 struct ZoomPillTooltip {
@@ -714,7 +716,7 @@ impl TunerApp {
 
     pub(crate) fn cancel_star_hold(&mut self) {
         self.ws.hold_gen = self.ws.hold_gen.wrapping_add(1);
-        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..))) {
+        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..) | ActiveDrag::HeroHold(..))) {
             self.active_drag = None;
         }
     }
@@ -842,6 +844,9 @@ impl TunerApp {
         new_selected_utf16: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) {
+        if self.ws.hero.modal_close_action().is_some() {
+            return;
+        }
         let Some(ref mut ed) = self.editing else {
             return;
         };
@@ -855,7 +860,7 @@ impl TunerApp {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
-        if self.handle_star_keys(ev, window, cx) {
+        if self.handle_hero_modal_keys(ev, cx) || self.handle_star_keys(ev, window, cx) || self.handle_hero_dialog_keys(ev, cx) || self.handle_hero_keys(ev, window, cx) {
             return;
         }
 
@@ -2005,7 +2010,7 @@ impl TunerApp {
                     }
                 }
             }
-            ActiveDrag::StarHold(..) => {}
+            ActiveDrag::StarHold(..) | ActiveDrag::HeroHold(..) => {}
         }
     }
 
@@ -2080,7 +2085,7 @@ impl TunerApp {
         self.cursor_pos = (mx, my);
         let vp = window.viewport_size();
         self.window_size = (vp.width.into(), vp.height.into());
-        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..))) && ev.pressed_button != Some(MouseButton::Left) {
+        if matches!(self.active_drag, Some(ActiveDrag::StarHold(..) | ActiveDrag::HeroHold(..))) && ev.pressed_button != Some(MouseButton::Left) {
             self.cancel_star_hold();
         }
         if let Some(drag) = self.active_drag {

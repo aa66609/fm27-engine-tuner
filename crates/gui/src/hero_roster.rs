@@ -4,6 +4,7 @@ use fm27_tuner_core::{
     HeroConfig, HeroFileError, HeroFileOp, HeroMode, HeroPlayerEntry, HeroPresetKind, Lang,
     MAX_HERO_NOTE_CHARS, apply_to_config, is_reserved_hero_uid,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,6 +108,29 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub fn summary(&self, lang: Lang) -> String {
+        use fm27_tuner_core::vocab;
+
+        let player = |uid: u32| format!("{} {uid}", vocab::player_id_label(lang));
+        let label = |key| text(key, lang);
+        let preset_name = |preset| vocab::hero_preset_name(preset, lang);
+        match self {
+            Self::Add { uid, preset, .. } => {
+                format!("{} {} · {}", label(HeroText::Add), player(*uid), preset_name(*preset))
+            }
+            Self::SetPreset(uid, preset) => format!("{} · {}", player(*uid), preset_name(*preset)),
+            Self::SetNote(uid, ..) => format!("{} · {}", player(*uid), label(HeroText::NoteHeader)),
+            Self::SetMode(mode) => format!("{} · {}", label(HeroText::Title), vocab::hero_mode_name(*mode, lang)),
+            Self::Remove(p) => format!("{} {}", label(HeroText::Remove), player(p.uid)),
+            Self::Readd(p) => format!("{} {}", label(HeroText::Readd), player(p.uid)),
+            Self::Tune(draft) => {
+                let fields = draft.changed_fields().iter().map(|f| f.label(lang)).collect::<Vec<_>>();
+                let fields = fields.join(label(HeroText::FieldSeparator));
+                format!("{} · {} · {fields}", label(HeroText::Tune), player(draft.uid()))
+            }
+        }
+    }
+
     pub fn apply(&self, config: &mut HeroConfig, lang: Lang) -> Result<(), HeroFileError> {
         let op = match self {
             Self::Tune(draft) => {
@@ -183,9 +207,14 @@ pub struct RosterUi {
     pub last_removed: Option<RemovedInfo>,
     pub menu: Option<PresetMenu>,
     pub(crate) tune: Option<TuneDraft>,
+    removal_id: u64,
 }
 
 impl RosterUi {
+    pub fn removal_id(&self) -> u64 {
+        self.removal_id
+    }
+
     pub fn disarm(&mut self) {
         self.armed = None;
     }
@@ -209,7 +238,9 @@ impl RosterUi {
             }
             Edit::Tune(_) => self.tune.iter_mut().for_each(TuneDraft::discard),
             Edit::Remove(player) => {
+                static NEXT_REMOVAL_ID: AtomicU64 = AtomicU64::new(1);
                 self.row_note.take_if(|(id, _)| *id == player.uid);
+                self.removal_id = NEXT_REMOVAL_ID.fetch_add(1, Ordering::Relaxed);
                 self.last_removed = (!is_reserved_hero_uid(player.uid)).then(|| player.clone());
             }
             Edit::Readd(_) | Edit::SetPreset(..) | Edit::SetMode(_) => {}

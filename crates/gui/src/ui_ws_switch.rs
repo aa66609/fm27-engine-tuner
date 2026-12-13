@@ -1,6 +1,8 @@
 use crate::app::{OpenModal, TunerApp};
+use crate::hero_file_view::DeskFile;
 use crate::star_text::{StarText, text};
-use crate::tokens::{c, tok, u};
+use crate::tokens::{FONT_MONO, c, tok, u};
+use fm27_tuner_core::HeroMode;
 use crate::ui_kit::ring;
 use crate::ws::Workspace;
 use gpui::{
@@ -21,22 +23,9 @@ impl TunerApp {
                 self.render_star_dossier(cx),
             ],
             Workspace::Hero => [
-                rail_frame().child(self.render_rail_head(cx)).into_any_element(),
-                bench_frame()
-                    .child(
-                        div()
-                            .text_size(u(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(text(StarText::WsHero, self.lang)),
-                    )
-                    .child(
-                        div()
-                            .text_size(u(12.))
-                            .text_color(c(tok::MUTED))
-                            .child(text(StarText::HeroPlaceholder, self.lang)),
-                    )
-                    .into_any_element(),
-                dossier_frame().into_any_element(),
+                self.render_hero_rail(cx),
+                self.render_hero_bench(cx),
+                self.render_hero_drawer(cx),
             ],
         }
     }
@@ -135,11 +124,31 @@ impl TunerApp {
             .flex()
             .gap(u(2.))
             .children(Workspace::ALL.into_iter().map(|target| match target {
-                Workspace::Attr => self.render_ws_segment(target, StarText::WsAttr, None, cx),
-                Workspace::Star => self.render_ws_segment(target, StarText::WsStar, Some(star_dot), cx),
-                Workspace::Hero => self.render_ws_segment(target, StarText::WsHero, Some(tok::GHOST), cx),
+                Workspace::Attr => self.render_ws_segment(target, StarText::WsAttr, None, None, cx),
+                Workspace::Star => self.render_ws_segment(target, StarText::WsStar, Some(star_dot), None, cx),
+                Workspace::Hero => {
+                    let (dot, count) = self.hero_ws_badge();
+                    self.render_ws_segment(target, StarText::WsHero, Some(dot), count, cx)
+                }
             }))
             .into_any_element()
+    }
+
+    fn hero_ws_badge(&self) -> (u32, Option<String>) {
+        let desk = &self.ws.hero;
+        match (desk.file(), desk.config()) {
+            (DeskFile::Invalid(_) | DeskFile::SavedInvalid(_), _) => (tok::ERR, Some("!".into())),
+            (_, Some(cfg)) => {
+                let dot = match cfg.mode {
+                    HeroMode::Off => tok::GHOST,
+                    HeroMode::Observe => tok::ROLL,
+                    HeroMode::On => tok::PRIMARY,
+                };
+                (dot, Some(cfg.players.len().to_string()))
+            }
+            (DeskFile::Missing, None) => (tok::GHOST, Some("0".into())),
+            _ => (tok::GHOST, None),
+        }
     }
 
     fn render_ws_segment(
@@ -147,6 +156,7 @@ impl TunerApp {
         target: Workspace,
         label: StarText,
         dot: Option<u32>,
+        count: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on = self.ws.active == target;
@@ -180,6 +190,14 @@ impl TunerApp {
             }))
             .children(dot.map(|col| div().flex_none().w(u(6.)).h(u(6.)).rounded(u(999.)).bg(c(col))))
             .child(text(label, self.lang))
+            .children(count.map(|n| {
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(u(10.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(c(tok::SUBTLE))
+                    .child(n)
+            }))
             .into_any_element()
     }
 }
