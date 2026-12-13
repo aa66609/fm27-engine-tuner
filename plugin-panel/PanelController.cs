@@ -186,7 +186,6 @@ public sealed partial class PanelRuntime
 
         if (_hookState != null && _hookState.Disabled)
         {
-            ReleaseInputBlock();
             if (!_notifiedHookDisabled)
             {
                 _notifiedHookDisabled = true;
@@ -235,9 +234,8 @@ public sealed partial class PanelRuntime
                 _pickCompareViews.BlurSearchField();
                 _searchFocused = false;
                 ReleaseInputBlock();
-                return;
             }
-            if (_hotkey.IsTextInputKey()) return;
+            return;
         }
         if (_hotkey.WasPressedThisFrame(kb))
         {
@@ -273,7 +271,9 @@ public sealed partial class PanelRuntime
     {
         _isOpen = false;
         _isCapturingHotkey = false;
+        _focusSearchNext = false;
         _searchFocused = false;
+        _pickCompareViews.BlurSearchField();
         ReleaseInputBlock();
         if (_shell != null && DailySceneGate.IsIl2CppAlive(_shell.Root))
         {
