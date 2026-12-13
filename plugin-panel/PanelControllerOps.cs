@@ -91,7 +91,12 @@ public sealed partial class PanelRuntime
             (_i18n.T("panel.tab.compare"), _activeTab == PanelTab.Compare, true, (Action)(() => SwitchTab(PanelTab.Compare))),
             (_i18n.T("panel.tab.settings"), _activeTab == PanelTab.Settings, true, (Action)(() => SwitchTab(PanelTab.Settings))),
         }));
-        var searchBtn = PanelStyles.MakeIconBoxButton("search", () => { _focusSearchNext = true; SwitchTab(PanelTab.Pick); }, true, true);
+        var searchBtn = PanelStyles.MakeIconBoxButton("search", () =>
+        {
+            if (_activeTab == PanelTab.Pick && _pickCompareViews.FocusSearchField()) return;
+            _focusSearchNext = true;
+            SwitchTab(PanelTab.Pick);
+        }, true, true);
         searchBtn.tooltip = _i18n.T("panel.search");
         searchBtn.style.marginLeft = 8;
         _shell.TabsHost.Add(searchBtn);

@@ -91,6 +91,7 @@ function Get-Fm27PanelCscReferencePaths {
         @("BepInEx", "interop", "SI.Bindable.Reference.Core.dll"),
         @("BepInEx", "interop", "SI.Input.dll"),
         @("BepInEx", "interop", "SI.UI.dll"),
+        @("BepInEx", "interop", "FM.Input.dll"),
         @("BepInEx", "interop", "FM.UI.dll"),
         @("BepInEx", "interop", "FM.Match.dll")
     )

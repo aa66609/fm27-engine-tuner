@@ -28,9 +28,18 @@ public sealed class PickAndCompareViews
         field.style.flexGrow = 1;
         PanelStyles.StyleDarkTextField(field);
         field.SetValueWithoutNotify(st.SearchQuery);
-        field.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(_ => act.SetSearchFocused(true)));
-        field.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(_ => act.SetSearchFocused(false)));
-        field.RegisterCallback<DetachFromPanelEvent>((Action<DetachFromPanelEvent>)(_ => act.SetSearchFocused(false)));
+        field.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(_ =>
+        {
+            if (DailySceneGate.IsIl2CppAlive(_pickSearchField) && _pickSearchField!.Pointer == field.Pointer) act.SetSearchFocused(true);
+        }));
+        field.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(_ =>
+        {
+            if (DailySceneGate.IsIl2CppAlive(_pickSearchField) && _pickSearchField!.Pointer == field.Pointer) act.SetSearchFocused(false);
+        }));
+        field.RegisterCallback<DetachFromPanelEvent>((Action<DetachFromPanelEvent>)(_ =>
+        {
+            if (DailySceneGate.IsIl2CppAlive(_pickSearchField) && _pickSearchField!.Pointer == field.Pointer) act.SetSearchFocused(false);
+        }));
         field.RegisterCallback<ChangeEvent<string>>((Action<ChangeEvent<string>>)(ev => act.SetSearchQuery(ev.newValue ?? string.Empty)));
         searchWrap.Add(field);
         _pickSearchField = field;
@@ -58,12 +67,24 @@ public sealed class PickAndCompareViews
         return root;
     }
 
-    public void FocusSearchField()
+    public bool FocusSearchField()
     {
-        if (_pickSearchField != null && _pickSearchField.panel != null)
+        if (!DailySceneGate.IsIl2CppAlive(_pickSearchField) || _pickSearchField!.panel == null) return false;
+        _pickSearchField.Focus();
+        return true;
+    }
+
+    public void BlurSearchField()
+    {
+        if (!DailySceneGate.IsIl2CppAlive(_pickSearchField) || _pickSearchField!.panel == null) return;
+        try
         {
-            _pickSearchField.Focus();
+            VisualElement? inner = UQueryExtensions.Q(_pickSearchField, (string?)null, "unity-text-field__input")
+                ?? UQueryExtensions.Q(_pickSearchField, (string?)null, "unity-base-text-field__input");
+            if (DailySceneGate.IsIl2CppAlive(inner)) inner!.Blur();
+            _pickSearchField.Blur();
         }
+        catch { }
     }
 
     public bool RefreshPickResults(PanelStateView st, PanelViewActions act)

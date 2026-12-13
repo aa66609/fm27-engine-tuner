@@ -5,7 +5,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using BepInEx.Configuration;
 using BepInEx.Logging;
-using SI.Input;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UIElements;
@@ -18,7 +17,6 @@ public sealed partial class PanelRuntime
     private const float PollIntervalSeconds = 0.45f;
     private const float ClosedRefreshIntervalSeconds = 1.5f;
     private const float ArmedRemoveSeconds = 3.0f;
-    private const string InputRequesterKey = "FM27EngineTuner.Panel.Search";
 
     private MonoBehaviour? _host;
     private ManualLogSource? _log;
@@ -33,6 +31,7 @@ public sealed partial class PanelRuntime
     private readonly HeroesAndEditViews _heroesViews = new();
     private readonly PickAndCompareViews _pickCompareViews = new();
     private readonly SettingsView _settingsView = new();
+    private readonly PanelInputBlocker _inputBlocker = new();
     private readonly ConcurrentQueue<Action> _mainQueue = new();
     private readonly HashSet<uint> _notifiedMissingUids = new();
 
@@ -229,7 +228,17 @@ public sealed partial class PanelRuntime
             return;
         }
 
-        if (_searchFocused) return;
+        if (_searchFocused)
+        {
+            if (kb.escapeKey.wasPressedThisFrame)
+            {
+                _pickCompareViews.BlurSearchField();
+                _searchFocused = false;
+                ReleaseInputBlock();
+                return;
+            }
+            if (_hotkey.IsTextInputKey()) return;
+        }
         if (_hotkey.WasPressedThisFrame(kb))
         {
             TogglePanel();
@@ -317,6 +326,8 @@ public sealed partial class PanelRuntime
 
     private void DetachOverlay()
     {
+        _searchFocused = false;
+        ReleaseInputBlock();
         if (_shell != null)
         {
             try { if (DailySceneGate.IsIl2CppAlive(_shell.Root)) _shell.Root.RemoveFromHierarchy(); } catch { }
@@ -402,25 +413,7 @@ public sealed partial class PanelRuntime
         }
     }
 
-    private void AcquireInputBlock()
-    {
-        try
-        {
-            if (!DailySceneGate.IsUnityAlive(_host)) return;
-            SI.Input.InputManager? mgr = SI.Input.InputManager.Exists() ? SI.Input.InputManager.Instance : null;
-            if (DailySceneGate.IsUnityAlive(mgr)) mgr!.BlockInput(new InputRequestKey(_host!, InputRequesterKey));
-        }
-        catch { }
-    }
+    private void AcquireInputBlock() => _inputBlocker.Acquire(_host);
 
-    private void ReleaseInputBlock()
-    {
-        try
-        {
-            if (!DailySceneGate.IsUnityAlive(_host)) return;
-            SI.Input.InputManager? mgr = SI.Input.InputManager.Exists() ? SI.Input.InputManager.Instance : null;
-            if (DailySceneGate.IsUnityAlive(mgr)) mgr!.RemoveAllInputBlockRequestsFromRequester(_host!);
-        }
-        catch { }
-    }
+    private void ReleaseInputBlock() => _inputBlocker.Release(_host);
 }

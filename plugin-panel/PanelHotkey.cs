@@ -37,6 +37,9 @@ public readonly struct PanelHotkeyBinding
         return hasCtrl == Ctrl && hasAlt == Alt && hasShift == Shift;
     }
 
+    public bool IsTextInputKey() =>
+        !Ctrl && !Alt && ((Key >= Key.A && Key <= Key.Z) || (Key >= Key.Digit0 && Key <= Key.Digit9) || Key == Key.Backquote);
+
     public bool IsKnownModConflict()
     {
         if (!Ctrl && !Alt && !Shift && (Key == Key.F8 || Key == Key.F9 || Key == Key.F10))

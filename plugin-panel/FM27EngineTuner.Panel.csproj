@@ -40,6 +40,7 @@
     <Reference Include="SI.Bindable.Reference.Core"><HintPath>$(FM27InteropDir)\SI.Bindable.Reference.Core.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="SI.Input"><HintPath>$(FM27InteropDir)\SI.Input.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="SI.UI"><HintPath>$(FM27InteropDir)\SI.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FM.Input"><HintPath>$(FM27InteropDir)\FM.Input.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="FM.UI"><HintPath>$(FM27InteropDir)\FM.UI.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="FM.Match"><HintPath>$(FM27InteropDir)\FM.Match.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
