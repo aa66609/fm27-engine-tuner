@@ -273,6 +273,9 @@ fn every_miss_key_change_rescans_once() {
         };
         pair(&mut game, &cfg);
         set_tick(&mut game.m, 2);
+        game.visit(&cfg);
+        assert_eq!(visits(), (0, 0));
+        set_tick(&mut game.m, 1);
         pair(&mut game, &cfg);
         game.m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&99u32.to_le_bytes());
         pair(&mut game, &cfg);

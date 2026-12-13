@@ -1,6 +1,6 @@
 use crate::app::{OpenModal, TunerApp};
 use crate::hero_desk::HeroModal;
-use crate::hero_feedback::{HeroDialog, HeroToast};
+use crate::hero_feedback::{HeroDialog, HeroToast, bump_hero_toast_gen_if_idle};
 use crate::hero_file_view::HERO_WRITE_TIMEOUT;
 use crate::hero_roster::Edit;
 use crate::hero_text::{HeroText, fill, text};
@@ -156,10 +156,15 @@ impl TunerApp {
                 }
                 None
             }
-            Act::Dismiss(i) if matches!(desk.feedback.toasts.get(i), Some(HeroToast::Removed(_))) => desk.clear_readd(),
+            Act::Dismiss(i) if matches!(desk.feedback.toasts.get(i), Some(HeroToast::Removed(_))) => {
+                let read = desk.clear_readd();
+                bump_hero_toast_gen_if_idle(&mut self.hero_toast_gen, &desk.feedback.toasts);
+                read
+            }
             Act::Dismiss(i) => {
                 if i < desk.feedback.toasts.len() {
                     desk.feedback.toasts.remove(i);
+                    bump_hero_toast_gen_if_idle(&mut self.hero_toast_gen, &desk.feedback.toasts);
                 }
                 None
             }
@@ -200,9 +205,6 @@ impl TunerApp {
         let desk = &self.ws.hero;
         let lang = self.lang;
         let mut out = Vec::new();
-        if !desk.feedback.toasts.is_empty() {
-            out.push(self.render_hero_toasts(cx));
-        }
         let view = match (&desk.feedback.dialog, &desk.pending_folder) {
             (Some(dialog), _) => Some(self.hero_dialog_view(dialog)),
             (None, Some(_)) => Some(DialogView {

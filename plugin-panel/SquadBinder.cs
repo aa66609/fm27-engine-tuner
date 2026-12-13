@@ -98,13 +98,13 @@ public sealed class SquadBinder : IDisposable
         try
         {
             PanelManager? mgr = PanelManager.Exists() ? PanelManager.Instance : null;
-            if (mgr == null) return;
+            if (!DailySceneGate.IsUnityAlive(mgr)) return;
             var openList = new Il2CppSystem.Collections.Generic.List<SI.Bindable.Panel>();
-            mgr.GetAllOpenPanels(openList);
+            mgr!.GetAllOpenPanels(openList);
             for (int i = 0; i < openList.Count; i++)
             {
                 SI.Bindable.Panel? panel = openList[i];
-                if (panel == null || !panel.IsVisible) continue;
+                if (!DailySceneGate.IsIl2CppAlive(panel) || !panel!.IsVisible) continue;
                 if (!IsPlayerReportPanel(panel.PanelID)) continue;
                 if (_viewPanelIdent == panel.Identifier && _viewRootBinds.Count > 0) return;
                 AttachViewingKey(panel.Identifier, panel.Key);
@@ -146,6 +146,10 @@ public sealed class SquadBinder : IDisposable
         SquadBindingHelpers.ReleaseBindings(_bindings, _squadRootBinds, _squadTempKeys);
         ClearViewingSubscription();
         UnhookPanelEvents();
+        _slots.Clear();
+        _squad.Clear();
+        _byUid.Clear();
+        _hasAttemptedLoad = false;
         _bindings = null;
     }
 
@@ -355,13 +359,13 @@ public sealed class SquadBinder : IDisposable
         try
         {
             PanelManager? mgr = PanelManager.Exists() ? PanelManager.Instance : null;
-            if (mgr == null) return;
+            if (!DailySceneGate.IsUnityAlive(mgr)) return;
             _openHandler = DelegateSupport.ConvertDelegate<PanelManager.PanelOpeningDelegate>(
                 (Action<PanelID, uint, Bindings.Key, RebindMethod>)OnPanelOpening);
             _closeHandler = DelegateSupport.ConvertDelegate<PanelManager.PanelClosedDelegate>(
                 (Action<PanelID, uint>)OnPanelClosed);
-            if (_openHandler != null) mgr.add_OnPanelOpening(_openHandler);
-            if (_closeHandler != null) mgr.add_OnPanelClosed(_closeHandler);
+            if (_openHandler != null) mgr!.add_OnPanelOpening(_openHandler);
+            if (_closeHandler != null) mgr!.add_OnPanelClosed(_closeHandler);
             _panelEventsHooked = true;
         }
         catch
@@ -375,10 +379,10 @@ public sealed class SquadBinder : IDisposable
         try
         {
             PanelManager? mgr = PanelManager.Exists() ? PanelManager.Instance : null;
-            if (mgr != null)
+            if (DailySceneGate.IsUnityAlive(mgr))
             {
-                if (_openHandler != null) mgr.remove_OnPanelOpening(_openHandler);
-                if (_closeHandler != null) mgr.remove_OnPanelClosed(_closeHandler);
+                if (_openHandler != null) mgr!.remove_OnPanelOpening(_openHandler);
+                if (_closeHandler != null) mgr!.remove_OnPanelClosed(_closeHandler);
             }
         }
         catch
@@ -406,8 +410,15 @@ public sealed class SquadBinder : IDisposable
 
     private static bool IsPlayerReportPanel(PanelID? pid)
     {
-        if (pid == null) return false;
-        if (pid.ID == PlayerReportPanelId) return true;
-        return string.Equals(pid.name, "PlayerReport", StringComparison.OrdinalIgnoreCase);
+        if (!DailySceneGate.IsUnityAlive(pid)) return false;
+        try
+        {
+            if (pid!.ID == PlayerReportPanelId) return true;
+            return string.Equals(pid.name, "PlayerReport", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

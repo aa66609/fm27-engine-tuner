@@ -8,7 +8,7 @@ namespace FM27EngineTuner.Panel;
 
 public static class PanelStyles
 {
-    public static readonly Color Glass = new(11f / 255f, 21f / 255f, 16f / 255f, 0.92f);
+    public static readonly Color Glass = new(11f / 255f, 21f / 255f, 16f / 255f, 1f);
     public static readonly Color Raised = new(1f, 1f, 1f, 0.055f);
     public static readonly Color RaisedOpen = new(1f, 1f, 1f, 0.09f);
     public static readonly Color Track = new(1f, 1f, 1f, 0.07f);
@@ -75,9 +75,11 @@ public static class PanelStyles
     public static Label MakeLabel(string text, float size, Color color, bool bold = false, bool wrap = false)
     {
         var lbl = new Label(text);
+        PanelFonts.Apply(lbl);
         lbl.style.fontSize = size;
         lbl.style.color = color;
-        lbl.style.unityFontStyleAndWeight = bold ? FontStyle.Bold : FontStyle.Normal;
+        lbl.style.unityFontStyleAndWeight = FontStyle.Normal;
+        if (bold) PanelFonts.ApplyEmphasis(lbl);
         lbl.style.whiteSpace = wrap ? WhiteSpace.Normal : WhiteSpace.NoWrap;
         lbl.style.marginTop = 0;
         lbl.style.marginBottom = 0;
@@ -85,6 +87,13 @@ public static class PanelStyles
         lbl.style.marginRight = 0;
         SetPadding(lbl, 0, 0);
         return lbl;
+    }
+
+    public static void ApplyEllipsis(Label lbl)
+    {
+        lbl.style.overflow = Overflow.Hidden;
+        lbl.style.textOverflow = TextOverflow.Ellipsis;
+        lbl.style.minWidth = 0;
     }
 
     public static VisualElement MakeIcon(string iconName, float size, Color tint)
@@ -117,13 +126,16 @@ public static class PanelStyles
     {
         var btn = new Button();
         ResetButton(btn);
+        PanelFonts.Apply(btn);
         btn.text = text;
         btn.SetEnabled(enabled);
+        btn.style.flexShrink = 0;
+        btn.style.whiteSpace = WhiteSpace.NoWrap;
         btn.style.height = small ? 26 : 32;
         SetPadding(btn, 0, small ? 10 : 14);
-        SetRadius(btn, 999);
+        SetRadius(btn, small ? 13 : 16);
         btn.style.fontSize = small ? 12 : 12.5f;
-        btn.style.unityFontStyleAndWeight = FontStyle.Bold;
+        PanelFonts.ApplyEmphasis(btn);
         btn.style.unityTextAlign = TextAnchor.MiddleCenter;
         if (primary)
         {
@@ -152,21 +164,100 @@ public static class PanelStyles
     {
         var btn = new Button();
         ResetButton(btn);
+        PanelFonts.Apply(btn);
         btn.text = glyph;
         btn.SetEnabled(enabled);
         float sz = small ? 28 : 34;
         btn.style.width = sz;
         btn.style.height = sz;
         btn.style.flexShrink = 0;
-        SetRadius(btn, 999);
+        SetRadius(btn, sz * 0.5f);
         btn.style.backgroundColor = Raised;
         SetBorder(btn, 1, enabled ? LineStrong : Line);
         btn.style.color = enabled ? Ink : Subtle;
         btn.style.fontSize = small ? 14 : 15;
-        btn.style.unityFontStyleAndWeight = FontStyle.Bold;
+        PanelFonts.ApplyEmphasis(btn);
         btn.style.unityTextAlign = TextAnchor.MiddleCenter;
         BindClick(btn, onClick);
         return btn;
+    }
+
+    public static Button MakeIconBoxButton(string iconName, Action onClick, bool small = true, bool enabled = true)
+    {
+        var btn = new Button();
+        ResetButton(btn);
+        btn.SetEnabled(enabled);
+        float sz = small ? 28 : 34;
+        btn.style.width = sz;
+        btn.style.height = sz;
+        btn.style.flexShrink = 0;
+        btn.style.alignItems = Align.Center;
+        btn.style.justifyContent = Justify.Center;
+        SetRadius(btn, sz * 0.5f);
+        btn.style.backgroundColor = Raised;
+        SetBorder(btn, 1, enabled ? LineStrong : Line);
+        btn.Add(MakeIcon(iconName, small ? 13 : 15, enabled ? Ink : Subtle));
+        BindClick(btn, onClick);
+        return btn;
+    }
+
+    public static void StyleDarkTextField(TextField field)
+    {
+        PanelFonts.Apply(field);
+        field.style.unityFontStyleAndWeight = FontStyle.Normal;
+        field.style.marginTop = 0;
+        field.style.marginBottom = 0;
+        field.style.marginLeft = 0;
+        field.style.marginRight = 0;
+        VisualElement? input = UQueryExtensions.Q(field, (string?)null, "unity-text-field__input")
+            ?? UQueryExtensions.Q(field, (string?)null, "unity-base-text-field__input");
+        if (!DailySceneGate.IsIl2CppAlive(input)) return;
+        PanelFonts.Apply(input);
+        input!.style.unityFontStyleAndWeight = FontStyle.Normal;
+        input.style.backgroundColor = RaisedOpen;
+        input.style.color = Ink;
+        input.style.fontSize = 12.5f;
+        input.style.height = 30;
+        input.style.unityTextAlign = TextAnchor.MiddleLeft;
+        SetPadding(input, 4, 10);
+        SetRadius(input, 8);
+        SetBorder(input, 1, LineStrong);
+    }
+
+    public static void StyleDarkScrollView(ScrollView scroll)
+    {
+        scroll.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
+        Scroller? vs = scroll.verticalScroller;
+        if (!DailySceneGate.IsIl2CppAlive(vs)) return;
+        vs!.style.width = 8;
+        vs.style.backgroundColor = Color.clear;
+        SetBorder(vs, 0, Color.clear);
+        if (DailySceneGate.IsIl2CppAlive(vs.lowButton)) vs.lowButton.style.display = DisplayStyle.None;
+        if (DailySceneGate.IsIl2CppAlive(vs.highButton)) vs.highButton.style.display = DisplayStyle.None;
+        if (DailySceneGate.IsIl2CppAlive(vs.slider))
+        {
+            vs.slider.style.width = 8;
+            vs.slider.style.marginTop = 4;
+            vs.slider.style.marginBottom = 4;
+            VisualElement? tracker = UQueryExtensions.Q(vs.slider, (string?)null, "unity-base-slider__tracker");
+            if (DailySceneGate.IsIl2CppAlive(tracker))
+            {
+                tracker!.style.backgroundColor = Track;
+                SetBorder(tracker, 0, Color.clear);
+                SetRadius(tracker, 3);
+                tracker.style.left = 1;
+                tracker.style.right = 1;
+            }
+            VisualElement? dragger = UQueryExtensions.Q(vs.slider, (string?)null, "unity-base-slider__dragger");
+            if (DailySceneGate.IsIl2CppAlive(dragger))
+            {
+                dragger!.style.backgroundColor = LineStrong;
+                SetBorder(dragger, 0, Color.clear);
+                SetRadius(dragger, 3);
+                dragger.style.width = 6;
+                dragger.style.left = 1;
+            }
+        }
     }
 
     public static VisualElement MakeChip(string text, Color bg, Color fg)
@@ -174,9 +265,11 @@ public static class PanelStyles
         var chip = new VisualElement();
         chip.style.flexDirection = FlexDirection.Row;
         chip.style.alignItems = Align.Center;
+        chip.style.alignSelf = Align.FlexStart;
+        chip.style.flexShrink = 0;
         chip.style.height = 20;
         SetPadding(chip, 0, 8);
-        SetRadius(chip, 999);
+        SetRadius(chip, 10);
         chip.style.backgroundColor = bg;
         chip.Add(MakeLabel(text, 11, fg, true));
         return chip;
@@ -191,7 +284,7 @@ public static class PanelStyles
         track.style.flexDirection = FlexDirection.Row;
         track.style.flexGrow = 1;
         track.style.backgroundColor = Track;
-        SetRadius(track, 999);
+        SetRadius(track, small ? 15 : 17);
         SetPadding(track, 3, 3);
 
         for (int i = 0; i < items.Length; i++)
@@ -199,13 +292,14 @@ public static class PanelStyles
             var item = items[i];
             var btn = new Button();
             ResetButton(btn);
+            PanelFonts.Apply(btn);
             btn.text = item.Label;
             btn.SetEnabled(item.Enabled);
             btn.style.flexGrow = 1;
             btn.style.flexBasis = 0;
             btn.style.height = small ? 24 : 28;
             SetPadding(btn, 0, 6);
-            SetRadius(btn, 999);
+            SetRadius(btn, small ? 12 : 14);
             btn.style.fontSize = small ? 12 : 12.5f;
             btn.style.unityTextAlign = TextAnchor.MiddleCenter;
             if (i > 0) btn.style.marginLeft = 2;
@@ -213,7 +307,7 @@ public static class PanelStyles
             {
                 btn.style.backgroundColor = accentActive ? Accent : Ink;
                 btn.style.color = accentActive ? AccentInk : ToastInk;
-                btn.style.unityFontStyleAndWeight = FontStyle.Bold;
+                PanelFonts.ApplyEmphasis(btn);
             }
             else
             {
@@ -268,7 +362,7 @@ public static class PanelStyles
         var circle = new VisualElement();
         circle.style.width = 48;
         circle.style.height = 48;
-        SetRadius(circle, 999);
+        SetRadius(circle, 24);
         circle.style.backgroundColor = Raised;
         circle.style.alignItems = Align.Center;
         circle.style.justifyContent = Justify.Center;

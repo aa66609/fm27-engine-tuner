@@ -23,17 +23,19 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fm27_tuner_core::{MAX_SAFE_STAR_FLAIR_ROLLED, StarFlairConfig};
+use fm27_tuner_core::StarFlairConfig;
 #[cfg(test)]
-use fm27_tuner_core::{MAX_SAFE_STAR_EFF_FLAIR, PPM_BIT_PMTT};
+use fm27_tuner_core::{MAX_SAFE_STAR_EFF_FLAIR, MAX_SAFE_STAR_FLAIR_ROLLED, PPM_BIT_PMTT};
 
 use crate::logger::{self, Logger};
+use crate::match_cache::{self, ptr_plausible};
 use crate::star_gate::StarTier;
-#[cfg(windows)]
-use crate::win32;
 
 pub(crate) mod match_layout;
+pub(crate) mod math;
+mod scan;
 pub use match_layout::*;
+pub use math::splitmix64;
 
 static PRESSING_CALLS: AtomicU64 = AtomicU64::new(0);
 static PRESSING_BOOSTS: AtomicU64 = AtomicU64::new(0);
@@ -57,22 +59,6 @@ pub fn live_flair_stats() -> LiveFlairStats {
     }
 }
 
-#[inline]
-pub fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
-}
-
-/// Pure, stateless, event-driven In-match live flair boost evaluator for a single `MATCH_PLAYER`.
-///
-/// - Fires ONLY when `eff_cur` was freshly computed by vanilla `0x1800351b0` (`1..=50`)
-///   and is strictly below `target_eff` (`<= 100`).
-/// - Subsequent ticks see `eff_cur == target_eff` (or `> 50`) and return `None` in O(1),
-///   guaranteeing zero double-scaling even when both pressing and commentary hooks are installed!
-/// - Rescales `Flair_rolled` using `old_max = eff_cur.max(1) + 2` (preserving vanilla's
-///   training-bonus ceiling) + deterministic `splitmix64` jitter, hard-clamped to `<= 105`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_live_flair_boost(
     cfg: &StarFlairConfig,
@@ -90,59 +76,61 @@ pub fn compute_live_flair_boost(
     team_idx: usize,
     slot_idx: usize,
 ) -> Option<(StarTier, i32, i32)> {
-    if !matches!(status, 1 | 4 | 7) {
-        return None;
-    }
-    let (tier, target_eff) = cfg
-        .select_live(gk_pos, flair_signed, ppm, ca, pa, current_rep)
-        .ok()?;
-    if eff_cur <= 0 || eff_cur > 50 || eff_cur >= target_eff {
-        return None;
-    }
-
-    let old_max = (eff_cur.max(1) + 2) as i64;
-    let new_max = (target_eff + 1).min(MAX_SAFE_STAR_FLAIR_ROLLED) as i64;
-    let clamped_rolled = rolled_cur.clamp(0, old_max as i32) as i64;
-    let base_scaled = (clamped_rolled * new_max) / old_max;
-
-    let h = splitmix64(
-        ((match_seed as u64) << 32)
-            ^ (((last_refresh_tick as u32) as u64) << 8)
-            ^ (((team_idx as u64) & 1) << 5)
-            ^ ((slot_idx as u64) & 0x1F),
-    );
-    let jitter = ((h % 3) as i64) - 1;
-    let new_rolled = (base_scaled + jitter).clamp(0, new_max) as i32;
-
-    Some((tier, target_eff, new_rolled))
+    math::eval_live_flair_boost(
+        cfg,
+        math::StarLiveInput {
+            status,
+            gk_pos,
+            flair_signed,
+            ppm,
+            ca,
+            pa,
+            current_rep,
+            eff_cur,
+            rolled_cur,
+            match_seed,
+            last_refresh_tick,
+            team_idx,
+            slot_idx,
+        },
+    )
 }
 
-#[inline]
-fn ptr_plausible(p: *const u8) -> bool {
-    !p.is_null() && (p as usize) >= 0x10000
-}
-
-#[inline]
-fn range_readable(addr: usize, len: usize) -> bool {
-    #[cfg(windows)]
-    {
-        win32::is_range_readable(addr, len)
+fn record_star_boost_log(
+    source: MatchTickSource,
+    boosted_here: usize,
+    sample_log: Option<scan::BoostSample>,
+    custom_logger: Option<&Logger>,
+) {
+    if boosted_here == 0 {
+        return;
     }
-    #[cfg(not(windows))]
-    {
-        addr >= 0x10000 && len > 0
-    }
-}
-
-#[inline]
-fn range_writable(addr: usize, len: usize) -> bool {
-    #[cfg(windows)]
-    {
-        win32::is_range_writable(addr, len)
-    }
-    #[cfg(not(windows))]
-    {
-        addr >= 0x10000 && len > 0
+    let total = match source {
+        MatchTickSource::Pressing => {
+            PRESSING_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed) + boosted_here as u64
+        }
+        MatchTickSource::Commentary => {
+            COMMENTARY_FALLBACK_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed)
+                + boosted_here as u64
+        }
+    };
+    let prev = total - boosted_here as u64;
+    if prev == 0 || (prev / 100) < (total / 100) {
+        if let Some((tier, ca, old_e, new_e, new_r)) = sample_log {
+            let st = live_flair_stats();
+            let msg = format!(
+                "In-match Star Boost [{}] boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: pressing={}, commentary_fallback={})",
+                source.as_str(),
+                tier.as_str(),
+                st.pressing_boosts,
+                st.commentary_fallback_boosts
+            );
+            if let Some(l) = custom_logger {
+                l.info(&msg);
+            } else {
+                logger::info(&msg);
+            }
+        }
     }
 }
 
@@ -159,7 +147,7 @@ pub unsafe fn apply_live_flair_to_match(
     source: MatchTickSource,
     custom_logger: Option<&Logger>,
 ) -> usize {
-    unsafe { apply_live_flair_to_match_excluding(match_ptr, cfg, source, &[], custom_logger) }
+    unsafe { apply_live_flair_to_match_cached(match_ptr, cfg, 0, source, &[], custom_logger) }
 }
 
 /// Same as [`apply_live_flair_to_match`], skipping any `MATCH_PLAYER*` address listed in
@@ -174,6 +162,26 @@ pub unsafe fn apply_live_flair_to_match_excluding(
     excluded_player_ptrs: &[usize],
     custom_logger: Option<&Logger>,
 ) -> usize {
+    unsafe {
+        apply_live_flair_to_match_cached(
+            match_ptr,
+            cfg,
+            0,
+            source,
+            excluded_player_ptrs,
+            custom_logger,
+        )
+    }
+}
+
+pub(crate) unsafe fn apply_live_flair_to_match_cached(
+    match_ptr: *mut u8,
+    cfg: &StarFlairConfig,
+    levers_gen: u64,
+    source: MatchTickSource,
+    excluded_player_ptrs: &[usize],
+    custom_logger: Option<&Logger>,
+) -> usize {
     let source_enabled = match source {
         MatchTickSource::Pressing => cfg.mode.uses_pressing_hook(),
         MatchTickSource::Commentary => cfg.mode.uses_commentary_hook(),
@@ -181,7 +189,6 @@ pub unsafe fn apply_live_flair_to_match_excluding(
     if !source_enabled || !ptr_plausible(match_ptr) {
         return 0;
     }
-
     match source {
         MatchTickSource::Pressing => {
             PRESSING_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -191,163 +198,37 @@ pub unsafe fn apply_live_flair_to_match_excluding(
         }
     }
 
-    let base = match_ptr as usize;
-    if !range_readable(base + MATCH_SEED_OFFSET, 4)
-        || !range_readable(base + MATCH_HOME_TEAM_OFFSET, 16)
-        || !range_readable(base + MATCH_FINISHED_OFFSET, 1)
-    {
-        return 0;
-    }
-
-    let finished_flags = unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) };
-    if (finished_flags & MATCH_FINISHED_MASK) != 0 {
-        return 0;
-    }
-
-    let match_seed = unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
-    let team_ptrs = [
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_HOME_TEAM_OFFSET) as *const usize) as *mut u8 },
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_AWAY_TEAM_OFFSET) as *const usize) as *mut u8 },
-    ];
-
-    let mut boosted_here = 0usize;
-    let mut sample_log: Option<(StarTier, u16, i32, i32, i32)> = None;
-
-    for (team_idx, team_ptr) in team_ptrs.into_iter().enumerate() {
-        if !ptr_plausible(team_ptr) {
-            continue;
-        }
-        let tbase = team_ptr as usize;
-        if !range_readable(tbase + TEAM_COUNT_OFFSET, 1) {
-            continue;
-        }
-        let raw_count = unsafe { *(team_ptr.add(TEAM_COUNT_OFFSET) as *const i8) };
-        let count = (raw_count.clamp(0, TEAM_MAX_SLOTS as i8)) as usize;
-        if count == 0 || !range_readable(tbase + TEAM_PLAYERS_OFFSET, count * std::mem::size_of::<usize>()) {
-            continue;
-        }
-
-        for slot_idx in 0..count {
-            let p_addr = unsafe {
-                std::ptr::read_unaligned(
-                    team_ptr.add(TEAM_PLAYERS_OFFSET + slot_idx * std::mem::size_of::<usize>())
-                        as *const usize,
-                )
-            };
-            let player_ptr = p_addr as *mut u8;
-            if !ptr_plausible(player_ptr) || excluded_player_ptrs.contains(&p_addr) {
-                continue;
-            }
-
-            if !range_readable(p_addr + MP_STATUS_OFFSET, 1)
-                || !range_readable(p_addr + MP_EFF_FLAIR_OFFSET, 4)
-            {
-                continue;
-            }
-            let status = unsafe { *player_ptr.add(MP_STATUS_OFFSET) };
-            if !matches!(status, 1 | 4 | 7) {
-                continue;
-            }
-            let eff_cur = unsafe {
-                std::ptr::read_unaligned(player_ptr.add(MP_EFF_FLAIR_OFFSET) as *const i32)
-            };
-            if eff_cur <= 0 || eff_cur > 50 {
-                continue;
-            }
-
-            if !range_readable(p_addr + MP_GK_POS_OFFSET, 1)
-                || !range_readable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
-                || !range_readable(p_addr + MP_PPM_OFFSET, 8)
-                || !range_readable(p_addr + MP_PA_OFFSET, 2)
-                || !range_readable(p_addr + MP_CURRENT_REP_OFFSET, 4)
-                || !range_readable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
-                || !range_readable(p_addr + MP_LAST_REFRESH_TICK_OFFSET, 4)
-                || !range_writable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
-                || !range_writable(p_addr + MP_EFF_FLAIR_OFFSET, 4)
-            {
-                continue;
-            }
-
-            let gk_pos = unsafe { *player_ptr.add(MP_GK_POS_OFFSET) };
-            let flair_signed = unsafe { *(player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *const i8) };
-            let ppm = unsafe { std::ptr::read_unaligned(player_ptr.add(MP_PPM_OFFSET) as *const u64) };
-            let pa = unsafe { std::ptr::read_unaligned(player_ptr.add(MP_PA_OFFSET) as *const u16) };
-            let current_rep = unsafe {
-                std::ptr::read_unaligned(player_ptr.add(MP_CURRENT_REP_OFFSET) as *const u16)
-            };
-            let ca = unsafe { std::ptr::read_unaligned(player_ptr.add(MP_CA_OFFSET) as *const u16) };
-            let rolled_cur = unsafe {
-                std::ptr::read_unaligned(player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *const i32)
-            };
-            let last_refresh_tick = unsafe {
-                std::ptr::read_unaligned(player_ptr.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32)
-            };
-
-            if let Some((tier, new_eff, new_rolled)) = compute_live_flair_boost(
-                cfg,
-                status,
-                gk_pos,
-                flair_signed,
-                ppm,
-                ca,
-                pa,
-                current_rep,
-                eff_cur,
-                rolled_cur,
-                match_seed,
-                last_refresh_tick,
-                team_idx,
-                slot_idx,
-            ) {
-                unsafe {
-                    std::ptr::write_unaligned(
-                        player_ptr.add(MP_EFF_FLAIR_OFFSET) as *mut i32,
-                        new_eff,
-                    );
-                    std::ptr::write_unaligned(
-                        player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32,
-                        new_rolled,
-                    );
+    if let Some((boosted, sample)) = unsafe {
+        match_cache::lookup_star_with(match_ptr, levers_gen, |match_seed, cands| {
+            let mut count = 0usize;
+            let mut sample_log = None;
+            for c in cands {
+                if excluded_player_ptrs.contains(&c.player_ptr) {
+                    continue;
                 }
-                boosted_here += 1;
-                if sample_log.is_none() {
-                    sample_log = Some((tier, ca, eff_cur, new_eff, new_rolled));
+                if let Some(s) = scan::apply_star_to_verified_player(
+                    c.player_ptr as *mut u8,
+                    cfg,
+                    match_seed,
+                    c.team_idx as usize,
+                    c.slot_idx as usize,
+                ) {
+                    count += 1;
+                    sample_log.get_or_insert(s);
                 }
             }
-        }
+            (count, sample_log)
+        })
+    } {
+        record_star_boost_log(source, boosted, sample, custom_logger);
+        return boosted;
     }
 
-    if boosted_here > 0 {
-        let total = match source {
-            MatchTickSource::Pressing => {
-                PRESSING_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed) + boosted_here as u64
-            }
-            MatchTickSource::Commentary => {
-                COMMENTARY_FALLBACK_BOOSTS.fetch_add(boosted_here as u64, Ordering::Relaxed)
-                    + boosted_here as u64
-            }
-        };
-        let prev = total - boosted_here as u64;
-        if prev == 0 || (prev / 100) < (total / 100) {
-            if let Some((tier, ca, old_e, new_e, new_r)) = sample_log {
-                let st = live_flair_stats();
-                let msg = format!(
-                    "In-match Star Boost [{}] boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: pressing={}, commentary_fallback={})",
-                    source.as_str(),
-                    tier.as_str(),
-                    st.pressing_boosts,
-                    st.commentary_fallback_boosts
-                );
-                if let Some(l) = custom_logger {
-                    l.info(&msg);
-                } else {
-                    logger::info(&msg);
-                }
-            }
-        }
-    }
-
-    boosted_here
+    let (boosted, sample) = unsafe {
+        scan::scan_and_apply_live_flair(match_ptr, cfg, levers_gen, excluded_player_ptrs)
+    };
+    record_star_boost_log(source, boosted, sample, custom_logger);
+    boosted
 }
 
 #[cfg(test)]

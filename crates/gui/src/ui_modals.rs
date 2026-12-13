@@ -1,7 +1,7 @@
 use crate::app::{EditTarget, OpenModal, ProfileTab, ToastKind, TunerApp};
 use crate::copy_app;
 use crate::deploy_text::{self, DeployText};
-use crate::{star_text::{star_diff_label, star_mode_chip}, ws::{Workspace, setting_change_count}};
+use crate::{star_text::{star_diff_label, star_mode_chip}, toast::{ToastPlacement, toast_placement}, ws::setting_change_count};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
     Lang, attr_name, format_plain_diff, match_scope_pill_label,
@@ -25,11 +25,7 @@ impl TunerApp {
         let mut out = Vec::new();
 
         if let Some(modal) = self.modal {
-            // Subtle click-away backdrop
-            let dim_bg = matches!(
-                modal,
-                OpenModal::DeployConfirm(_) | OpenModal::AddMixSource | OpenModal::HeroDiscard(_)
-            );
+            let dim_bg = modal.is_dimmed();
             out.push(
                 div()
                     .id("modal-backdrop")
@@ -111,67 +107,112 @@ impl TunerApp {
 
         out.extend(self.render_hero_overlays(cx));
 
-        // Toast bar
-        if let Some(ref toast) = self.toast {
+        let dimmed_modal = self.modal.is_some_and(OpenModal::is_dimmed) || self.ws.hero.modal().is_some();
+
+        let main_toast = self.toast.current().and_then(|toast| {
+            let placement = toast_placement(toast.kind, dimmed_modal);
+            if placement == ToastPlacement::Hidden {
+                return None;
+            }
             let (bg_col, fg_col) = match toast.kind {
                 ToastKind::Success => (tok::TOAST_BG, tok::TOAST_INK),
                 ToastKind::Warning => (tok::BOOST_INK, tok::TOAST_INK),
                 ToastKind::Error => (tok::ERR, tok::TOAST_INK),
             };
             let reveal = toast.reveal_path.clone();
+            let card = div()
+                .id("toast-bar")
+                .occlude()
+                .max_w(u(680.))
+                .max_h(u(220.))
+                .overflow_hidden()
+                .px(u(14.))
+                .py(u(9.))
+                .rounded(u(8.))
+                .bg(c(bg_col))
+                .text_color(c(fg_col))
+                .shadow(floating_shadow_scaled(self.last_scale_out.effective_scale))
+                .flex()
+                .items_start()
+                .gap(u(10.))
+                .text_size(u(12.5))
+                .child(
+                    div()
+                        .flex_auto()
+                        .min_w_0()
+                        .line_height(u(17.))
+                        .child(toast.message.clone()),
+                )
+                .when_some(reveal, |d, p| {
+                    d.child(
+                        div()
+                            .id("toast-open-dir")
+                            .flex_none()
+                            .px(u(8.))
+                            .py(u(2.))
+                            .rounded(u(5.))
+                            .bg(ca(0xFFFFFF24))
+                            .cursor(CursorStyle::PointingHand)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                open_in_explorer(&p);
+                            }))
+                            .child(self.t("開啟位置", "打开位置", "Show in Explorer", "폴더 열기", "フォルダを開く")),
+                    )
+                })
+                .child(
+                    div()
+                        .id("toast-dismiss")
+                        .flex_none()
+                        .px(u(6.))
+                        .py(u(2.))
+                        .cursor(CursorStyle::PointingHand)
+                        .text_color(ca(0xFFFFFFCC))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_toast();
+                            cx.notify();
+                        }))
+                        .child("✕"),
+                )
+                .into_any_element();
+            Some((placement, card))
+        });
+
+        let mut bottom_toasts = Vec::new();
+        if !dimmed_modal && !self.ws.hero.feedback.toasts.is_empty() {
+            bottom_toasts.extend(self.render_hero_toast_cards(cx));
+        }
+        if let Some((placement, card)) = main_toast {
+            if placement == ToastPlacement::TopCenter {
+                out.push(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(u(16.))
+                        .px(u(16.))
+                        .flex()
+                        .justify_center()
+                        .child(card)
+                        .into_any_element(),
+                );
+            } else {
+                bottom_toasts.push(card);
+            }
+        }
+        if !bottom_toasts.is_empty() {
             out.push(
                 div()
                     .absolute()
-                    .bottom(u(62.))
+                    .left_0()
                     .right_0()
-                    .map(|d| if self.ws.active == Workspace::Star { d.w(u(444.)) } else { d.left_0() })
+                    .bottom(u(62.))
+                    .px(u(16.))
                     .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("toast-bar")
-                            .occlude()
-                            .max_w(u(740.))
-                            .px(u(14.))
-                            .py(u(9.))
-                            .rounded(u(8.))
-                            .bg(c(bg_col))
-                            .text_color(c(fg_col))
-                            .shadow(floating_shadow_scaled(self.last_scale_out.effective_scale))
-                            .flex()
-                            .items_center()
-                            .gap(u(10.))
-                            .text_size(u(12.5))
-                            .child(toast.message.clone())
-                            .when_some(reveal, |d, p| {
-                                d.child(
-                                    div()
-                                        .id("toast-open-dir")
-                                        .px(u(8.))
-                                        .py(u(2.))
-                                        .rounded(u(5.))
-                                        .bg(ca(0xFFFFFF24))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .on_click(cx.listener(move |_, _, _, _| {
-                                            open_in_explorer(&p);
-                                        }))
-                                        .child(self.t("開啟位置", "打开位置", "Show in Explorer", "폴더 열기", "フォルダを開く")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("toast-dismiss")
-                                    .pl(u(4.))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .text_color(ca(0xFFFFFFB3))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toast = None;
-                                        cx.notify();
-                                    }))
-                                    .child("✕"),
-                            ),
-                    )
+                    .flex_col()
+                    .items_center()
+                    .gap(u(6.))
+                    .children(bottom_toasts)
                     .into_any_element(),
             );
         }

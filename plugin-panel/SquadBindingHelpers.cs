@@ -15,7 +15,9 @@ internal sealed class MutablePlayerSlot
     public uint BareUid;
     public uint PersonUid;
     public string Name = string.Empty;
+    public string PersonName = string.Empty;
     public string ShirtName = string.Empty;
+    public string Surname = string.Empty;
     public string SquadNumber = string.Empty;
     public string Position = string.Empty;
 
@@ -26,8 +28,10 @@ internal sealed class MutablePlayerSlot
         uint uid = EffectiveUid;
         if (!SquadBindingHelpers.IsValidPlayerUid(uid)) return null;
         string name = SquadBindingHelpers.SanitizeLabel(Name);
+        if (string.IsNullOrEmpty(name)) name = SquadBindingHelpers.SanitizeLabel(PersonName);
         string shirt = SquadBindingHelpers.SanitizeLabel(ShirtName);
         if (string.IsNullOrEmpty(name)) name = shirt;
+        if (string.IsNullOrEmpty(name)) name = SquadBindingHelpers.SanitizeLabel(Surname);
         if (string.IsNullOrEmpty(name)) name = $"#{uid}";
         string pos = SquadBindingHelpers.SanitizeLabel(Position);
         return new SquadPlayerInfo
@@ -57,38 +61,11 @@ internal static class SquadBindingHelpers
     internal static bool IsValidPlayerUid(uint uid) =>
         uid != 0u && uid != uint.MaxValue && uid != ReservedSentinelUid;
 
-    internal static string StripZeroWidth(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-        return text.Replace("\u200B", string.Empty, StringComparison.Ordinal);
-    }
+    internal static string StripZeroWidth(string text) => SquadTextClean.StripZeroWidth(text);
 
-    internal static string SanitizeLabel(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-        string stripped = StripZeroWidth(text);
-        var buf = new char[stripped.Length];
-        int len = 0;
-        for (int i = 0; i < stripped.Length; i++)
-        {
-            char c = stripped[i];
-            if (c == '\r' || c == '\n' || c == '\t') buf[len++] = ' ';
-            else if (!char.IsControl(c)) buf[len++] = c;
-        }
-        return new string(buf, 0, len).Trim();
-    }
+    internal static string SanitizeLabel(string? text) => SquadTextClean.SanitizeLabel(text);
 
-    internal static bool IsGoalkeeperPosition(string pos)
-    {
-        if (string.IsNullOrEmpty(pos)) return false;
-        string trimmed = pos.Trim();
-        return trimmed.Equals("GK", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Equals("门将", StringComparison.Ordinal)
-            || trimmed.Equals("門將", StringComparison.Ordinal)
-            || trimmed.Equals("골키퍼", StringComparison.Ordinal)
-            || trimmed.StartsWith("GK ", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("GK/", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsGoalkeeperPosition(string pos) => SquadTextClean.IsGoalkeeperPosition(pos);
 
     internal static BindingSubsystem? FindBindingSubsystem()
     {
@@ -258,7 +235,8 @@ internal static class SquadBindingHelpers
         if (tv == null || tv.IsNull) return null;
         try
         {
-            return tv.AsString();
+            string? raw = tv.AsString();
+            return string.IsNullOrEmpty(raw) ? raw : SquadTextClean.StripEmbeddedData(raw);
         }
         catch
         {
@@ -327,10 +305,20 @@ internal static class SquadBindingHelpers
             string? s = TryReadStringValue(tv);
             if (!string.IsNullOrEmpty(s)) { slot.Name = s; onFieldUpdated(); }
         });
+        BindField(b, owner, rootKey, prefix + "Person.Name", track, isCurrent, tv =>
+        {
+            string? s = TryReadStringValue(tv);
+            if (!string.IsNullOrEmpty(s)) { slot.PersonName = s; onFieldUpdated(); }
+        });
         BindField(b, owner, rootKey, prefix + "ShirtName", track, isCurrent, tv =>
         {
             string? s = TryReadStringValue(tv);
             if (!string.IsNullOrEmpty(s)) { slot.ShirtName = s; onFieldUpdated(); }
+        });
+        BindField(b, owner, rootKey, prefix + "Person.Surname", track, isCurrent, tv =>
+        {
+            string? s = TryReadStringValue(tv);
+            if (!string.IsNullOrEmpty(s)) { slot.Surname = s; onFieldUpdated(); }
         });
         BindField(b, owner, rootKey, prefix + "SquadNumber", track, isCurrent, tv =>
         {
@@ -373,14 +361,7 @@ internal static class SquadBindingHelpers
         }
     }
 
-    internal static bool MatchesQuery(SquadPlayerInfo p, string q)
-    {
-        if (StripZeroWidth(p.Name).Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
-        if (StripZeroWidth(p.ShirtName).Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!string.IsNullOrEmpty(p.SquadNumber) && p.SquadNumber.Equals(q, StringComparison.OrdinalIgnoreCase)) return true;
-        if (p.Uid.ToString().Equals(q, StringComparison.Ordinal)) return true;
-        return false;
-    }
+    internal static bool MatchesQuery(SquadPlayerInfo p, string q) => SquadTextClean.MatchesQuery(p, q);
 
     private static Bindings.Node? FindChildPrefix(Bindings.Node parent, string prefix)
     {

@@ -1,10 +1,26 @@
-//! Thread-safe UTF-8 file logger with UTC timestamps and immediate flush.
+//! Thread-safe UTF-8 file logger with UTC timestamps (buffered async `INFO`/`WARN` when the
+//! background worker is active, immediate synchronous flush for `ERROR` and local `Logger` instances).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const ASYNC_QUEUE_CAPACITY: usize = 512;
+
+type AsyncLogEntry = (SystemTime, &'static str, String);
+
+struct AsyncQueue {
+    tx: SyncSender<AsyncLogEntry>,
+    rx: Mutex<Receiver<AsyncLogEntry>>,
+}
+
+static ASYNC_ENABLED: AtomicBool = AtomicBool::new(false);
+static ASYNC_DROPPED: AtomicU64 = AtomicU64::new(0);
+static ASYNC_QUEUE: OnceLock<AsyncQueue> = OnceLock::new();
 
 /// Reusable synchronized file logger supporting arbitrary Unicode paths.
 pub struct Logger {
@@ -43,12 +59,28 @@ impl Logger {
     }
 
     pub fn log(&self, level: &str, msg: &str) {
+        self.log_at(SystemTime::now(), level, msg);
+    }
+
+    fn log_at(&self, now: SystemTime, level: &str, msg: &str) {
         let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ref mut f) = *guard else {
             return;
         };
-        let ts = format_utc_timestamp(SystemTime::now());
+        let ts = format_utc_timestamp(now);
         let _ = writeln!(f, "[{ts}] [{level}] {msg}");
+        let _ = f.flush();
+    }
+
+    fn write_batch(&self, batch: &str) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut guard = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref mut f) = *guard else {
+            return;
+        };
+        let _ = f.write_all(batch.as_bytes());
         let _ = f.flush();
     }
 
@@ -71,15 +103,73 @@ pub fn init(log_path: &Path) -> Result<(), String> {
     GLOBAL_LOGGER.init(log_path)
 }
 
+pub fn enable_async_worker() {
+    let _ = ASYNC_QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(ASYNC_QUEUE_CAPACITY);
+        AsyncQueue {
+            tx,
+            rx: Mutex::new(rx),
+        }
+    });
+    ASYNC_ENABLED.store(true, Ordering::Release);
+}
+
+pub fn drain_async() {
+    let Some(q) = ASYNC_QUEUE.get() else {
+        return;
+    };
+    let mut batch = String::new();
+    {
+        let Ok(rx) = q.rx.try_lock() else {
+            return;
+        };
+        while let Ok((ts, level, msg)) = rx.try_recv() {
+            let formatted = format_utc_timestamp(ts);
+            batch.push('[');
+            batch.push_str(&formatted);
+            batch.push_str("] [");
+            batch.push_str(level);
+            batch.push_str("] ");
+            batch.push_str(&msg);
+            batch.push('\n');
+        }
+    }
+    let dropped = ASYNC_DROPPED.swap(0, Ordering::AcqRel);
+    if dropped > 0 {
+        let formatted = format_utc_timestamp(SystemTime::now());
+        batch.push_str(&format!(
+            "[{formatted}] [WARN] Async logger dropped {dropped} queued line(s) under burst\n"
+        ));
+    }
+    GLOBAL_LOGGER.write_batch(&batch);
+}
+
+fn send_global(level: &'static str, msg: &str) {
+    if ASYNC_ENABLED.load(Ordering::Acquire) {
+        if let Some(q) = ASYNC_QUEUE.get() {
+            match q.tx.try_send((SystemTime::now(), level, msg.to_owned())) {
+                Ok(()) => return,
+                Err(TrySendError::Full(_)) => {
+                    ASYNC_DROPPED.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {}
+            }
+        }
+    }
+    GLOBAL_LOGGER.log(level, msg);
+}
+
 pub fn info(msg: &str) {
-    GLOBAL_LOGGER.info(msg);
+    send_global("INFO", msg);
 }
 
 pub fn warn(msg: &str) {
-    GLOBAL_LOGGER.warn(msg);
+    send_global("WARN", msg);
 }
 
 pub fn error(msg: &str) {
+    drain_async();
     GLOBAL_LOGGER.error(msg);
 }
 

@@ -26,6 +26,7 @@ public sealed class PickAndCompareViews
 
         var field = new TextField();
         field.style.flexGrow = 1;
+        PanelStyles.StyleDarkTextField(field);
         field.SetValueWithoutNotify(st.SearchQuery);
         field.RegisterCallback<FocusInEvent>((Action<FocusInEvent>)(_ => act.SetSearchFocused(true)));
         field.RegisterCallback<FocusOutEvent>((Action<FocusOutEvent>)(_ => act.SetSearchFocused(false)));
@@ -193,9 +194,15 @@ public sealed class PickAndCompareViews
         var who = new VisualElement();
         who.style.flexGrow = 1;
         who.style.minWidth = 0;
-        who.Add(PanelStyles.MakeLabel(p.Name, 13, PanelStyles.Ink, true));
+        who.style.overflow = Overflow.Hidden;
+        who.style.marginRight = 8;
+        var nameLbl = PanelStyles.MakeLabel(p.Name, 13, PanelStyles.Ink, true);
+        PanelStyles.ApplyEllipsis(nameLbl);
+        who.Add(nameLbl);
         string sub = string.IsNullOrEmpty(p.Position) ? $"ID {p.Uid}" : $"{p.Position} · ID {p.Uid}";
-        who.Add(PanelStyles.MakeLabel(sub, 11, PanelStyles.Subtle));
+        var subLbl = PanelStyles.MakeLabel(sub, 11, PanelStyles.Subtle);
+        PanelStyles.ApplyEllipsis(subLbl);
+        who.Add(subLbl);
         if (p.IsOtherClub)
         {
             who.Add(PanelStyles.MakeChip(i18n.T("pick.other_club"), PanelStyles.Boost, PanelStyles.ToastInk));
@@ -238,6 +245,8 @@ public sealed class PickAndCompareViews
         top.style.marginBottom = 6;
         var title = PanelStyles.MakeLabel(name, 13.5f, PanelStyles.Ink, true);
         title.style.flexGrow = 1;
+        title.style.marginRight = 8;
+        PanelStyles.ApplyEllipsis(title);
         top.Add(title);
         top.Add(PanelStyles.MakeChip(i18n.PresetLabel(t.Preset), PanelStyles.AccentSoft, PanelStyles.Accent));
         if (t.CustomCount > 0)
@@ -300,7 +309,7 @@ public sealed class PickAndCompareViews
         track.style.flexGrow = 1;
         track.style.height = 8;
         track.style.backgroundColor = PanelStyles.Track;
-        PanelStyles.SetRadius(track, 999);
+        PanelStyles.SetRadius(track, 4);
         track.style.position = Position.Relative;
         row.Add(track);
         return (row, track);
@@ -320,7 +329,7 @@ public sealed class PickAndCompareViews
         band.style.bottom = 0;
         band.style.backgroundColor = PanelStyles.RollSoft;
         PanelStyles.SetBorder(band, 1, PanelStyles.Roll);
-        PanelStyles.SetRadius(band, 999);
+        PanelStyles.SetRadius(band, 4);
         track.Add(band);
 
         var cap = new VisualElement();
@@ -350,7 +359,7 @@ public sealed class PickAndCompareViews
         fill.style.bottom = 2;
         fill.style.width = Length.Percent(Math.Clamp(val * 100f / Math.Max(1, max), 0f, 100f));
         fill.style.backgroundColor = PanelStyles.Accent;
-        PanelStyles.SetRadius(fill, 999);
+        PanelStyles.SetRadius(fill, 2);
         track.Add(fill);
 
         var v = PanelStyles.MakeLabel(valText, 11.5f, PanelStyles.Ink, true);

@@ -1,11 +1,12 @@
 #nullable enable
 
 using System;
-using System.Collections.Generic;
 using FM.Match;
 using FM.UI;
 using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes;
 using SI.Bindable;
+using SI.UI;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
@@ -54,30 +55,21 @@ public sealed class DailySceneGate
         "processingcard",
     };
 
+    private Il2CppSystem.Collections.Generic.List<DocumentHandle>? _docHandlesScratch;
+    private Il2CppSystem.Collections.Generic.List<PanelManager.LayerInfo>? _layersScratch;
     private float _nextControllerCheck;
     private bool _hasLiveMatchController;
+    private int _lastSceneCount = -1;
+    private UIDocument? _lastTopbarDoc;
 
     public bool IsDailyScreen(float nowSeconds)
     {
         try
         {
-            if (!FMUtilities.IsMainGameScene() || FMUtilities.IsMatchScene() || FMUtilities.IsLoadingScene())
-            {
-                return false;
-            }
-            if (HasForbiddenLoadedScene())
-            {
-                return false;
-            }
-            if (HasLiveMatchController(nowSeconds))
-            {
-                return false;
-            }
-            if (!CheckPanelManagerDailyState())
-            {
-                return false;
-            }
-            return true;
+            return FMUtilities.IsMainGameScene() && !FMUtilities.IsMatchScene() && !FMUtilities.IsLoadingScene()
+                && !HasForbiddenLoadedScene()
+                && !HasLiveMatchController(nowSeconds)
+                && CheckPanelManagerDailyState();
         }
         catch
         {
@@ -89,35 +81,53 @@ public sealed class DailySceneGate
     {
         try
         {
+            if (TryBuildTopbarTarget(_lastTopbarDoc, out TopbarMountTarget cached)) return cached;
+            _lastTopbarDoc = null;
             var docs = UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<UIDocument>());
             if (docs == null) return null;
             for (int i = 0; i < docs.Length; i++)
             {
                 var doc = docs[i]?.TryCast<UIDocument>();
-                if (doc == null || !doc.isActiveAndEnabled) continue;
-                VisualElement? root = doc.rootVisualElement;
-                if (root == null) continue;
-                VisualElement? menu = UQueryExtensions.Q(root, "NonDiageticMenu", (string?)null);
-                if (menu == null) continue;
-                VisualElement? anchor = UQueryExtensions.Q(menu, "GlobalSearchTutorialAnchor", (string?)null);
-                if (anchor == null) continue;
-                Rect b = menu.worldBound;
-                if (float.IsNaN(b.x) || b.x <= -1000f || b.width <= 0f) continue;
-                VisualElement? mainNav = UQueryExtensions.Q(root, "MainNav", (string?)null);
-                bool isLight = mainNav != null && mainNav.ClassListContains("nav-on-light");
-                return new TopbarMountTarget
-                {
-                    Document = doc,
-                    Menu = menu,
-                    SearchAnchor = anchor,
-                    IsLightTheme = isLight,
-                };
+                if (!TryBuildTopbarTarget(doc, out TopbarMountTarget found)) continue;
+                _lastTopbarDoc = doc;
+                return found;
             }
         }
         catch
         {
         }
         return null;
+    }
+
+    private static bool TryBuildTopbarTarget(UIDocument? doc, out TopbarMountTarget target)
+    {
+        target = default;
+        try
+        {
+            if (!IsUnityAlive(doc) || !doc!.isActiveAndEnabled) return false;
+            VisualElement? root = doc.rootVisualElement;
+            if (!IsIl2CppAlive(root)) return false;
+            VisualElement? menu = UQueryExtensions.Q(root!, "NonDiageticMenu", (string?)null);
+            if (!IsIl2CppAlive(menu)) return false;
+            VisualElement? anchor = UQueryExtensions.Q(menu!, "GlobalSearchTutorialAnchor", (string?)null);
+            if (!IsIl2CppAlive(anchor)) return false;
+            Rect b = menu!.worldBound;
+            if (float.IsNaN(b.x) || b.x <= -1000f || b.width <= 0f) return false;
+            VisualElement? mainNav = UQueryExtensions.Q(root!, "MainNav", (string?)null);
+            bool isLight = IsIl2CppAlive(mainNav) && mainNav!.ClassListContains("nav-on-light");
+            target = new TopbarMountTarget
+            {
+                Document = doc,
+                Menu = menu,
+                SearchAnchor = anchor!,
+                IsLightTheme = isLight,
+            };
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public UIDocument? FindFallbackOverlayDocument()
@@ -130,10 +140,10 @@ public sealed class DailySceneGate
             for (int i = 0; i < docs.Length; i++)
             {
                 var doc = docs[i]?.TryCast<UIDocument>();
-                if (doc == null || !doc.isActiveAndEnabled) continue;
+                if (!IsUnityAlive(doc) || !doc!.isActiveAndEnabled) continue;
                 VisualElement? root = doc.rootVisualElement;
-                if (root == null) continue;
-                Rect b = root.worldBound;
+                if (!IsIl2CppAlive(root)) continue;
+                Rect b = root!.worldBound;
                 if (float.IsNaN(b.x) || b.x <= -1000f || b.width < 300f || b.height < 200f) continue;
                 if (UQueryExtensions.Q(root, "MainNav", (string?)null) != null) return doc;
                 if (firstGood == null) firstGood = doc;
@@ -146,16 +156,13 @@ public sealed class DailySceneGate
         }
     }
 
-    public void InvalidateMatchControllerCache()
-    {
-        _nextControllerCheck = 0f;
-    }
-
     private bool HasLiveMatchController(float nowSeconds)
     {
-        if (nowSeconds >= _nextControllerCheck)
+        int scenes = SceneManager.sceneCount;
+        if (nowSeconds >= _nextControllerCheck || scenes != _lastSceneCount)
         {
-            _nextControllerCheck = nowSeconds + 0.35f;
+            _lastSceneCount = scenes;
+            _nextControllerCheck = nowSeconds + 1.5f;
             try
             {
                 var found = UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<MatchPlaybackController>());
@@ -187,58 +194,176 @@ public sealed class DailySceneGate
         return false;
     }
 
-    private static bool CheckPanelManagerDailyState()
+    private bool CheckPanelManagerDailyState()
     {
+        if (!PanelManager.Exists()) return false;
         PanelManager? mgr = PanelManager.Instance;
-        if (mgr == null) return false;
-        var openList = new Il2CppSystem.Collections.Generic.List<SI.Bindable.Panel>();
-        mgr.GetAllOpenPanels(openList);
+        if (!IsUnityAlive(mgr)) return false;
+
+        _docHandlesScratch ??= new Il2CppSystem.Collections.Generic.List<DocumentHandle>();
+        _layersScratch ??= new Il2CppSystem.Collections.Generic.List<PanelManager.LayerInfo>();
+        _docHandlesScratch.Clear();
+        mgr!.GetDocumentHandles(_docHandlesScratch);
+
         bool overviewVisible = false;
-        int n = openList.Count;
-        for (int i = 0; i < n; i++)
+        int docCount = _docHandlesScratch.Count;
+        for (int d = 0; d < docCount; d++)
         {
-            SI.Bindable.Panel? panel = openList[i];
-            if (panel == null || !panel.IsVisible) continue;
-            PanelID? panelId = panel.PanelID;
-            uint pid = panelId != null ? panelId.ID : 0u;
-            if (pid == OverviewTitleBarPanelId)
+            _layersScratch.Clear();
+            mgr.GetLayersForDocument(_docHandlesScratch[d], _layersScratch);
+            int layerCount = _layersScratch.Count;
+            for (int l = 0; l < layerCount; l++)
             {
-                overviewVisible = true;
-                continue;
-            }
-            if (pid == TeamSelectionTitleBarPanelId || pid == MatchPlayerReportPanelId)
-            {
-                return false;
-            }
-            string pidName = panelId != null ? (panelId.name ?? panelId.ToString() ?? string.Empty) : string.Empty;
-            string instName = panel.InstanceName ?? string.Empty;
-            string desc = (pidName + " " + instName).ToLowerInvariant();
-            if (ContainsAny(desc, ForbiddenPanelTokens))
-            {
-                return false;
-            }
-            string layerDesc = TryDescribeLayer(mgr, panel).ToLowerInvariant();
-            if (ContainsAny(layerDesc, ForbiddenLayerTokens))
-            {
-                return false;
+                PanelManager.LayerInfo? li = _layersScratch[l];
+                if (!IsIl2CppAlive(li)) continue;
+
+                var openList = li!.Open;
+                if (!IsIl2CppAlive(openList)) continue;
+                int openCount = openList!.Count;
+                if (openCount == 0) continue;
+
+                string layerDesc = TryReadLayerName(li).ToLowerInvariant();
+                bool forbiddenLayer = ContainsAny(layerDesc, ForbiddenLayerTokens);
+
+                for (int p = 0; p < openCount; p++)
+                {
+                    SI.Bindable.Panel? panel = openList[p];
+                    if (!IsVisiblePanel(panel)) continue;
+                    if (forbiddenLayer)
+                    {
+                        ClearScratch();
+                        return false;
+                    }
+
+                    uint pid = GetPanelUidSafe(panel!);
+                    if (pid == OverviewTitleBarPanelId)
+                    {
+                        overviewVisible = true;
+                        continue;
+                    }
+                    if (pid == TeamSelectionTitleBarPanelId || pid == MatchPlayerReportPanelId)
+                    {
+                        ClearScratch();
+                        return false;
+                    }
+
+                    var (pidName, instName) = GetPanelNamesSafe(panel!);
+                    string desc = CombineLower(pidName, instName);
+                    if (ContainsAny(desc, ForbiddenPanelTokens))
+                    {
+                        ClearScratch();
+                        return false;
+                    }
+                    if (pidName.Contains("overviewtitlebar", StringComparison.OrdinalIgnoreCase))
+                    {
+                        overviewVisible = true;
+                        continue;
+                    }
+                }
             }
         }
+
+        ClearScratch();
         return overviewVisible;
     }
 
-    private static string TryDescribeLayer(PanelManager mgr, SI.Bindable.Panel panel)
+    private void ClearScratch()
+    {
+        _layersScratch?.Clear();
+        _docHandlesScratch?.Clear();
+    }
+
+    private static string TryReadLayerName(PanelManager.LayerInfo li)
     {
         try
         {
-            if (mgr.TryGetLayerInfoForPanel(panel, out PanelManager.LayerInfo layerInfo) && layerInfo != null)
-            {
-                return layerInfo.Layer.ToString();
-            }
+            PanelLayerSettings.Layer? layer = li.Layer;
+            if (!IsIl2CppAlive(layer)) return string.Empty;
+            return layer!.Name ?? string.Empty;
         }
         catch
         {
+            return string.Empty;
         }
-        return string.Empty;
+    }
+
+    private static bool IsVisiblePanel(SI.Bindable.Panel? panel)
+    {
+        if (!IsIl2CppAlive(panel)) return false;
+        try
+        {
+            if (!panel!.IsVisible) return false;
+            var rs = panel.resolvedStyle;
+            if (rs.display == DisplayStyle.None || rs.visibility == Visibility.Hidden)
+            {
+                return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static uint GetPanelUidSafe(SI.Bindable.Panel panel)
+    {
+        try
+        {
+            PanelID? panelId = panel.PanelID;
+            return IsUnityAlive(panelId) ? panelId!.ID : 0u;
+        }
+        catch
+        {
+            return 0u;
+        }
+    }
+
+    private static (string PidName, string InstName) GetPanelNamesSafe(SI.Bindable.Panel panel)
+    {
+        string pidName = string.Empty;
+        string instName = string.Empty;
+        try
+        {
+            PanelID? panelId = panel.PanelID;
+            if (IsUnityAlive(panelId)) pidName = panelId!.name ?? string.Empty;
+        }
+        catch { }
+        try { instName = panel.InstanceName ?? string.Empty; } catch { }
+        return (pidName, instName);
+    }
+
+    private static string CombineLower(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a)) return b.ToLowerInvariant();
+        if (string.IsNullOrEmpty(b)) return a.ToLowerInvariant();
+        return (a + " " + b).ToLowerInvariant();
+    }
+
+    internal static bool IsIl2CppAlive(Il2CppObjectBase? obj)
+    {
+        if (ReferenceEquals(obj, null)) return false;
+        try
+        {
+            return !obj.WasCollected && obj.Pointer != IntPtr.Zero;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsUnityAlive(UnityEngine.Object? obj)
+    {
+        if (ReferenceEquals(obj, null)) return false;
+        try
+        {
+            return !obj.WasCollected && obj.Pointer != IntPtr.Zero && obj != null;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool ContainsAny(string text, string[] tokens)

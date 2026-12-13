@@ -16,6 +16,7 @@ impl TunerApp {
                 if this.modal == Some(OpenModal::Profiles) {
                     this.modal = None;
                 } else {
+                    this.dismiss_stale_toast();
                     this.profile_tab = ProfileTab::Saved;
                     this.modal = Some(OpenModal::Profiles);
                 }

@@ -1,8 +1,10 @@
 //! Throttled `mtime`-based hot-reload configuration store for `levers.cfg`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,6 +13,7 @@ use fm27_tuner_core::{BuiltinPreset, LeverConfig, MatchScope};
 use crate::logger::{self, Logger};
 
 mod hero_reload;
+mod slot;
 pub use hero_reload::{HeroLoadSummary, HotHeroConfig, HotHeroStatus, parse_hero_strict};
 
 /// Default minimum interval between filesystem `mtime` checks (1000 ms).
@@ -32,10 +35,16 @@ struct HotState {
     active: Arc<LeverConfig>,
 }
 
+thread_local! {
+    static TLS_LEVER_SLOT: RefCell<Option<(usize, u64, Arc<LeverConfig>)>> = const { RefCell::new(None) };
+}
+
 /// Thread-safe holder for the active `LeverConfig` with throttled `mtime` hot-reload.
 pub struct HotConfig {
     state: RwLock<HotState>,
     check_interval: Duration,
+    generation: AtomicU64,
+    background_polled: AtomicBool,
 }
 
 impl HotConfig {
@@ -91,8 +100,49 @@ impl HotConfig {
                 active: Arc::new(cfg),
             }),
             check_interval,
+            generation: AtomicU64::new(1),
+            background_polled: AtomicBool::new(false),
         };
         Ok((hot, summary))
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn set_background_polled(&self, enabled: bool) {
+        self.background_polled.store(enabled, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_background_polled(&self) -> bool {
+        self.background_polled.load(Ordering::Acquire)
+    }
+
+    pub fn poll_background(&self) {
+        let _ = self.reload_now(None);
+    }
+
+    fn read_active_arc(&self) -> Arc<LeverConfig> {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&guard.active)
+    }
+
+    fn read_active_with_gen(&self) -> (u64, Arc<LeverConfig>) {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        (self.generation.load(Ordering::Acquire), Arc::clone(&guard.active))
+    }
+
+    pub fn with_active_fast<R>(&self, f: impl FnOnce(u64, &Arc<LeverConfig>) -> R) -> R {
+        if !self.is_background_polled() {
+            let _ = self.get_active();
+            let (ver, active) = self.read_active_with_gen();
+            return f(ver, &active);
+        }
+        let owner = self as *const Self as usize;
+        let ver = self.generation();
+        slot::with_tls_slot(&TLS_LEVER_SLOT, owner, ver, || self.read_active_arc(), f)
     }
 
     /// Returns the currently active `LeverConfig`, performing a throttled `mtime` hot-reload check
@@ -107,15 +157,21 @@ impl HotConfig {
     }
 
     fn get_active_inner(&self, custom_logger: Option<&Logger>) -> Arc<LeverConfig> {
+        if self.is_background_polled() && custom_logger.is_none() {
+            return self.read_active_arc();
+        }
         {
             let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
             if guard.last_check.elapsed() < self.check_interval {
                 return Arc::clone(&guard.active);
             }
         }
+        self.reload_now(custom_logger)
+    }
 
+    fn reload_now(&self, custom_logger: Option<&Logger>) -> Arc<LeverConfig> {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if guard.last_check.elapsed() < self.check_interval {
+        if !self.is_background_polled() && guard.last_check.elapsed() < self.check_interval {
             return Arc::clone(&guard.active);
         }
         guard.last_check = Instant::now();
@@ -131,6 +187,7 @@ impl HotConfig {
                     guard.last_mtime = None;
                     guard.last_len = None;
                     guard.active = Arc::new(LeverConfig::from_preset(BuiltinPreset::VanillaOff));
+                    self.generation.fetch_add(1, Ordering::Release);
                     emit_info(
                         custom_logger,
                         &format!(
@@ -187,6 +244,7 @@ impl HotConfig {
                 };
                 let scope = new_cfg.scope;
                 guard.active = Arc::new(new_cfg);
+                self.generation.fetch_add(1, Ordering::Release);
                 if rules == 0 {
                     emit_info(
                         custom_logger,

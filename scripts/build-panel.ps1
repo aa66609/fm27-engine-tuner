@@ -82,6 +82,7 @@ function Get-Fm27PanelCscReferencePaths {
         @("BepInEx", "interop", "Il2Cppmscorlib.dll"),
         @("BepInEx", "interop", "UnityEngine.CoreModule.dll"),
         @("BepInEx", "interop", "UnityEngine.ImageConversionModule.dll"),
+        @("BepInEx", "interop", "UnityEngine.TextCoreTextEngineModule.dll"),
         @("BepInEx", "interop", "UnityEngine.TextRenderingModule.dll"),
         @("BepInEx", "interop", "UnityEngine.UIElementsModule.dll"),
         @("BepInEx", "interop", "Unity.InputSystem.dll"),

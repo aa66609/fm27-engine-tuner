@@ -158,6 +158,10 @@ public sealed class PanelI18n
     };
 
     private Dictionary<string, string> _strings = new(StringComparer.Ordinal);
+    private const long PreferenceReadIntervalMs = 4000;
+    private static long _nextPreferenceReadMs;
+    private static bool _prefCachedHit;
+    private static byte _prefCachedLang = LangEn;
     public byte ActiveLangCode { get; private set; } = LangZhTw;
     public bool LoadedFromNative { get; private set; }
 
@@ -242,7 +246,7 @@ public sealed class PanelI18n
         {
             return siLang;
         }
-        if (TryReadPreferenceFileLanguage(out byte prefLang))
+        if (TryReadPreferenceFileLanguageCached(out byte prefLang))
         {
             return prefLang;
         }
@@ -288,6 +292,20 @@ public sealed class PanelI18n
         {
         }
         return false;
+    }
+
+    public static void InvalidatePreferenceCache() => _nextPreferenceReadMs = 0;
+
+    private static bool TryReadPreferenceFileLanguageCached(out byte lang)
+    {
+        long now = Environment.TickCount64;
+        if (now >= _nextPreferenceReadMs)
+        {
+            _prefCachedHit = TryReadPreferenceFileLanguage(out _prefCachedLang);
+            _nextPreferenceReadMs = now + PreferenceReadIntervalMs;
+        }
+        lang = _prefCachedLang;
+        return _prefCachedHit;
     }
 
     private static bool TryReadPreferenceFileLanguage(out byte lang)

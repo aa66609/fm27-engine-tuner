@@ -88,6 +88,7 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         let desk = &mut self.ws.hero;
         if desk.tune().is_some_and(|t| t.uid() != uid && t.is_dirty()) && !desk.blocked() {
+            self.dismiss_stale_toast();
             self.modal = Some(OpenModal::HeroDiscard(Some(uid)));
         } else {
             desk.roster.selected = Some(uid);

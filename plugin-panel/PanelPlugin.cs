@@ -6,7 +6,9 @@ using System.Reflection;
 using System.Runtime.Versioning;
 using BepInEx;
 using BepInEx.Configuration;
+using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
+using Il2CppInterop.Runtime.Attributes;
 using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 
@@ -56,9 +58,65 @@ public sealed class PanelPlugin : BasePlugin
         UnityEngine.Object.DontDestroyOnLoad(_hostObject);
 
         PanelController controller = _hostObject.AddComponent<PanelController>();
-        controller.Initialize(Log, bridge, cfgHotkey, cfgLanguage, cfgCreateMode);
+        var runtime = new PanelRuntime();
+        runtime.Initialize(controller, Log, bridge, cfgHotkey, cfgLanguage, cfgCreateMode);
+        controller.Attach(runtime, Log);
 
         Log.LogInfo(
             $"{PluginName} {PluginVersion} loaded (dir={pluginDir}, panelApi={(bridge.HasReadApi ? "v" + bridge.ApiVersion : "missing")})");
+    }
+}
+
+public sealed class PanelController : MonoBehaviour
+{
+    private PanelRuntime? _runtime;
+    private ManualLogSource? _log;
+    private bool _loggedUpdateError;
+
+    public PanelController(IntPtr ptr) : base(ptr) { }
+
+    [HideFromIl2Cpp]
+    internal void Attach(PanelRuntime runtime, ManualLogSource log)
+    {
+        _runtime = runtime;
+        _log = log;
+    }
+
+    private void Update()
+    {
+        try
+        {
+            _runtime?.Update();
+        }
+        catch (Exception ex)
+        {
+            if (!_loggedUpdateError)
+            {
+                _loggedUpdateError = true;
+                _log?.LogError($"PanelController.Update error: {ex}");
+            }
+        }
+    }
+
+    private void OnDisable()
+    {
+        try
+        {
+            _runtime?.OnDisable();
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnDestroy()
+    {
+        try
+        {
+            _runtime?.OnDestroy();
+        }
+        catch
+        {
+        }
     }
 }

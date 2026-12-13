@@ -109,7 +109,11 @@ public sealed class HeroesAndEditViews
         var who = new VisualElement();
         who.style.flexGrow = 1;
         who.style.minWidth = 0;
-        who.Add(PanelStyles.MakeLabel(displayName, 13.5f, PanelStyles.Ink, true));
+        who.style.overflow = Overflow.Hidden;
+        who.style.marginRight = 8;
+        var nameLbl = PanelStyles.MakeLabel(displayName, 13.5f, PanelStyles.Ink, true);
+        PanelStyles.ApplyEllipsis(nameLbl);
+        who.Add(nameLbl);
         who.Add(PanelStyles.MakeLabel($"{posPart}ID {player.Uid}", 11.5f, PanelStyles.Subtle, false, true));
         top.Add(who);
 
@@ -356,14 +360,14 @@ public sealed class HeroesAndEditViews
         valLbl.style.marginRight = 8;
         top.Add(valLbl);
 
-        var minus = PanelStyles.MakeIconButton("−", () => sp.OnSet(Math.Max(sp.Min, sp.Value - sp.Step)), true, enabled && sp.Value > sp.Min);
+        var minus = PanelStyles.MakeIconButton("-", () => sp.OnSet(Math.Max(sp.Min, sp.Value - sp.Step)), true, enabled && sp.Value > sp.Min);
         minus.style.marginRight = 4;
         top.Add(minus);
         var plus = PanelStyles.MakeIconButton("+", () => sp.OnSet(Math.Min(sp.Max, sp.Value + sp.Step)), true, enabled && sp.Value < sp.Max);
         top.Add(plus);
         if (sp.IsOverridden)
         {
-            var rst = PanelStyles.MakeIconButton("↺", sp.OnReset, true, enabled);
+            var rst = PanelStyles.MakeIconBoxButton("sync", sp.OnReset, true, enabled);
             rst.tooltip = i18n.T("edit.reset_tip");
             rst.style.marginLeft = 4;
             top.Add(rst);

@@ -148,6 +148,7 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         let desk = &mut self.ws.hero;
         if !desk.close_tune(false) && desk.tune().is_some_and(|t| t.is_dirty()) && !desk.blocked() {
+            self.dismiss_stale_toast();
             self.modal = Some(OpenModal::HeroDiscard(None));
         }
         cx.notify();

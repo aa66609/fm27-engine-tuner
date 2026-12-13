@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace FM27EngineTuner.Panel;
 
-public sealed partial class PanelController
+public sealed partial class PanelRuntime
 {
     private const int MaxSafeFlairCap = 105;
 

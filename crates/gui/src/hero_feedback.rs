@@ -127,3 +127,33 @@ impl Feedback {
         }
     }
 }
+
+pub fn is_transient_hero_toast(toast: &HeroToast) -> bool {
+    matches!(
+        toast,
+        HeroToast::Created(_) | HeroToast::Added(..) | HeroToast::TuneSkipped(..)
+    )
+}
+
+pub fn bump_hero_toast_gen_if_idle(gen_id: &mut u64, toasts: &[HeroToast]) {
+    if !toasts.iter().any(is_transient_hero_toast) {
+        *gen_id = gen_id.wrapping_add(1);
+    }
+}
+
+pub fn expire_transient_hero_toasts_if_visible(
+    toasts: &mut Vec<HeroToast>,
+    current_gen: u64,
+    scheduled_gen: u64,
+    dimmed_modal: bool,
+) -> Option<bool> {
+    if current_gen != scheduled_gen {
+        return Some(false);
+    }
+    if dimmed_modal {
+        return None;
+    }
+    let before = toasts.len();
+    toasts.retain(|t| !is_transient_hero_toast(t));
+    Some(toasts.len() != before)
+}

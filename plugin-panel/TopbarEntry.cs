@@ -37,13 +37,28 @@ public sealed class TopbarEntry
     private Label? _countLabel;
     private VisualElement? _dot;
     private bool _isLight;
+    private int _fontVersion = -1;
+    private int _menuChildCount = -1;
+    private (TopbarEntryState, int?, bool, string, bool, byte, bool, int)? _visualKey;
 
-    public bool IsMounted =>
-        _button != null
-        && _button.parent != null
-        && _button.panel != null
-        && MountedDocument != null
-        && MountedDocument.isActiveAndEnabled;
+    public bool IsMounted
+    {
+        get
+        {
+            try
+            {
+                return DailySceneGate.IsIl2CppAlive(_button)
+                    && DailySceneGate.IsIl2CppAlive(_button!.parent)
+                    && _button.panel != null
+                    && DailySceneGate.IsUnityAlive(MountedDocument)
+                    && MountedDocument!.isActiveAndEnabled;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
     public UIDocument? MountedDocument { get; private set; }
 
     public TopbarEntry(Action onClick)
@@ -51,19 +66,21 @@ public sealed class TopbarEntry
         _onClick = onClick;
     }
 
-    public bool EnsureMounted(TopbarMountTarget target)
+    public bool EnsureMounted(TopbarMountTarget target, byte langCode)
     {
         _isLight = target.IsLightTheme;
         VisualElement menu = target.Menu;
+        PanelFonts.ResolveFromHost(target.Document.rootVisualElement, langCode);
 
-        DeduplicateExisting(menu);
-        if (_button != null
+        DeduplicateIfChanged(menu);
+        if (DailySceneGate.IsIl2CppAlive(_button)
             && _mountedMenuPtr == menu.Pointer
-            && _button.parent != null
+            && DailySceneGate.IsIl2CppAlive(_button!.parent)
             && _button.parent.Pointer == menu.Pointer
             && _button.panel != null)
         {
             MountedDocument = target.Document;
+            if (_fontVersion != PanelFonts.Version) ApplyFonts();
             _button.style.display = DisplayStyle.Flex;
             return true;
         }
@@ -73,15 +90,20 @@ public sealed class TopbarEntry
         int idx = menu.IndexOf(target.SearchAnchor);
         menu.Insert(idx >= 0 ? idx : 0, _button);
         _mountedMenuPtr = menu.Pointer;
+        _menuChildCount = menu.childCount;
         MountedDocument = target.Document;
         return true;
     }
 
     public void Hide()
     {
-        if (_button != null)
+        if (!DailySceneGate.IsIl2CppAlive(_button)) return;
+        try
         {
-            _button.style.display = DisplayStyle.None;
+            _button!.style.display = DisplayStyle.None;
+        }
+        catch
+        {
         }
     }
 
@@ -89,7 +111,16 @@ public sealed class TopbarEntry
     {
         if (_button != null)
         {
-            _button.RemoveFromHierarchy();
+            try
+            {
+                if (DailySceneGate.IsIl2CppAlive(_button))
+                {
+                    _button.RemoveFromHierarchy();
+                }
+            }
+            catch
+            {
+            }
             _button = null;
         }
         _icon = null;
@@ -97,6 +128,8 @@ public sealed class TopbarEntry
         _countLabel = null;
         _dot = null;
         _mountedMenuPtr = IntPtr.Zero;
+        _menuChildCount = -1;
+        _visualKey = null;
         MountedDocument = null;
     }
 
@@ -110,70 +143,85 @@ public sealed class TopbarEntry
 
     public void UpdateVisual(PanelI18n i18n, TopbarEntryState state, int? count, bool panelOpen, string hotkey)
     {
-        if (_button == null || _icon == null || _label == null || _countLabel == null || _dot == null)
+        if (!IsMounted
+            || !DailySceneGate.IsIl2CppAlive(_button)
+            || !DailySceneGate.IsIl2CppAlive(_icon)
+            || !DailySceneGate.IsIl2CppAlive(_label)
+            || !DailySceneGate.IsIl2CppAlive(_countLabel)
+            || !DailySceneGate.IsIl2CppAlive(_dot))
         {
             return;
         }
 
-        Color okCol = _isLight ? LightOk : DarkOk;
-        Color warnCol = _isLight ? LightWarn : DarkWarn;
-        Color offCol = _isLight ? LightOff : DarkOff;
-        Color pressBg = _isLight ? LightPress : DarkPress;
+        var key = (state, count, panelOpen, hotkey, _isLight, i18n.ActiveLangCode, i18n.LoadedFromNative, PanelFonts.Version);
+        if (key.Equals(_visualKey)) return;
+        try
+        {
+            if (_fontVersion != PanelFonts.Version) ApplyFonts();
+            Color okCol = _isLight ? LightOk : DarkOk;
+            Color warnCol = _isLight ? LightWarn : DarkWarn;
+            Color offCol = _isLight ? LightOff : DarkOff;
+            Color pressBg = _isLight ? LightPress : DarkPress;
 
-        string iconName = state switch
-        {
-            TopbarEntryState.Saving => "sync",
-            TopbarEntryState.NeedsUpdate => "unplug",
-            _ => "bolt",
-        };
-        Texture2D? tex = PanelIcons.Get(iconName);
-        if (tex != null) _icon.style.backgroundImage = new StyleBackground(tex);
+            string iconName = state switch
+            {
+                TopbarEntryState.Saving => "sync",
+                TopbarEntryState.NeedsUpdate => "unplug",
+                _ => "bolt",
+            };
+            Texture2D? tex = PanelIcons.Get(iconName);
+            if (tex != null) _icon!.style.backgroundImage = new StyleBackground(tex);
 
-        _label.text = state == TopbarEntryState.Saving ? i18n.T("entry.saving") : i18n.T("entry.heroes");
+            _label!.text = state == TopbarEntryState.Saving ? i18n.T("entry.saving") : i18n.T("entry.heroes");
 
-        if (state == TopbarEntryState.NeedsUpdate)
-        {
-            _countLabel.text = i18n.T("entry.needs_update");
-            _countLabel.style.display = DisplayStyle.Flex;
-        }
-        else if (count.HasValue)
-        {
-            _countLabel.text = i18n.TF("entry.count", ("n", count.Value.ToString()));
-            _countLabel.style.display = DisplayStyle.Flex;
-        }
-        else
-        {
-            _countLabel.style.display = DisplayStyle.None;
-        }
+            if (state == TopbarEntryState.NeedsUpdate)
+            {
+                _countLabel!.text = i18n.T("entry.needs_update");
+                _countLabel.style.display = DisplayStyle.Flex;
+            }
+            else if (count.HasValue)
+            {
+                _countLabel!.text = i18n.TF("entry.count", ("n", count.Value.ToString()));
+                _countLabel.style.display = DisplayStyle.Flex;
+            }
+            else
+            {
+                _countLabel!.style.display = DisplayStyle.None;
+            }
 
-        if (state == TopbarEntryState.Saving)
-        {
-            _dot.style.display = DisplayStyle.None;
-        }
-        else
-        {
-            _dot.style.display = DisplayStyle.Flex;
-            _dot.style.backgroundColor = state switch
+            if (state == TopbarEntryState.Saving)
+            {
+                _dot!.style.display = DisplayStyle.None;
+            }
+            else
+            {
+                _dot!.style.display = DisplayStyle.Flex;
+                _dot.style.backgroundColor = state switch
+                {
+                    TopbarEntryState.Warn => warnCol,
+                    TopbarEntryState.Inactive => offCol,
+                    TopbarEntryState.NeedsUpdate => offCol,
+                    _ => okCol,
+                };
+            }
+
+            _icon!.style.unityBackgroundImageTintColor = state switch
             {
                 TopbarEntryState.Warn => warnCol,
                 TopbarEntryState.Inactive => offCol,
                 TopbarEntryState.NeedsUpdate => offCol,
-                _ => okCol,
+                _ => StyleKeyword.Null,
             };
+
+            _button!.style.backgroundColor = panelOpen ? pressBg : Color.clear;
+            _button.style.borderBottomWidth = 2;
+            _button.style.borderBottomColor = panelOpen ? okCol : Color.clear;
+            _button.tooltip = i18n.TF(panelOpen ? "entry.close_aria" : "entry.open_aria", ("hotkey", hotkey));
+            _visualKey = key;
         }
-
-        _icon.style.unityBackgroundImageTintColor = state switch
+        catch
         {
-            TopbarEntryState.Warn => warnCol,
-            TopbarEntryState.Inactive => offCol,
-            TopbarEntryState.NeedsUpdate => offCol,
-            _ => StyleKeyword.Null,
-        };
-
-        _button.style.backgroundColor = panelOpen ? pressBg : Color.clear;
-        _button.style.borderBottomWidth = 2;
-        _button.style.borderBottomColor = panelOpen ? okCol : Color.clear;
-        _button.tooltip = i18n.TF(panelOpen ? "entry.close_aria" : "entry.open_aria", ("hotkey", hotkey));
+        }
     }
 
     private Button BuildButton()
@@ -183,6 +231,7 @@ public sealed class TopbarEntry
         btn.AddToClassList("nonDiegeticButton");
         btn.AddToClassList("nd-flat-black");
         PanelStyles.ResetButton(btn);
+        PanelFonts.Apply(btn);
         btn.style.flexDirection = FlexDirection.Row;
         btn.style.alignItems = Align.Center;
         btn.style.flexShrink = 0;
@@ -205,8 +254,9 @@ public sealed class TopbarEntry
 
         _label = new Label("Heroes");
         _label.AddToClassList("nd-flat-black");
+        PanelFonts.Apply(_label);
         _label.style.fontSize = 13.5f;
-        _label.style.unityFontStyleAndWeight = FontStyle.Bold;
+        PanelFonts.ApplyEmphasis(_label);
         _label.style.whiteSpace = WhiteSpace.NoWrap;
         _label.style.marginRight = 5;
         PanelStyles.SetPadding(_label, 0, 0);
@@ -214,8 +264,9 @@ public sealed class TopbarEntry
 
         _countLabel = new Label("0");
         _countLabel.AddToClassList("nd-flat-black");
+        PanelFonts.Apply(_countLabel);
         _countLabel.style.fontSize = 12.5f;
-        _countLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+        PanelFonts.ApplyEmphasis(_countLabel);
         _countLabel.style.opacity = 0.78f;
         _countLabel.style.whiteSpace = WhiteSpace.NoWrap;
         _countLabel.style.marginRight = 6;
@@ -226,20 +277,40 @@ public sealed class TopbarEntry
         _dot.style.width = 6;
         _dot.style.height = 6;
         _dot.style.flexShrink = 0;
-        PanelStyles.SetRadius(_dot, 999);
+        PanelStyles.SetRadius(_dot, 3);
         btn.Add(_dot);
 
+        _visualKey = null;
+        _fontVersion = PanelFonts.Version;
         return btn;
+    }
+
+    private void ApplyFonts()
+    {
+        PanelFonts.Apply(_button);
+        PanelFonts.ApplyEmphasis(_label);
+        PanelFonts.ApplyEmphasis(_countLabel);
+        _fontVersion = PanelFonts.Version;
+    }
+
+    private void DeduplicateIfChanged(VisualElement menu)
+    {
+        int count = menu.childCount;
+        if (menu.Pointer == _mountedMenuPtr && count == _menuChildCount) return;
+        DeduplicateExisting(menu);
+        _menuChildCount = menu.childCount;
     }
 
     private void DeduplicateExisting(VisualElement menu)
     {
+        IntPtr ownPtr = DailySceneGate.IsIl2CppAlive(_button) ? _button!.Pointer : IntPtr.Zero;
         for (int i = menu.childCount - 1; i >= 0; i--)
         {
             VisualElement child = menu[i];
-            if (child.name == EntryElementName && (_button == null || child.Pointer != _button.Pointer))
+            if (!DailySceneGate.IsIl2CppAlive(child)) continue;
+            if (child.name == EntryElementName && (ownPtr == IntPtr.Zero || child.Pointer != ownPtr))
             {
-                child.RemoveFromHierarchy();
+                try { child.RemoveFromHierarchy(); } catch { }
             }
         }
     }

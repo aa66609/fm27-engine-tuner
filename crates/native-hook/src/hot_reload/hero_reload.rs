@@ -1,12 +1,19 @@
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use fm27_tuner_core::{HeroConfig, HeroFileState, HeroMode, Lang, hero_file};
 
+use crate::hot_reload::slot::with_tls_slot;
 use crate::logger::{self, Logger};
+
+thread_local! {
+    static TLS_HERO_SLOT: RefCell<Option<(usize, u64, Arc<HeroConfig>)>> = const { RefCell::new(None) };
+}
 
 const DEFAULT_HERO_RELOAD_INTERVAL: Duration = Duration::from_millis(1000);
 
@@ -41,6 +48,8 @@ pub struct HotHeroConfig {
     state: RwLock<HotHeroState>,
     reload_lock: Mutex<()>,
     check_interval: Duration,
+    generation: AtomicU64,
+    background_polled: AtomicBool,
 }
 
 impl HotHeroConfig {
@@ -66,35 +75,26 @@ impl HotHeroConfig {
         let mut had_parse_error = false;
         let (file_present, last_mtime, last_len, cfg) = match hero_file::read_snapshot(&hero_path, Lang::En) {
             Ok(snap) => {
-                let post = stat_entry(&hero_path);
-                let (m, l) = stable_stat(pre, post);
+                let (m, l) = stable_stat(pre, stat_entry(&hero_path));
                 match snap.state {
                     HeroFileState::Missing => (false, None, None, HeroConfig::default()),
                     HeroFileState::Valid(parsed) => (true, m, l, parsed),
                     HeroFileState::Invalid(inv) => {
                         had_parse_error = true;
-                        let msg = inv.message(Lang::En);
-                        emit_warn(
-                            custom_logger,
-                            &format!(
-                                "Ignored invalid heroes.cfg at {} (Hero Mode disabled; levers.cfg unaffected): {msg}",
-                                hero_path.display()
-                            ),
-                        );
+                        emit_warn(custom_logger, &format!(
+                            "Ignored invalid heroes.cfg at {} (Hero Mode disabled; levers.cfg unaffected): {}",
+                            hero_path.display(), inv.message(Lang::En)
+                        ));
                         (true, m, l, HeroConfig::default())
                     }
                 }
             }
             Err(e) => {
                 had_parse_error = true;
-                let msg = e.message(Lang::En);
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Could not read heroes.cfg at {} (Hero Mode disabled): {msg}",
-                        hero_path.display()
-                    ),
-                );
+                emit_warn(custom_logger, &format!(
+                    "Could not read heroes.cfg at {} (Hero Mode disabled): {}",
+                    hero_path.display(), e.message(Lang::En)
+                ));
                 (pre.is_present(), None, None, HeroConfig::default())
             }
         };
@@ -117,8 +117,49 @@ impl HotHeroConfig {
             }),
             reload_lock: Mutex::new(()),
             check_interval,
+            generation: AtomicU64::new(1),
+            background_polled: AtomicBool::new(false),
         };
         (hot, summary)
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn set_background_polled(&self, enabled: bool) {
+        self.background_polled.store(enabled, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_background_polled(&self) -> bool {
+        self.background_polled.load(Ordering::Acquire)
+    }
+
+    pub fn poll_background(&self) {
+        let _ = self.poll_now(None);
+    }
+
+    fn read_active_arc(&self) -> Arc<HeroConfig> {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&guard.active)
+    }
+
+    fn read_active_with_gen(&self) -> (u64, Arc<HeroConfig>) {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        (self.generation.load(Ordering::Acquire), Arc::clone(&guard.active))
+    }
+
+    pub fn with_active_fast<R>(&self, f: impl FnOnce(u64, &Arc<HeroConfig>) -> R) -> R {
+        if !self.is_background_polled() {
+            let _ = self.get_active();
+            let (ver, active) = self.read_active_with_gen();
+            return f(ver, &active);
+        }
+        let owner = self as *const Self as usize;
+        let ver = self.generation();
+        with_tls_slot(&TLS_HERO_SLOT, owner, ver, || self.read_active_arc(), f)
     }
 
     pub fn get_active(&self) -> Arc<HeroConfig> {
@@ -130,17 +171,23 @@ impl HotHeroConfig {
     }
 
     fn get_active_inner(&self, custom_logger: Option<&Logger>) -> Arc<HeroConfig> {
+        if self.is_background_polled() && custom_logger.is_none() {
+            return self.read_active_arc();
+        }
         {
             let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
             if guard.last_check.elapsed() < self.check_interval {
                 return Arc::clone(&guard.active);
             }
         }
+        self.poll_now(custom_logger)
+    }
 
+    fn poll_now(&self, custom_logger: Option<&Logger>) -> Arc<HeroConfig> {
         let _reload_guard = self.reload_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (hero_path, prev_mtime, prev_len) = {
             let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if guard.last_check.elapsed() < self.check_interval {
+            if !self.is_background_polled() && guard.last_check.elapsed() < self.check_interval {
                 return Arc::clone(&guard.active);
             }
             (guard.hero_path.clone(), guard.last_mtime, guard.last_len)
@@ -161,15 +208,13 @@ impl HotHeroConfig {
                     guard.last_len = None;
                     guard.active = Arc::new(HeroConfig::default());
                     guard.stale_invalid = false;
+                    self.generation.fetch_add(1, Ordering::Release);
                     let active = Arc::clone(&guard.active);
                     drop(guard);
-                    emit_info(
-                        custom_logger,
-                        &format!(
-                            "Hot-reload detected deleted {} — Hero Mode switched to off (restoring active heroes)",
-                            hero_path.display()
-                        ),
-                    );
+                    emit_info(custom_logger, &format!(
+                        "Hot-reload detected deleted {} — Hero Mode switched to off (restoring active heroes)",
+                        hero_path.display()
+                    ));
                     return active;
                 }
                 return Arc::clone(&guard.active);
@@ -182,13 +227,10 @@ impl HotHeroConfig {
                 guard.stale_invalid = true;
                 let active = Arc::clone(&guard.active);
                 drop(guard);
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Hot-reload could not stat {} (keeping previous Hero config): {msg}",
-                        hero_path.display()
-                    ),
-                );
+                emit_warn(custom_logger, &format!(
+                    "Hot-reload could not stat {} (keeping previous Hero config): {msg}",
+                    hero_path.display()
+                ));
                 return active;
             }
             StatEntry::Present(mtime, len) => {
@@ -224,7 +266,10 @@ impl HotHeroConfig {
     pub fn force_reload_now(&self) -> Result<(), String> {
         let _reload_guard = self.reload_lock.lock().unwrap_or_else(|e| e.into_inner());
         let hero_path = self.hero_path();
+        let pre = stat_entry(&hero_path);
         let snap = hero_file::read_snapshot(&hero_path, Lang::En);
+        let post = stat_entry(&hero_path);
+        let (stable_mtime, stable_len) = stable_stat(pre, post);
         let res = match &snap {
             Ok(s) => match &s.state {
                 HeroFileState::Missing | HeroFileState::Valid(_) => Ok(()),
@@ -232,7 +277,7 @@ impl HotHeroConfig {
             },
             Err(e) => Err(e.message(Lang::En)),
         };
-        let _ = self.apply_snapshot(&hero_path, snap, None, None, None, true);
+        let _ = self.apply_snapshot(&hero_path, snap, stable_mtime, stable_len, None, true);
         res
     }
 
@@ -254,6 +299,7 @@ impl HotHeroConfig {
                     guard.last_len = None;
                     guard.active = Arc::new(HeroConfig::default());
                     guard.stale_invalid = false;
+                    self.generation.fetch_add(1, Ordering::Release);
                     Arc::clone(&guard.active)
                 }
                 HeroFileState::Valid(cfg) => {
@@ -263,13 +309,11 @@ impl HotHeroConfig {
                     let count = cfg.players.len();
                     guard.active = Arc::new(cfg);
                     guard.stale_invalid = false;
+                    self.generation.fetch_add(1, Ordering::Release);
                     let active = Arc::clone(&guard.active);
                     drop(guard);
                     let prefix = if is_panel { "Panel reloaded" } else { "Hot-reloaded" };
-                    emit_info(
-                        custom_logger,
-                        &format!("{prefix} heroes.cfg (mode={mode_str}, players={count})"),
-                    );
+                    emit_info(custom_logger, &format!("{prefix} heroes.cfg (mode={mode_str}, players={count})"));
                     active
                 }
                 HeroFileState::Invalid(inv) => {
@@ -280,12 +324,7 @@ impl HotHeroConfig {
                     drop(guard);
                     let msg = inv.message(Lang::En);
                     let prefix = if is_panel { "Panel reload" } else { "Hot-reload" };
-                    emit_warn(
-                        custom_logger,
-                        &format!(
-                            "{prefix} ignored invalid heroes.cfg (keeping previous Hero config): {msg}"
-                        ),
-                    );
+                    emit_warn(custom_logger, &format!("{prefix} ignored invalid heroes.cfg (keeping previous Hero config): {msg}"));
                     active
                 }
             },
@@ -296,13 +335,7 @@ impl HotHeroConfig {
                 let active = Arc::clone(&guard.active);
                 drop(guard);
                 let msg = e.message(Lang::En);
-                emit_warn(
-                    custom_logger,
-                    &format!(
-                        "Hot-reload could not read {} (keeping previous Hero config): {msg}",
-                        hero_path.display()
-                    ),
-                );
+                emit_warn(custom_logger, &format!("Hot-reload could not read {} (keeping previous Hero config): {msg}", hero_path.display()));
                 active
             }
         }

@@ -12,13 +12,15 @@ using UnityEngine.UIElements;
 
 namespace FM27EngineTuner.Panel;
 
-public sealed partial class PanelController : MonoBehaviour
+public sealed partial class PanelRuntime
 {
     private const uint WriteTimeoutMs = 2000u;
     private const float PollIntervalSeconds = 0.45f;
+    private const float ClosedRefreshIntervalSeconds = 1.5f;
     private const float ArmedRemoveSeconds = 3.0f;
     private const string InputRequesterKey = "FM27EngineTuner.Panel.Search";
 
+    private MonoBehaviour? _host;
     private ManualLogSource? _log;
     private NativePanelBridge? _bridge;
     private ConfigEntry<string>? _cfgHotkey;
@@ -49,6 +51,7 @@ public sealed partial class PanelController : MonoBehaviour
     private bool _focusSearchNext;
     private bool _notifiedHookDisabled;
     private float _nextPollTime;
+    private float _nextClosedRefreshTime;
     private float _armedExpireTime;
 
     private PanelSnapshotDto? _snapshot;
@@ -67,15 +70,15 @@ public sealed partial class PanelController : MonoBehaviour
     private bool _uiDirty;
     private bool _pickPreserveRefreshDirty;
 
-    public PanelController(IntPtr ptr) : base(ptr) { }
-
     internal void Initialize(
+        MonoBehaviour host,
         ManualLogSource log,
         NativePanelBridge bridge,
         ConfigEntry<string> cfgHotkey,
         ConfigEntry<string> cfgLanguage,
         ConfigEntry<string> cfgCreateMode)
     {
+        _host = host;
         _log = log;
         _bridge = bridge;
         _cfgHotkey = cfgHotkey;
@@ -88,7 +91,7 @@ public sealed partial class PanelController : MonoBehaviour
         RefreshNativeReadOnly();
     }
 
-    private void Update()
+    internal void Update()
     {
         DrainMainThreadQueue();
         if (_bridge == null || _topbarEntry == null) return;
@@ -123,7 +126,7 @@ public sealed partial class PanelController : MonoBehaviour
         }
     }
 
-    private void OnDisable()
+    internal void OnDisable()
     {
         ReleaseInputBlock();
         _squad.Dispose();
@@ -131,13 +134,14 @@ public sealed partial class PanelController : MonoBehaviour
         _topbarEntry?.Detach();
     }
 
-    private void OnDestroy()
+    internal void OnDestroy()
     {
         ReleaseInputBlock();
         _squad.Dispose();
         DetachOverlay();
         _topbarEntry?.Detach();
         PanelIcons.DisposeAll();
+        PanelFonts.ResetCache();
     }
 
     private void PollDailyState(float now)
@@ -166,14 +170,19 @@ public sealed partial class PanelController : MonoBehaviour
         TopbarMountTarget? target = _gate.FindTopbarTarget();
         if (target.HasValue)
         {
-            _topbarEntry.EnsureMounted(target.Value);
+            _topbarEntry.EnsureMounted(target.Value, _i18n.ActiveLangCode);
         }
         else
         {
             _topbarEntry.Detach();
         }
 
-        bool dataChanged = RefreshNativeReadOnly();
+        bool dataChanged = false;
+        if (_isOpen || now >= _nextClosedRefreshTime)
+        {
+            _nextClosedRefreshTime = now + ClosedRefreshIntervalSeconds;
+            dataChanged = RefreshNativeReadOnly();
+        }
         UpdateTopbarEntryVisual();
 
         if (_hookState != null && _hookState.Disabled)
@@ -238,6 +247,7 @@ public sealed partial class PanelController : MonoBehaviour
     {
         _isOpen = true;
         _hasOpenedOnce = true;
+        PanelI18n.InvalidatePreferenceCache();
         _squad.EnsureLoaded(Time.unscaledTime);
         RefreshNativeReadOnly();
         if (!EnsureOverlayMounted() || _shell == null)
@@ -256,48 +266,41 @@ public sealed partial class PanelController : MonoBehaviour
         _isCapturingHotkey = false;
         _searchFocused = false;
         ReleaseInputBlock();
-        if (_shell != null)
+        if (_shell != null && DailySceneGate.IsIl2CppAlive(_shell.Root))
         {
-            _shell.Root.style.display = DisplayStyle.None;
+            try { _shell.Root.style.display = DisplayStyle.None; } catch { }
         }
         UpdateTopbarEntryVisual();
     }
 
+    private UIDocument? ResolveOverlayHost()
+    {
+        static bool Usable(UIDocument? d) =>
+            DailySceneGate.IsUnityAlive(d) && d!.isActiveAndEnabled && DailySceneGate.IsIl2CppAlive(d.rootVisualElement);
+        UIDocument? mounted = _topbarEntry?.MountedDocument;
+        if (Usable(mounted)) return mounted;
+        TopbarMountTarget? top = _gate.FindTopbarTarget();
+        if (top.HasValue && Usable(top.Value.Document)) return top.Value.Document;
+        UIDocument? fallback = _gate.FindFallbackOverlayDocument();
+        return Usable(fallback) ? fallback : null;
+    }
+
     private bool EnsureOverlayMounted()
     {
-        UIDocument? hostDoc = null;
-        if (_topbarEntry != null)
-        {
-            UIDocument? mounted = _topbarEntry.MountedDocument;
-            if (mounted != null && mounted.isActiveAndEnabled && mounted.rootVisualElement != null)
-            {
-                hostDoc = mounted;
-            }
-        }
-        if (hostDoc == null)
-        {
-            TopbarMountTarget? top = _gate.FindTopbarTarget();
-            if (top.HasValue && top.Value.Document != null
-                && top.Value.Document.isActiveAndEnabled
-                && top.Value.Document.rootVisualElement != null)
-            {
-                hostDoc = top.Value.Document;
-            }
-        }
-        if (hostDoc == null)
-        {
-            hostDoc = _gate.FindFallbackOverlayDocument();
-        }
-        VisualElement? hostRoot = hostDoc != null && hostDoc.isActiveAndEnabled ? hostDoc.rootVisualElement : null;
-        if (hostDoc == null || hostRoot == null) return false;
+        UIDocument? hostDoc = ResolveOverlayHost();
+        VisualElement? hostRoot = hostDoc?.rootVisualElement;
+        if (hostDoc == null || !DailySceneGate.IsIl2CppAlive(hostRoot)) return false;
+        PanelFonts.ResolveFromHost(hostRoot, _i18n.ActiveLangCode);
 
         if (_shell != null
-            && _overlayDoc != null
-            && _overlayDoc.Pointer == hostDoc.Pointer
-            && _shell.Root.parent != null
-            && _shell.Root.parent.Pointer == hostRoot.Pointer
+            && DailySceneGate.IsUnityAlive(_overlayDoc)
+            && DailySceneGate.IsIl2CppAlive(_shell.Root)
+            && _overlayDoc!.Pointer == hostDoc.Pointer
+            && DailySceneGate.IsIl2CppAlive(_shell.Root.parent)
+            && _shell.Root.parent.Pointer == hostRoot!.Pointer
             && _shell.Root.panel != null)
         {
+            PanelShellBuilder.RefreshChromeFonts(_shell);
             _shell.Root.style.display = DisplayStyle.Flex;
             AnchorOverlay();
             return true;
@@ -306,7 +309,7 @@ public sealed partial class PanelController : MonoBehaviour
         DetachOverlay();
         _overlayDoc = hostDoc;
         _shell = PanelShellBuilder.Build(ClosePanelKeepDraft);
-        hostRoot.Add(_shell.Root);
+        hostRoot!.Add(_shell.Root);
         _uiDirty = true;
         AnchorOverlay();
         return true;
@@ -316,7 +319,7 @@ public sealed partial class PanelController : MonoBehaviour
     {
         if (_shell != null)
         {
-            _shell.Root.RemoveFromHierarchy();
+            try { if (DailySceneGate.IsIl2CppAlive(_shell.Root)) _shell.Root.RemoveFromHierarchy(); } catch { }
             _shell = null;
         }
         _overlayDoc = null;
@@ -324,10 +327,11 @@ public sealed partial class PanelController : MonoBehaviour
 
     private void AnchorOverlay()
     {
-        if (_shell == null || _overlayDoc == null || !_overlayDoc.isActiveAndEnabled) return;
+        if (_shell == null || !DailySceneGate.IsIl2CppAlive(_shell.Root)
+            || !DailySceneGate.IsUnityAlive(_overlayDoc) || !_overlayDoc!.isActiveAndEnabled) return;
         VisualElement? root = _overlayDoc.rootVisualElement;
-        if (root == null) return;
-        PanelShellBuilder.PositionAnchored(_shell.Root, _topbarEntry?.GetWorldBound(), root.worldBound);
+        if (!DailySceneGate.IsIl2CppAlive(root)) return;
+        PanelShellBuilder.PositionAnchored(_shell.Root, _topbarEntry?.GetWorldBound(), root!.worldBound);
     }
 
     private bool RefreshNativeReadOnly()
@@ -402,29 +406,21 @@ public sealed partial class PanelController : MonoBehaviour
     {
         try
         {
+            if (!DailySceneGate.IsUnityAlive(_host)) return;
             SI.Input.InputManager? mgr = SI.Input.InputManager.Exists() ? SI.Input.InputManager.Instance : null;
-            if (mgr != null)
-            {
-                mgr.BlockInput(new InputRequestKey(this, InputRequesterKey));
-            }
+            if (DailySceneGate.IsUnityAlive(mgr)) mgr!.BlockInput(new InputRequestKey(_host!, InputRequesterKey));
         }
-        catch
-        {
-        }
+        catch { }
     }
 
     private void ReleaseInputBlock()
     {
         try
         {
+            if (!DailySceneGate.IsUnityAlive(_host)) return;
             SI.Input.InputManager? mgr = SI.Input.InputManager.Exists() ? SI.Input.InputManager.Instance : null;
-            if (mgr != null)
-            {
-                mgr.RemoveAllInputBlockRequestsFromRequester(this);
-            }
+            if (DailySceneGate.IsUnityAlive(mgr)) mgr!.RemoveAllInputBlockRequestsFromRequester(_host!);
         }
-        catch
-        {
-        }
+        catch { }
     }
 }

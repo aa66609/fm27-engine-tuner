@@ -13,6 +13,7 @@ pub mod hero_runtime;
 pub mod hook;
 pub mod hot_reload;
 pub mod logger;
+pub mod match_cache;
 pub mod panel_api;
 pub mod panel_codec;
 pub mod panel_json;
@@ -312,11 +313,28 @@ fn worker_main() {
                 ));
             }
         }
+
+        run_background_maintenance_loop();
     }
 
     #[cfg(not(windows))]
     {
         logger::error("fm27_engine_hook only supports Windows x64 targets");
+    }
+}
+
+#[cfg(windows)]
+fn run_background_maintenance_loop() {
+    logger::enable_async_worker();
+    hook::enable_background_config_polling();
+    let mut tick: u32 = 0;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        logger::drain_async();
+        tick = tick.wrapping_add(1);
+        if tick % 4 == 0 {
+            hook::poll_configs_once();
+        }
     }
 }
 

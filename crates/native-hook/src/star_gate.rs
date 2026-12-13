@@ -82,7 +82,21 @@ pub fn apply_prematch_star_gate_live(
     (tier, mutated)
 }
 
-/// Safely reads extended offsets from `playing_data` (guarded by both `is_range_readable` and
+fn attrs_can_match_any_tier(cfg: &StarFlairConfig, vanilla_attrs: &[u8; ATTR_BLOCK_LEN]) -> bool {
+    if check_attr_block_layout(vanilla_attrs) != LayoutCheck::Valid {
+        return false;
+    }
+    if vanilla_attrs[ATTR_IDX_GK_POS] >= 15 {
+        return false;
+    }
+    let vflair = vanilla_attrs[ATTR_IDX_FLAIR];
+    let vtech = vanilla_attrs[ATTR_IDX_TECHNIQUE];
+    [&cfg.t3, &cfg.t2, &cfg.t1]
+        .iter()
+        .any(|r| vflair >= r.min_flair_raw && vtech >= r.min_technique_raw)
+}
+
+/// Safely reads extended offsets from `playing_data` (guarded by `is_range_readable` and
 /// `is_range_writable`) and applies pre-match Star Gate updates in place.
 ///
 /// # Safety
@@ -96,21 +110,47 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
     if !cfg.is_enabled() || playing_data.is_null() || (playing_data as usize) < 0x10000 {
         return (StarTier::None, false);
     }
+    if !attrs_can_match_any_tier(cfg, vanilla_attrs) {
+        return (StarTier::None, false);
+    }
 
-    let flair_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR) };
-    let ppm_ptr = unsafe { playing_data.add(PPM_BITMASK_OFFSET) };
     let pa_ptr = unsafe { playing_data.add(PA_OFFSET) };
     let rep_ptr = unsafe { playing_data.add(CURRENT_REPUTATION_OFFSET) };
     let ca_ptr = unsafe { playing_data.add(CA_OFFSET) };
 
     #[cfg(windows)]
     {
-        if !win32::is_range_readable(flair_ptr as usize, 1)
-            || !win32::is_range_writable(flair_ptr as usize, 1)
-            || !win32::is_range_readable(ppm_ptr as usize, std::mem::size_of::<u64>())
+        let meta_span = CA_OFFSET + std::mem::size_of::<u16>() - PA_OFFSET;
+        if !win32::is_range_readable(pa_ptr as usize, meta_span) {
+            return (StarTier::None, false);
+        }
+    }
+
+    let pa = unsafe { std::ptr::read_unaligned(pa_ptr as *const u16) };
+    let current_rep = unsafe { std::ptr::read_unaligned(rep_ptr as *const u16) };
+    let ca = unsafe { std::ptr::read_unaligned(ca_ptr as *const u16) };
+
+    if cfg
+        .select_prematch(
+            vanilla_attrs[ATTR_IDX_GK_POS],
+            vanilla_attrs[ATTR_IDX_FLAIR],
+            vanilla_attrs[ATTR_IDX_TECHNIQUE],
+            ca,
+            pa,
+            current_rep,
+        )
+        .is_err()
+    {
+        return (StarTier::None, false);
+    }
+
+    let flair_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR) };
+    let ppm_ptr = unsafe { playing_data.add(PPM_BITMASK_OFFSET) };
+
+    #[cfg(windows)]
+    {
+        if !win32::is_range_writable(flair_ptr as usize, 1)
             || !win32::is_range_writable(ppm_ptr as usize, std::mem::size_of::<u64>())
-            || !win32::is_range_readable(pa_ptr as usize, std::mem::size_of::<u16>())
-            || !win32::is_range_readable(rep_ptr as usize, std::mem::size_of::<u16>() * 2)
         {
             return (StarTier::None, false);
         }
@@ -118,9 +158,6 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
 
     let mut live_flair = unsafe { *flair_ptr };
     let mut ppm = unsafe { std::ptr::read_unaligned(ppm_ptr as *const u64) };
-    let pa = unsafe { std::ptr::read_unaligned(pa_ptr as *const u16) };
-    let current_rep = unsafe { std::ptr::read_unaligned(rep_ptr as *const u16) };
-    let ca = unsafe { std::ptr::read_unaligned(ca_ptr as *const u16) };
 
     let (tier, mutated) =
         apply_prematch_star_gate_live(cfg, vanilla_attrs, &mut live_flair, &mut ppm, ca, pa, current_rep);

@@ -17,10 +17,12 @@ public sealed class PanelShellRefs
     public ScrollView ScrollBody { get; init; } = null!;
     public VisualElement SheetSlot { get; init; } = null!;
     public VisualElement ToastSlot { get; init; } = null!;
+    public Label MainTitleLabel { get; init; } = null!;
     public Label SubtitleLabel { get; init; } = null!;
     public Label HotkeyPillLabel { get; init; } = null!;
     public Button CloseButton { get; init; } = null!;
     public Label CloseHintLabel { get; init; } = null!;
+    public int FontVersion { get; set; }
 }
 
 public static class PanelShellBuilder
@@ -34,6 +36,8 @@ public static class PanelShellBuilder
     {
         var root = new VisualElement();
         root.name = "ftet-hero-panel";
+        PanelFonts.Apply(root);
+        root.style.unityFontStyleAndWeight = FontStyle.Normal;
         root.style.position = Position.Absolute;
         root.style.width = PanelWidth;
         root.style.height = PanelDefaultHeight;
@@ -45,34 +49,43 @@ public static class PanelShellBuilder
         PanelStyles.SetBorder(root, 1, PanelStyles.LineStrong);
         PanelStyles.SetRadius(root, 16);
 
-        var (head, subtitle, keyPill) = BuildHeader();
+        var (head, mainTitle, subtitle, keyPill) = BuildHeader();
+        head.style.flexShrink = 0;
         root.Add(head);
 
         var (sync, dot, syncStatus, syncDetail, syncTiming) = BuildSyncRail();
+        sync.style.flexShrink = 0;
         root.Add(sync);
 
         var tabsHost = new VisualElement();
         tabsHost.style.flexDirection = FlexDirection.Row;
         tabsHost.style.alignItems = Align.Center;
+        tabsHost.style.flexShrink = 0;
         PanelStyles.SetPadding(tabsHost, 8, 14);
         root.Add(tabsHost);
 
         var scroll = new ScrollView(ScrollViewMode.Vertical);
         scroll.style.flexGrow = 1;
+        scroll.style.flexShrink = 1;
+        scroll.style.flexBasis = 0;
         scroll.style.minHeight = 0;
-        PanelStyles.SetPadding(scroll.contentContainer, 2, 14);
+        PanelStyles.SetPadding(scroll.contentContainer, 2, 12);
+        PanelStyles.StyleDarkScrollView(scroll);
         root.Add(scroll);
 
         var sheetSlot = new VisualElement();
+        sheetSlot.style.flexShrink = 0;
         root.Add(sheetSlot);
 
         var toastSlot = new VisualElement();
+        toastSlot.style.flexShrink = 0;
         root.Add(toastSlot);
 
         var foot = new VisualElement();
         foot.style.flexDirection = FlexDirection.Row;
         foot.style.alignItems = Align.Center;
         foot.style.justifyContent = Justify.Center;
+        foot.style.flexShrink = 0;
         foot.style.height = 54;
         foot.style.borderTopWidth = 1;
         foot.style.borderTopColor = PanelStyles.Line;
@@ -96,19 +109,36 @@ public static class PanelShellBuilder
             ScrollBody = scroll,
             SheetSlot = sheetSlot,
             ToastSlot = toastSlot,
+            MainTitleLabel = mainTitle,
             SubtitleLabel = subtitle,
             HotkeyPillLabel = keyPill,
             CloseButton = closeBtn,
             CloseHintLabel = closeHint,
+            FontVersion = PanelFonts.Version,
         };
     }
 
-    private static (VisualElement Head, Label Subtitle, Label KeyPill) BuildHeader()
+    public static void RefreshChromeFonts(PanelShellRefs shell)
+    {
+        if (shell.FontVersion == PanelFonts.Version) return;
+        PanelFonts.Apply(shell.Root);
+        PanelFonts.ApplyEmphasis(shell.MainTitleLabel);
+        PanelFonts.Apply(shell.SubtitleLabel);
+        PanelFonts.Apply(shell.HotkeyPillLabel);
+        PanelFonts.ApplyEmphasis(shell.SyncStatusLabel);
+        PanelFonts.Apply(shell.SyncDetailLabel);
+        PanelFonts.Apply(shell.SyncTimingLabel);
+        PanelFonts.ApplyEmphasis(shell.CloseButton);
+        PanelFonts.Apply(shell.CloseHintLabel);
+        shell.FontVersion = PanelFonts.Version;
+    }
+
+    private static (VisualElement Head, Label MainTitle, Label Subtitle, Label KeyPill) BuildHeader()
     {
         var head = new VisualElement();
         head.style.flexDirection = FlexDirection.Row;
         head.style.alignItems = Align.Center;
-        head.style.height = 44;
+        head.style.minHeight = 44;
         PanelStyles.SetPadding(head, 10, 14);
 
         var titleWrap = new VisualElement();
@@ -123,11 +153,12 @@ public static class PanelShellBuilder
         head.Add(titleWrap);
 
         var keyPill = PanelStyles.MakeLabel("F1", 11, PanelStyles.Muted);
+        keyPill.style.flexShrink = 0;
         PanelStyles.SetBorder(keyPill, 1, PanelStyles.LineStrong);
         PanelStyles.SetRadius(keyPill, 6);
         PanelStyles.SetPadding(keyPill, 1, 6);
         head.Add(keyPill);
-        return (head, subtitle, keyPill);
+        return (head, mainTitle, subtitle, keyPill);
     }
 
     private static (VisualElement Sync, VisualElement Dot, Label Status, Label Detail, Label Timing) BuildSyncRail()
@@ -148,16 +179,19 @@ public static class PanelShellBuilder
         dot.style.flexShrink = 0;
         dot.style.marginRight = 6;
         dot.style.backgroundColor = PanelStyles.Accent;
-        PanelStyles.SetRadius(dot, 999);
+        PanelStyles.SetRadius(dot, 3.5f);
         sync.Add(dot);
 
         var syncStatus = PanelStyles.MakeLabel(string.Empty, 11.5f, PanelStyles.Ink, true);
         syncStatus.style.marginRight = 6;
+        syncStatus.style.flexShrink = 0;
         var syncDetail = PanelStyles.MakeLabel(string.Empty, 11.5f, PanelStyles.Muted);
         syncDetail.style.flexGrow = 1;
-        syncDetail.style.overflow = Overflow.Hidden;
+        syncDetail.style.flexShrink = 1;
+        PanelStyles.ApplyEllipsis(syncDetail);
         var syncTiming = PanelStyles.MakeLabel(string.Empty, 11, PanelStyles.Subtle);
         syncTiming.style.marginLeft = 6;
+        syncTiming.style.flexShrink = 0;
         sync.Add(syncStatus);
         sync.Add(syncDetail);
         sync.Add(syncTiming);

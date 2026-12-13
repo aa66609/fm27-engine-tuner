@@ -18,6 +18,12 @@ fn take_modal_edit(modal: Option<HeroModal>, editing: &mut Option<EditState>) ->
     Some(edit)
 }
 
+fn advance_hero_toast_gen(gen_id: &mut u64, completion: &Completion) {
+    if !matches!(completion, Completion::Ignored) {
+        *gen_id = gen_id.wrapping_add(1);
+    }
+}
+
 impl TunerApp {
     pub(crate) fn finish_edit_for_hero_modal(&mut self) {
         if let Some(edit) = take_modal_edit(self.ws.hero.modal(), &mut self.editing) {
@@ -30,6 +36,7 @@ impl TunerApp {
             Completion::Ignored => {}
             Completion::Done => {
                 self.finish_edit_for_hero_modal();
+                self.hero_expire_transient(cx);
                 if matches!(self.modal, Some(OpenModal::DeployConfirm(_))) {
                     self.ws.hero.refresh_deploy(self.lang);
                 }
@@ -77,6 +84,7 @@ impl TunerApp {
             let (job, result) = task.await;
             this.update(cx, |app, cx| {
                 let completion = app.ws.hero.finish_write(&job, result);
+                advance_hero_toast_gen(&mut app.hero_toast_gen, &completion);
                 app.hero_completed(completion, cx);
             })
         })
@@ -191,5 +199,68 @@ mod tests {
         assert_eq!(desk.roster.uid_input, "after");
         assert_eq!(desk.roster.note_input, "after");
         assert_eq!(desk.note_seed(7), "after");
+    }
+
+    #[test]
+    fn dismissing_non_transient_toast_preserves_surviving_transient_timer() {
+        use crate::hero_feedback::{
+            HeroToast, bump_hero_toast_gen_if_idle, expire_transient_hero_toasts_if_visible,
+        };
+        use crate::hero_roster::RemovedInfo;
+        use crate::hero_tune::TuneField;
+        use fm27_tuner_core::HeroPresetKind;
+
+        let mut gen_id = 10u64;
+        let mut toasts = vec![
+            HeroToast::Added(17, HeroPresetKind::Showman),
+            HeroToast::KeptExisting,
+        ];
+        toasts.remove(1);
+        bump_hero_toast_gen_if_idle(&mut gen_id, &toasts);
+        assert_eq!(gen_id, 10);
+        assert_eq!(expire_transient_hero_toasts_if_visible(&mut toasts, gen_id, 10, false), Some(true));
+        assert!(toasts.is_empty());
+
+        let mut gen_id = 20u64;
+        let cfg = HeroConfig::parse_strict("hero_player 17 showman").unwrap();
+        let removed = RemovedInfo::from(&cfg.players[0]);
+        let mut toasts = vec![
+            HeroToast::Removed(removed),
+            HeroToast::TuneSkipped(17, vec![TuneField::Drib]),
+        ];
+        toasts.retain(|t| !matches!(t, HeroToast::Removed(_)));
+        bump_hero_toast_gen_if_idle(&mut gen_id, &toasts);
+        assert_eq!(gen_id, 20);
+        assert_eq!(expire_transient_hero_toasts_if_visible(&mut toasts, gen_id, 20, false), Some(true));
+        assert!(toasts.is_empty());
+
+        let mut gen_id = 30u64;
+        let mut toasts = vec![
+            HeroToast::Added(17, HeroPresetKind::Showman),
+            HeroToast::KeptExisting,
+        ];
+        toasts.remove(0);
+        bump_hero_toast_gen_if_idle(&mut gen_id, &toasts);
+        assert_eq!(gen_id, 31);
+        assert_eq!(expire_transient_hero_toasts_if_visible(&mut toasts, gen_id, 30, false), Some(false));
+        assert_eq!(toasts, vec![HeroToast::KeptExisting]);
+
+        let mut gen_id = 40u64;
+        advance_hero_toast_gen(&mut gen_id, &Completion::Ignored);
+        assert_eq!(gen_id, 40);
+        advance_hero_toast_gen(&mut gen_id, &Completion::Done);
+        assert_eq!(gen_id, 41);
+
+        let mut conflict_toasts = vec![HeroToast::TuneSkipped(17, vec![TuneField::Drib])];
+        assert_eq!(
+            expire_transient_hero_toasts_if_visible(&mut conflict_toasts, 50, 50, true),
+            None
+        );
+        assert_eq!(conflict_toasts.len(), 1);
+        assert_eq!(
+            expire_transient_hero_toasts_if_visible(&mut conflict_toasts, 50, 50, false),
+            Some(true)
+        );
+        assert!(conflict_toasts.is_empty());
     }
 }

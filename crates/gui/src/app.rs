@@ -70,6 +70,7 @@ pub enum ActiveDrag {
     MixWeight(usize),
     DossierScroll,
     RailScroll,
+    WorkbenchScroll,
     StarHold(CellRef, StepKind),
     HeroHold(crate::ui_hero_tune_ctl::HeroStep),
 }
@@ -335,6 +336,12 @@ pub enum OpenModal {
     HeroDiscard(Option<u32>),
 }
 
+impl OpenModal {
+    pub(crate) fn is_dimmed(self) -> bool {
+        matches!(self, Self::DeployConfirm(_) | Self::AddMixSource | Self::HeroDiscard(_))
+    }
+}
+
 struct ZoomPillTooltip {
     text: &'static str,
     font: &'static str,
@@ -356,20 +363,8 @@ impl Render for ZoomPillTooltip {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToastKind {
-    Success,
-    Warning,
-    Error,
-}
-
-#[derive(Debug, Clone)]
-pub struct ToastState {
-    pub kind: ToastKind,
-    pub message: String,
-    pub reveal_path: Option<PathBuf>,
-}
+pub use crate::toast::ToastKind;
+use crate::toast::ToastSlot;
 
 pub struct TunerApp {
     pub(crate) ws: Workspaces,
@@ -415,7 +410,7 @@ pub struct TunerApp {
 
     pub(crate) rail_scroll: ScrollHandle,
     pub(crate) dossier_scroll: ScrollHandle,
-    pub(crate) mix_scroll: ScrollHandle,
+    pub(crate) workbench_scroll: ScrollHandle,
     pub(crate) modal_scroll: ScrollHandle,
 
     pub(crate) active_drag: Option<ActiveDrag>,
@@ -425,7 +420,8 @@ pub struct TunerApp {
     pub(crate) hover_tip: Option<&'static str>,
     pub(crate) cursor_pos: (f32, f32),
     pub(crate) window_size: (f32, f32),
-    pub(crate) toast: Option<ToastState>,
+    pub(crate) toast: ToastSlot,
+    pub(crate) hero_toast_gen: u64,
 
     pub(crate) ui_zoom: f32,
     pub(crate) auto_scale: bool,
@@ -494,7 +490,7 @@ fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Contex
     let (cfg, report) = submit_drafts(app, scope);
     cx.notify();
     if report.has_errors() {
-        app.set_toast(ToastKind::Error, report.errors[0].clone(), None);
+        app.set_toast(ToastKind::Error, report.errors[0].clone(), None, cx);
         cx.notify();
         return None;
     }
@@ -561,11 +557,6 @@ impl TunerApp {
         }
 
         let mod_status = ModSourceStatus::embedded(config.serialize().len());
-        let initial_toast = startup_warn.map(|message| ToastState {
-            kind: ToastKind::Warning,
-            message,
-            reveal_path: None,
-        });
 
         let ui_zoom = clamp_ui_zoom(settings.ui_zoom);
         let auto_scale = settings.auto_scale;
@@ -620,7 +611,7 @@ impl TunerApp {
             fm27_info,
             rail_scroll: ScrollHandle::new(),
             dossier_scroll: ScrollHandle::new(),
-            mix_scroll: ScrollHandle::new(),
+            workbench_scroll: ScrollHandle::new(),
             modal_scroll: ScrollHandle::new(),
             active_drag: None,
             drag_snapshot_pushed: false,
@@ -629,7 +620,8 @@ impl TunerApp {
             hover_tip: None,
             cursor_pos: (init_w * 0.5, init_h * 0.5),
             window_size: (init_w, init_h),
-            toast: initial_toast,
+            toast: ToastSlot::default(),
+            hero_toast_gen: 0,
             ui_zoom,
             auto_scale,
             last_rem_px: Some(init_scale.rem_px),
@@ -643,6 +635,9 @@ impl TunerApp {
             mix_slider_bounds: Vec::new(),
             active_edit_bounds: Rc::new(Cell::new(None)),
         };
+        if let Some(message) = startup_warn {
+            app.set_toast(ToastKind::Warning, message, None, cx);
+        }
         app.reload_heroes(cx);
         app
     }
@@ -663,6 +658,7 @@ impl TunerApp {
         self.selected_id = id;
         self.hover_tip = None;
         self.dossier_scroll.set_offset(point(px(0.), px(0.)));
+        self.workbench_scroll.set_offset(point(px(0.), px(0.)));
         if let Some(idx) = self.visible_attr_ids().iter().position(|&x| x == id) {
             self.rail_scroll.scroll_to_item(idx);
         }
@@ -741,6 +737,7 @@ impl TunerApp {
                 ToastKind::Success,
                 self.t("已復原上一步修改", "已撤销上一步修改", "Undid last change", "이전 변경을 되돌렸습니다", "元に戻しました"),
                 None,
+                cx,
             );
             cx.notify();
         }
@@ -755,6 +752,7 @@ impl TunerApp {
                 ToastKind::Success,
                 self.t("已重做修改", "已重做修改", "Redid change", "다시 적용했습니다", "やり直しました"),
                 None,
+                cx,
             );
             cx.notify();
         }
@@ -765,12 +763,32 @@ impl TunerApp {
         kind: ToastKind,
         msg: impl Into<String>,
         reveal_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
     ) {
-        self.toast = Some(ToastState {
-            kind,
-            message: msg.into(),
-            reveal_path,
-        });
+        let (gen_id, dur) = self.toast.set(kind, msg.into(), reveal_path);
+        if let Some(dur) = dur {
+            self.schedule_toast_expire(gen_id, dur, cx);
+        }
+    }
+
+    pub(crate) fn dismiss_toast(&mut self) {
+        self.toast.dismiss();
+    }
+
+    pub(crate) fn dismiss_stale_toast(&mut self) {
+        self.toast.dismiss_non_error();
+    }
+
+    fn schedule_toast_expire(&self, gen_id: u64, dur: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(dur).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast.expire(gen_id) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn active_input_text(&self, target: EditTarget, stored: &str) -> String {
@@ -874,6 +892,8 @@ impl TunerApp {
             } else if self.modal.is_some() {
                 self.modal = None;
                 self.armed_delete_id = None;
+            } else {
+                self.dismiss_toast();
             }
             cx.notify();
             return;
@@ -993,8 +1013,10 @@ impl TunerApp {
         self.last_scale_out = out;
         let target_pct = (out.target_scale * 100.0).round() as i32;
         let eff_pct = (out.effective_scale * 100.0).round() as i32;
-        let msg = zoom_toast(self.lang, target_pct, eff_pct, out.window_capped);
-        self.set_toast(ToastKind::Success, msg, None);
+        if !self.modal.is_some_and(OpenModal::is_dimmed) && self.ws.hero.modal().is_none() {
+            let msg = zoom_toast(self.lang, target_pct, eff_pct, out.window_capped);
+            self.set_toast(ToastKind::Success, msg, None, cx);
+        }
         self.schedule_debounced_settings_save(cx);
         window.refresh();
         cx.notify();
@@ -1034,8 +1056,10 @@ impl TunerApp {
         window.set_rem_size(px(out.rem_px));
         self.last_rem_px = Some(out.rem_px);
         self.last_scale_out = out;
-        let msg = zoom_auto_toast(self.lang, self.auto_scale);
-        self.set_toast(ToastKind::Success, msg, None);
+        if !self.modal.is_some_and(OpenModal::is_dimmed) && self.ws.hero.modal().is_none() {
+            let msg = zoom_auto_toast(self.lang, self.auto_scale);
+            self.set_toast(ToastKind::Success, msg, None, cx);
+        }
         self.schedule_debounced_settings_save(cx);
         window.refresh();
         cx.notify();
@@ -1065,7 +1089,7 @@ impl TunerApp {
                 auto_scale: self.auto_scale,
             },
         ) {
-            self.set_toast(ToastKind::Error, format!("{e}"), None);
+            self.set_toast(ToastKind::Error, format!("{e}"), None, cx);
         }
         cx.notify();
     }
@@ -1111,7 +1135,7 @@ impl TunerApp {
         if self.config.star_flair.is_enabled() {
             msg.push_str(&star_text::star_flair_stays_on_note(self.config.star_flair.mode, self.lang));
         }
-        self.set_toast(ToastKind::Success, msg, None);
+        self.set_toast(ToastKind::Success, msg, None, cx);
         cx.notify();
     }
 
@@ -1123,7 +1147,7 @@ impl TunerApp {
             MatchScope::WatchedOnly => MatchScope::All,
         };
         let msg = match_scope_toast(self.config.scope, self.lang).to_string();
-        self.set_toast(ToastKind::Success, msg, None);
+        self.set_toast(ToastKind::Success, msg, None, cx);
         cx.notify();
     }
 
@@ -1131,7 +1155,7 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         let Some(_) = checked_output(self, None, cx) else { return };
         if let Err(msg) = self.ensure_profiles_safe_to_write() {
-            self.set_toast(ToastKind::Error, msg, None);
+            self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
         }
@@ -1152,11 +1176,11 @@ impl TunerApp {
                 let ch = self.config.active_channel_count();
                 let ru = self.config.active_rule_count();
                 let msg = copy_app::profile_saved_toast(self.lang, &saved.name, updated, ch, ru);
-                self.set_toast(ToastKind::Success, msg, None);
+                self.set_toast(ToastKind::Success, msg, None, cx);
             }
             Err(e) => {
                 self.profiles = prev_profiles;
-                self.set_toast(ToastKind::Error, format!("{e}"), None);
+                self.set_toast(ToastKind::Error, format!("{e}"), None, cx);
             }
         }
         cx.notify();
@@ -1206,10 +1230,10 @@ impl TunerApp {
         let msg = copy_app::profile_applied_toast(self.lang, &p.name, ch, ru, scope_lbl);
         let rep = self.config.validate_lang(self.lang);
         if rep.warnings.is_empty() {
-            self.set_toast(ToastKind::Success, msg, None);
+            self.set_toast(ToastKind::Success, msg, None, cx);
         } else {
             let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
-            self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None);
+            self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None, cx);
         }
         cx.notify();
     }
@@ -1217,7 +1241,7 @@ impl TunerApp {
     pub(crate) fn action_update_profile(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(_) = checked_output(self, None, cx) else { return };
         if let Err(msg) = self.ensure_profiles_safe_to_write() {
-            self.set_toast(ToastKind::Error, msg, None);
+            self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
         }
@@ -1238,11 +1262,11 @@ impl TunerApp {
                     Lang::Ko => format!("현재 작업대 설정을 \"{pname}\" 프리셋에 반영했습니다"),
                     Lang::Ja => format!("現在の設定をプリセット「{pname}」へ上書き更新しました"),
                 };
-                self.set_toast(ToastKind::Success, msg, None);
+                self.set_toast(ToastKind::Success, msg, None, cx);
             }
             Err(e) => {
                 self.profiles = prev_profiles;
-                self.set_toast(ToastKind::Error, format!("{e}"), None);
+                self.set_toast(ToastKind::Error, format!("{e}"), None, cx);
             }
         }
         cx.notify();
@@ -1256,7 +1280,7 @@ impl TunerApp {
         }
         self.armed_delete_id = None;
         if let Err(msg) = self.ensure_profiles_safe_to_write() {
-            self.set_toast(ToastKind::Error, msg, None);
+            self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
         }
@@ -1284,11 +1308,11 @@ impl TunerApp {
                     Lang::Ko => format!("프리셋 \"{removed_name}\" 삭제됨 (현재 작업대 설정 유지)"),
                     Lang::Ja => format!("プリセット「{removed_name}」を削除しました（現在の設定は維持されます）"),
                 };
-                self.set_toast(ToastKind::Success, msg, None);
+                self.set_toast(ToastKind::Success, msg, None, cx);
             }
             Err(e) => {
                 self.profiles = prev_profiles;
-                self.set_toast(ToastKind::Error, format!("{e}"), None);
+                self.set_toast(ToastKind::Error, format!("{e}"), None, cx);
             }
         }
         cx.notify();
@@ -1322,9 +1346,9 @@ impl TunerApp {
                     Lang::Ko => format!("{fname} 내보내기 완료 (FM27 FM27EngineTuner 폴더에 넣을 때 levers.cfg로 변경)"),
                     Lang::Ja => format!("{fname} を出力しました（FM27 へ反映する時は levers.cfg にリネームしてください）"),
                 };
-                self.set_toast(ToastKind::Success, msg, Some(out));
+                self.set_toast(ToastKind::Success, msg, Some(out), cx);
             }
-            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir),
+            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir, cx),
         }
         cx.notify();
     }
@@ -1358,9 +1382,9 @@ impl TunerApp {
                     Lang::Ko => format!("공유 파일 {fname} 내보내기 완료 (가져오기에서 바로 불러올 수 있음)"),
                     Lang::Ja => format!("共有ファイル {fname} を出力しました（インポートから読み込めます）"),
                 };
-                self.set_toast(ToastKind::Success, msg, Some(path));
+                self.set_toast(ToastKind::Success, msg, Some(path), cx);
             }
-            Err(e) => self.set_toast(ToastKind::Error, e.to_string(), None),
+            Err(e) => self.set_toast(ToastKind::Error, e.to_string(), None, cx),
         }
         cx.notify();
     }
@@ -1457,7 +1481,7 @@ impl TunerApp {
             if let Err(lock_msg) = self.ensure_profiles_safe_to_write() {
                 self.active_profile_id = None;
                 self.active_profile_name = Some(prev.suggested_name.clone());
-                self.set_toast(ToastKind::Error, lock_msg, None);
+                self.set_toast(ToastKind::Error, lock_msg, None, cx);
                 self.modal = None;
                 cx.notify();
                 return;
@@ -1480,10 +1504,10 @@ impl TunerApp {
                         Lang::Ja => format!("「{}」を適用して保存しました · {scope_lbl}（計{total}件）", saved.name),
                     };
                     if val_warnings.is_empty() {
-                        self.set_toast(ToastKind::Success, msg, None);
+                        self.set_toast(ToastKind::Success, msg, None, cx);
                     } else {
                         let warn_s = Self::validation_warning_summary(self.lang, &val_warnings);
-                        self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None);
+                        self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None, cx);
                     }
                 }
                 Err(e) => {
@@ -1497,7 +1521,7 @@ impl TunerApp {
                         Lang::Ko => format!("작업대에 적용되었으나 프리셋 저장 실패: {e}"),
                         Lang::Ja => format!("設定は適用されましたが、プリセット保存に失敗しました：{e}"),
                     };
-                    self.set_toast(ToastKind::Error, msg, None);
+                    self.set_toast(ToastKind::Error, msg, None, cx);
                 }
             }
         } else {
@@ -1512,10 +1536,10 @@ impl TunerApp {
                 Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
             };
             if val_warnings.is_empty() {
-                self.set_toast(ToastKind::Success, msg, None);
+                self.set_toast(ToastKind::Success, msg, None, cx);
             } else {
                 let warn_s = Self::validation_warning_summary(self.lang, &val_warnings);
-                self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None);
+                self.set_toast(ToastKind::Warning, format!("{msg} · {warn_s}"), None, cx);
             }
         }
         self.modal = None;
@@ -1601,7 +1625,7 @@ impl TunerApp {
             Lang::Ko => format!("\"{nm}\" 속성을 기준 설정으로 복원했습니다"),
             Lang::Ja => format!("「{nm}」を基準設定へ戻しました"),
         };
-        self.set_toast(ToastKind::Success, msg, None);
+        self.set_toast(ToastKind::Success, msg, None, cx);
         cx.notify();
     }
 
@@ -1649,13 +1673,13 @@ impl TunerApp {
                     Lang::Ja => format!("levers.cfg を出力しました：{ch}ch・{ru}ルール"),
                 };
                 if rep.warnings.is_empty() {
-                    self.set_toast(ToastKind::Success, msg, Some(p));
+                    self.set_toast(ToastKind::Success, msg, Some(p), cx);
                 } else {
                     let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
-                    self.set_toast(ToastKind::Warning, format!("{msg}\n{warn_s}"), Some(p));
+                    self.set_toast(ToastKind::Warning, format!("{msg}\n{warn_s}"), Some(p), cx);
                 }
             }
-            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir),
+            Err((msg, dir)) => self.set_toast(ToastKind::Error, msg, dir, cx),
         }
         cx.notify();
     }
@@ -1663,12 +1687,13 @@ impl TunerApp {
     fn open_deploy_confirm(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         submit_drafts(self, None);
+        self.dismiss_stale_toast();
         self.ws.hero.refresh_deploy(self.lang);
         self.modal = Some(OpenModal::DeployConfirm(self.config.scope));
         cx.notify();
     }
 
-    fn sync_deployed_cfg(&mut self, game_dir: &Path, warn_on_err: bool) {
+    fn sync_deployed_cfg(&mut self, game_dir: &Path, warn_on_err: bool, cx: &mut Context<Self>) {
         self.has_deployed_or_exported = false;
         let cfg_path = installed_levers_path(game_dir);
         match crate::levers_file::read_existing_levers(&cfg_path, self.lang) {
@@ -1686,6 +1711,7 @@ impl TunerApp {
                         ToastKind::Warning,
                         err.folder_switch_warning(self.lang),
                         Some(err.path().to_path_buf()),
+                        cx,
                     );
                 }
             }
@@ -1732,20 +1758,20 @@ impl TunerApp {
                 "선택한 폴더는 유효한 FM27 설치 경로가 아닙니다 (fm.exe 없음, Pre-Game Editor 및 문서 폴더 제외)",
                 "選択したフォルダは有効な FM27 インストール先ではありません（fm.exe が見つかりません。Editor やドキュメントフォルダは対象外）",
             );
-            self.set_toast(ToastKind::Error, msg, None);
+            self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
         }
         if !self.ws.hero.change_folder(&norm, confirmed) {
             self.finish_edit_for_hero_modal();
             if self.ws.hero.input_locked() {
-                self.set_toast(ToastKind::Warning, hero_text::text(HeroText::FolderBusy, self.lang), None);
+                self.set_toast(ToastKind::Warning, hero_text::text(HeroText::FolderBusy, self.lang), None, cx);
             }
             cx.notify();
             return;
         }
         let info = inspect_fm27_dir(&norm, Fm27DetectSource::Manual);
-        self.sync_deployed_cfg(&info.path, true);
+        self.sync_deployed_cfg(&info.path, true, cx);
         self.fm27_info = Some(info);
         self.reload_heroes(cx);
         cx.notify();
@@ -1766,7 +1792,7 @@ impl TunerApp {
                 "대상 폴더가 유효한 FM27 설치 경로가 아닙니다 (fm.exe 없음). 게임 설치 폴더를 다시 지정해 주세요.",
                 "対象フォルダが有効な FM27 インストール先ではありません（fm.exe が見つかりません）。フォルダを再指定してください。",
             );
-            self.set_toast(ToastKind::Error, msg, None);
+            self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
         }
@@ -1791,7 +1817,7 @@ impl TunerApp {
                         | crate::deploy_commit::DllDisposition::Unchanged => HookRefusal::DeployOldSource,
                     };
                     let msg = incompatible_hook_message(self.lang, at, &outcome.hook_missing_features);
-                    self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir));
+                    self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir), cx);
                     cx.notify();
                     return;
                 }
@@ -1810,7 +1836,7 @@ impl TunerApp {
                         "levers.cfg는 업데이트되었습니다(핫 리로드 반영). 다만 기존 매치 플러그인 DLL이 실행 중인 FM27에 잠겨 있거나 읽기 전용이라 덮어쓰지 못했습니다. FM27 종료 후 다시 'FM27에 적용'을 실행하세요.",
                         "levers.cfg は更新されました（ホットリロード有効）が、既存の試合プラグイン DLL が起動中の FM27 によりロック中または読み取り専用のため未更新です。FM27 終了後に再度「FM27へ反映」を実行してください。",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
+                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
                 } else if !outcome.plugin_installed {
                     let msg = self.t(
                         "已寫入 levers.cfg 至 FM27EngineTuner/，但此原始碼開發版未內嵌引擎外掛 DLL（請以 --features bundle-plugin 建置完整版）",
@@ -1819,7 +1845,7 @@ impl TunerApp {
                         "FM27EngineTuner/에 levers.cfg를 저장했지만 개발 빌드에는 매치 플러그인 DLL이 미포함됨 (--features bundle-plugin으로 빌드 필요)",
                         "FM27EngineTuner/ へ levers.cfg を書込みましたが開発版のため DLL 未同梱です（--features bundle-plugin でビルドしてください）",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
+                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
                 } else if !outcome.has_bepinex_core {
                     let msg = self.t(
                         "已套用至 BepInEx/plugins/FM27EngineTuner/，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入引擎外掛",
@@ -1828,7 +1854,7 @@ impl TunerApp {
                         "BepInEx/plugins/FM27EngineTuner/에 적용되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
                         "BepInEx/plugins/FM27EngineTuner/ へ配置しましたが、ゲームフォルダに BepInEx 6 (IL2CPP) が未検出です。読み込みには BepInEx 6 の導入が必要です。",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir));
+                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
                 } else {
                     let msg = self.t(
                         "已套用至 BepInEx/plugins/FM27EngineTuner/ · 比賽間自動熱重載生效，首次安裝請重開 FM27",
@@ -1838,28 +1864,29 @@ impl TunerApp {
                         "BepInEx/plugins/FM27EngineTuner/ へ反映済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
                     );
                     if rep.warnings.is_empty() {
-                        self.set_toast(ToastKind::Success, msg, Some(outcome.plugin_dir));
+                        self.set_toast(ToastKind::Success, msg, Some(outcome.plugin_dir), cx);
                     } else {
                         let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
                         self.set_toast(
                             ToastKind::Warning,
                             format!("{msg}\n{warn_s}"),
                             Some(outcome.plugin_dir),
+                            cx,
                         );
                     }
                 }
                 if self.ws.hero.deploy.as_ref().is_some_and(|s| s.hook == HookHeroSupport::Missing)
-                    && let Some(toast) = &mut self.toast
+                    && let Some((gen_id, dur)) = self.toast.upgrade_to_warning_append(
+                        &deploy_text::fill(DeployText::HookMissing, self.lang, &[]),
+                    )
                 {
-                    toast.kind = ToastKind::Warning;
-                    toast.message.push('\n');
-                    toast.message.push_str(&deploy_text::fill(DeployText::HookMissing, self.lang, &[]));
+                    self.schedule_toast_expire(gen_id, dur, cx);
                 }
             }
             Err(e) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
-                self.sync_deployed_cfg(&game_dir, false);
-                self.set_toast(ToastKind::Error, format!("{e:#}"), None);
+                self.sync_deployed_cfg(&game_dir, false, cx);
+                self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
             }
         }
         cx.notify();
@@ -1875,7 +1902,7 @@ impl TunerApp {
                 "이 개발 빌드에는 매치 플러그인 DLL이 포함되어 있지 않아 Mod .zip을 생성할 수 없습니다 (scripts/build-release.ps1로 빌드하거나 levers.cfg 내보내기 사용).",
                 "この開発ビルドには試合プラグイン DLL が同梱されていないため Mod .zip を作成できません（scripts/build-release.ps1 でビルドするか levers.cfg 出力を使用）。",
             );
-            self.set_toast(ToastKind::Warning, msg, None);
+            self.set_toast(ToastKind::Warning, msg, None, cx);
             cx.notify();
             return;
         }
@@ -1920,10 +1947,10 @@ impl TunerApp {
                     || matches!(heroes, ZipHeroes::SkipInvalid | ZipHeroes::SkipReadFailed);
                 let msg = heroes.completion(self.lang, n, kb, edits, warn);
                 let kind = if warning { ToastKind::Warning } else { ToastKind::Success };
-                self.set_toast(kind, msg, Some(summary.output_path));
+                self.set_toast(kind, msg, Some(summary.output_path), cx);
             }
             Err(e) => {
-                self.set_toast(ToastKind::Error, format!("{e:#}"), None);
+                self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
             }
         }
         cx.notify();
@@ -1990,13 +2017,14 @@ impl TunerApp {
                     }
                 }
             }
-            ActiveDrag::DossierScroll | ActiveDrag::RailScroll => {
+            ActiveDrag::DossierScroll | ActiveDrag::RailScroll | ActiveDrag::WorkbenchScroll => {
                 let s = self.last_scale_out.effective_scale;
                 let pad = 4.0 * s;
                 let min_vp = 24.0 * s;
                 let min_thumb = 32.0 * s;
                 let handle = match drag {
                     ActiveDrag::DossierScroll => &self.dossier_scroll,
+                    ActiveDrag::WorkbenchScroll => &self.workbench_scroll,
                     _ => &self.rail_scroll,
                 };
                 let b = handle.bounds();
@@ -2574,16 +2602,16 @@ impl TunerApp {
             .min_w_0()
             .h_full()
             .bg(c(tok::SURFACE))
-            .px(u(16.))
-            .py(u(10.))
             .flex()
             .flex_col()
-            .gap(u(10.))
             .min_h_0()
             .overflow_hidden()
             .child(
                 div()
                     .flex_none()
+                    .px(u(16.))
+                    .pt(u(10.))
+                    .pb(u(6.))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -2753,11 +2781,32 @@ impl TunerApp {
             )
             .child(
                 div()
-                    .flex_none()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .items_end()
-                    .justify_between()
-                    .gap(u(10.))
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("wb-body-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.workbench_scroll)
+                            .px(u(16.))
+                            .pt(u(4.))
+                            .pb(u(12.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(10.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_end()
+                                    .justify_between()
+                                    .gap(u(10.))
                     .child(
                         div()
                             .flex()
@@ -2866,7 +2915,15 @@ impl TunerApp {
             )
             .child(self.render_pipeline_card(cx))
             .child(self.render_comparator_section(cx))
-            .child(self.render_controls_row(cx))
+            .child(self.render_controls_row(cx)),
+                    )
+                    .children(self.render_vscrollbar(
+                        "wb-vbar",
+                        &self.workbench_scroll,
+                        ActiveDrag::WorkbenchScroll,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -3887,6 +3944,7 @@ impl TunerApp {
                                 .cursor(CursorStyle::PointingHand)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.commit_active_edit_buffer();
+                                    this.dismiss_stale_toast();
                                     this.add_mix_query.clear();
                                     this.modal = Some(OpenModal::AddMixSource);
                                     cx.notify();
@@ -4020,11 +4078,6 @@ impl TunerApp {
                 ))
                 .child(
                     div()
-                        .id("mix-list-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.mix_scroll)
                         .flex()
                         .flex_col()
                         .gap(u(2.))
@@ -4157,6 +4210,7 @@ impl TunerApp {
                                                             "すべての配合比率が 0% のため正規化できません（いずれかの値を上げるか × で削除してください）",
                                                         ),
                                                         None,
+                                                        cx,
                                                     );
                                                 } else {
                                                     this.push_undo();
@@ -4174,6 +4228,7 @@ impl TunerApp {
                                                             "すべての連動比率を合計100%へ正規化しました",
                                                         ),
                                                         None,
+                                                        cx,
                                                     );
                                                 }
                                                 cx.notify();
@@ -4189,6 +4244,7 @@ impl TunerApp {
                                         .cursor(CursorStyle::PointingHand)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.commit_active_edit_buffer();
+                                            this.dismiss_stale_toast();
                                             this.add_mix_query.clear();
                                             this.modal = Some(OpenModal::AddMixSource);
                                             cx.notify();
@@ -4200,8 +4256,7 @@ impl TunerApp {
         };
 
         div()
-            .flex_1()
-            .min_h_0()
+            .flex_none()
             .pt(u(8.))
             .border_t_1()
             .border_color(c(tok::LINE))
@@ -4339,6 +4394,7 @@ impl TunerApp {
                         self.t("匯入設定", "导入设置", "Import", "가져오기", "インポート"),
                         cx.listener(|this, _, _, cx| {
                             this.commit_active_edit_buffer();
+                            this.dismiss_stale_toast();
                             this.profile_tab = ProfileTab::Import;
                             this.modal = Some(OpenModal::Profiles);
                             this.armed_delete_id = None;

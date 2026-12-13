@@ -6,7 +6,7 @@ using UnityEngine.UIElements;
 
 namespace FM27EngineTuner.Panel;
 
-public sealed partial class PanelController
+public sealed partial class PanelRuntime
 {
     private void RequestUiRefresh(bool preserveFocusedPickSearch = true)
     {
@@ -72,6 +72,7 @@ public sealed partial class PanelController
     private void RebuildOverlay()
     {
         if (_shell == null || _bridge == null) return;
+        PanelShellBuilder.RefreshChromeFonts(_shell);
         HeroConfigDto cfg = CurrentConfigOrEmpty();
         int unsaved = CountDraftChanges();
 
@@ -90,7 +91,7 @@ public sealed partial class PanelController
             (_i18n.T("panel.tab.compare"), _activeTab == PanelTab.Compare, true, (Action)(() => SwitchTab(PanelTab.Compare))),
             (_i18n.T("panel.tab.settings"), _activeTab == PanelTab.Settings, true, (Action)(() => SwitchTab(PanelTab.Settings))),
         }));
-        var searchBtn = PanelStyles.MakeIconButton("⌕", () => { _focusSearchNext = true; SwitchTab(PanelTab.Pick); }, false, true);
+        var searchBtn = PanelStyles.MakeIconBoxButton("search", () => { _focusSearchNext = true; SwitchTab(PanelTab.Pick); }, true, true);
         searchBtn.tooltip = _i18n.T("panel.search");
         searchBtn.style.marginLeft = 8;
         _shell.TabsHost.Add(searchBtn);
@@ -329,7 +330,9 @@ public sealed partial class PanelController
         SetLanguage = lang =>
         {
             if (_cfgLanguage != null) _cfgLanguage.Value = lang;
+            PanelI18n.InvalidatePreferenceCache();
             if (_bridge != null) _i18n.Load(_bridge, lang, true);
+            PanelFonts.ResolveFromHost(DailySceneGate.IsUnityAlive(_overlayDoc) ? _overlayDoc!.rootVisualElement : null, _i18n.ActiveLangCode);
             RefreshNativeReadOnly();
             RequestUiRefresh(false);
             UpdateTopbarEntryVisual();

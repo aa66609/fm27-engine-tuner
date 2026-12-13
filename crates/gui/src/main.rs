@@ -33,6 +33,7 @@ mod star_desk;
 mod star_text;
 mod star_text_fields;
 mod status_text;
+mod toast;
 mod tokens;
 mod ui_compare;
 mod ui_compare_result;

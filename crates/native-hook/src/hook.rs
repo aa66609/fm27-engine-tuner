@@ -10,12 +10,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 
 use fm27_tuner_core::{HeroConfig, LeverConfig, MatchScope};
 
-use crate::flair_boost::{self, PRESSING_MANAGER_MATCH_PTR_OFFSET, MatchTickSource};
+use crate::flair_boost::{self, MatchTickSource};
 use crate::hero_runtime;
 use crate::hot_reload::{HotConfig, HotHeroConfig};
 use crate::logger::{self, Logger};
+use crate::match_cache;
 use crate::star_gate;
 use crate::win32;
+
+mod patch;
 
 /// Offset of the 69-byte match player attribute block inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
 pub const ATTR_BLOCK_OFFSET: usize = 0x1a0;
@@ -164,6 +167,24 @@ pub fn active_levers_config() -> Option<Arc<LeverConfig>> {
 }
 
 pub fn hot_hero_config() -> Option<&'static HotHeroConfig> { HOT_HERO_CONFIG.get() }
+
+pub(crate) fn enable_background_config_polling() {
+    if let Some(h) = HOT_CONFIG.get() {
+        h.set_background_polled(true);
+    }
+    if let Some(h) = HOT_HERO_CONFIG.get() {
+        h.set_background_polled(true);
+    }
+}
+
+pub(crate) fn poll_configs_once() {
+    if let Some(h) = HOT_CONFIG.get() {
+        h.poll_background();
+    }
+    if let Some(h) = HOT_HERO_CONFIG.get() {
+        h.poll_background();
+    }
+}
 
 fn emit_info(custom_logger: Option<&Logger>, msg: &str) {
     if let Some(l) = custom_logger { l.info(msg); } else { logger::info(msg); }
@@ -481,10 +502,18 @@ pub unsafe fn apply_vtable20_post_call(
     }
 
     let block_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
+    let will_remap = scope_skip_total.is_none() && cfg.active_channel_count() > 0;
 
     #[cfg(windows)]
-    if !win32::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN) {
-        return None;
+    {
+        let accessible = if will_remap {
+            win32::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN)
+        } else {
+            win32::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN)
+        };
+        if !accessible {
+            return None;
+        }
     }
 
     let mut buf = [0u8; ATTR_BLOCK_LEN];
@@ -508,10 +537,6 @@ pub unsafe fn apply_vtable20_post_call(
                 custom_logger,
             );
             if matches!(outcome, ProcessOutcome::Remapped { .. }) {
-                #[cfg(windows)]
-                if !win32::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN) {
-                    return None;
-                }
                 unsafe {
                     std::ptr::copy_nonoverlapping(buf.as_ptr(), block_ptr, ATTR_BLOCK_LEN);
                 }
@@ -534,70 +559,6 @@ pub unsafe fn apply_vtable20_post_call(
     Some(outcome)
 }
 
-/// Atomically patches ONE 8-byte vtable slot via `VirtualProtect` + `AtomicUsize::swap`,
-/// restoring the original page protection immediately afterward.
-#[cfg(windows)]
-unsafe fn install_vtable_slot_hook(
-    slot_addr: usize,
-    orig_fn: usize,
-    orig_storage: &AtomicUsize,
-    wrapper_addr: usize,
-    label: &str,
-) -> Result<(), String> {
-    if slot_addr == 0 || orig_fn == 0 || (slot_addr & (std::mem::align_of::<usize>() - 1)) != 0 {
-        return Err(format!(
-            "invalid {label} hook target (slot={slot_addr:#x}, orig={orig_fn:#x})"
-        ));
-    }
-
-    let slot_ptr = slot_addr as *mut c_void;
-    let mut old_protect: u32 = 0;
-    let ok = unsafe {
-        win32::VirtualProtect(
-            slot_ptr,
-            std::mem::size_of::<usize>(),
-            win32::PAGE_READWRITE,
-            &mut old_protect,
-        )
-    };
-    if ok == 0 {
-        return Err(format!(
-            "VirtualProtect(PAGE_READWRITE) failed for {label} at {slot_addr:#x}"
-        ));
-    }
-
-    orig_storage.store(orig_fn, Ordering::Release);
-
-    let prev = unsafe {
-        let atomic_slot = &*(slot_addr as *const AtomicUsize);
-        atomic_slot.swap(wrapper_addr, Ordering::AcqRel)
-    };
-
-    let mut _discard: u32 = 0;
-    let restore_ok = unsafe {
-        win32::VirtualProtect(
-            slot_ptr,
-            std::mem::size_of::<usize>(),
-            old_protect,
-            &mut _discard,
-        )
-    };
-    if restore_ok == 0 {
-        logger::warn(&format!(
-            "VirtualProtect restore returned 0 for {label} at {slot_addr:#x}"
-        ));
-    }
-
-    if prev != orig_fn && prev != wrapper_addr {
-        orig_storage.store(prev, Ordering::Release);
-        logger::warn(&format!(
-            "{label} changed concurrently during patch (expected {orig_fn:#x}, observed {prev:#x})"
-        ));
-    }
-
-    Ok(())
-}
-
 /// Atomically patches ONLY `GAME_MATCH_BUILDER::vtable[20]` (8 bytes).
 ///
 /// # Safety
@@ -606,7 +567,7 @@ unsafe fn install_vtable_slot_hook(
 #[cfg(windows)]
 pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
     unsafe {
-        install_vtable_slot_hook(
+        patch::install_vtable_slot_hook(
             slot_addr,
             orig_fn,
             &ORIG_VTABLE20,
@@ -623,7 +584,7 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
 #[cfg(windows)]
 pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
     unsafe {
-        install_vtable_slot_hook(
+        patch::install_vtable_slot_hook(
             slot_addr,
             orig_fn,
             &ORIG_PRESSING_VT1,
@@ -643,7 +604,7 @@ pub unsafe fn install_commentary_vtable4_hook(
     orig_fn: usize,
 ) -> Result<(), String> {
     unsafe {
-        install_vtable_slot_hook(
+        patch::install_vtable_slot_hook(
             slot_addr,
             orig_fn,
             &ORIG_COMMENTARY_VT4,
@@ -718,8 +679,6 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
         return;
     };
 
-    let cfg = hot_config.get_active();
-
     let state = Vtable20State {
         disabled: &DISABLED,
         remapped: &PLAYERS_REMAPPED,
@@ -727,17 +686,17 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
         warned_missing_vt1: &WARNED_MISSING_VT1,
         warned_invalid_vt1: &WARNED_INVALID_VT1_RET,
     };
-    unsafe {
+    hot_config.with_active_fast(|_ver, cfg| unsafe {
         let _ = apply_vtable20_post_call(
             playing_data,
             a10,
             || query_vtable1_flag(this),
-            &cfg,
+            cfg,
             hero_mode_is_active,
             &state,
             None,
         );
-    }
+    });
 }
 
 /// `true` while sibling `heroes.cfg` asks Hero Mode to act (`on` or `observe`) on at least one
@@ -746,7 +705,7 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
 fn hero_mode_is_active() -> bool {
     HOT_HERO_CONFIG
         .get()
-        .is_some_and(|h| h.get_active().is_runtime_active())
+        .is_some_and(|h| h.with_active_fast(|_ver, cfg| cfg.is_runtime_active()))
 }
 
 /// Compiler-emitted 4-register Win64 return wrapper for in-match pressing hook
@@ -772,18 +731,10 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
     }));
 }
 
-fn post_pressing_vtable1_return(this: *mut u8) {
-    if this.is_null() || (this as usize) < 0x10000 {
+fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
+    if !match_cache::ptr_plausible(match_ptr) {
         return;
     }
-
-    let match_ptr_slot = unsafe { this.add(PRESSING_MANAGER_MATCH_PTR_OFFSET) };
-    #[cfg(windows)]
-    if !win32::is_range_readable(match_ptr_slot as usize, std::mem::size_of::<usize>()) {
-        return;
-    }
-    let match_ptr = unsafe { std::ptr::read_unaligned(match_ptr_slot as *const usize) as *mut u8 };
-
     if DISABLED.load(Ordering::Acquire) {
         if hero_runtime::has_active_snapshots() {
             unsafe {
@@ -792,8 +743,14 @@ fn post_pressing_vtable1_return(this: *mut u8) {
         }
         return;
     }
+    run_in_match_post_call(match_ptr, source);
+}
 
-    run_in_match_post_call(match_ptr, MatchTickSource::Pressing);
+fn post_pressing_vtable1_return(this: *mut u8) {
+    dispatch_in_match(
+        unsafe { match_cache::read_pressing_match_ptr(this) },
+        MatchTickSource::Pressing,
+    );
 }
 
 /// Compiler-emitted 2-register Win64 return wrapper for in-match commentary hook
@@ -818,34 +775,33 @@ unsafe extern "system" fn vtable_commentary4_wrapper(
 }
 
 fn post_commentary_vtable4_return(match_ptr: *mut u8) {
-    if match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
-        return;
-    }
-
-    if DISABLED.load(Ordering::Acquire) {
-        if hero_runtime::has_active_snapshots() {
-            unsafe {
-                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
-            }
-        }
-        return;
-    }
-
-    run_in_match_post_call(match_ptr, MatchTickSource::Commentary);
+    dispatch_in_match(match_ptr, MatchTickSource::Commentary);
 }
 
-/// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call`].
+/// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call_with_gen`].
 fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
-    let hero_cfg = HOT_HERO_CONFIG.get().map(|h| h.get_active());
-    let star_cfg = HOT_CONFIG.get().map(|h| h.get_active());
-    unsafe {
-        apply_in_match_post_call(
-            match_ptr,
-            source,
-            star_cfg.as_deref(),
-            hero_cfg.as_ref(),
-            None,
-        );
+    let dispatch = |levers: Option<&LeverConfig>, levers_gen: u64| {
+        if let Some(hh) = HOT_HERO_CONFIG.get() {
+            hh.with_active_fast(|_, heroes| unsafe {
+                apply_in_match_post_call_with_gen(
+                    match_ptr,
+                    source,
+                    levers,
+                    levers_gen,
+                    Some(heroes),
+                    None,
+                );
+            });
+        } else {
+            unsafe {
+                apply_in_match_post_call_with_gen(match_ptr, source, levers, levers_gen, None, None);
+            }
+        }
+    };
+    if let Some(hc) = HOT_CONFIG.get() {
+        hc.with_active_fast(|levers_gen, levers| dispatch(Some(levers.as_ref()), levers_gen));
+    } else {
+        dispatch(None, 0);
     }
 }
 
@@ -858,8 +814,9 @@ fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
 /// highlight viewers.
 ///
 /// # Safety
-/// `match_ptr` must be the `MATCH*` seen by the hook (or null/implausible). Every access is
-/// `VirtualQuery`-guarded inside `hero_runtime` / `flair_boost`.
+/// `match_ptr` must be the live `MATCH*` seen by the hook (or null/implausible). Initial scans
+/// are `VirtualQuery`-guarded via `MbiCache`, and subsequent per-thread cache hits re-validate
+/// match headers, team slot pointers, and candidate UIDs before reading or writing.
 pub unsafe fn apply_in_match_post_call(
     match_ptr: *mut u8,
     source: MatchTickSource,
@@ -867,7 +824,20 @@ pub unsafe fn apply_in_match_post_call(
     heroes: Option<&Arc<HeroConfig>>,
     custom_logger: Option<&Logger>,
 ) {
-    if match_ptr.is_null() || (match_ptr as usize) < 0x10000 {
+    unsafe {
+        apply_in_match_post_call_with_gen(match_ptr, source, levers, 0, heroes, custom_logger);
+    }
+}
+
+pub(crate) unsafe fn apply_in_match_post_call_with_gen(
+    match_ptr: *mut u8,
+    source: MatchTickSource,
+    levers: Option<&LeverConfig>,
+    levers_gen: u64,
+    heroes: Option<&Arc<HeroConfig>>,
+    custom_logger: Option<&Logger>,
+) {
+    if !match_cache::ptr_plausible(match_ptr) {
         return;
     }
 
@@ -885,17 +855,18 @@ pub unsafe fn apply_in_match_post_call(
     let handled_heroes = if run_hero {
         unsafe { hero_runtime::apply_in_match_heroes(match_ptr, heroes, source, custom_logger) }
     } else {
-        Vec::new()
+        match_cache::HandledHeroes::new()
     };
 
     if run_star {
         if let Some(cfg) = levers {
             unsafe {
-                let _ = flair_boost::apply_live_flair_to_match_excluding(
+                let _ = flair_boost::apply_live_flair_to_match_cached(
                     match_ptr,
                     &cfg.star_flair,
+                    levers_gen,
                     source,
-                    &handled_heroes,
+                    handled_heroes.as_slice(),
                     custom_logger,
                 );
             }
