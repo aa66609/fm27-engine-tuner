@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub(crate) enum HeroModal {
+    Error,
+    Folder,
+}
+
 pub struct HeroDesk<F = HeroFileFingerprint> {
     path: Option<PathBuf>,
     view: HeroFileView<F>,
@@ -74,6 +79,14 @@ impl<F: Clone> HeroDesk<F> {
 
     pub fn busy(&self) -> Option<&Request> {
         self.active.as_ref()
+    }
+
+    pub(crate) fn modal(&self) -> Option<HeroModal> {
+        match (&self.feedback.dialog, &self.pending_folder) {
+            (Some(_), _) => Some(HeroModal::Error),
+            (None, Some(_)) => Some(HeroModal::Folder),
+            (None, None) => None,
+        }
     }
 
     pub fn input_locked(&self) -> bool {

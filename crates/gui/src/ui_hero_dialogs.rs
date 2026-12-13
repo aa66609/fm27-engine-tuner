@@ -1,5 +1,5 @@
 use crate::app::{OpenModal, TunerApp};
-use crate::hero_desk::HeroDesk;
+use crate::hero_desk::HeroModal;
 use crate::hero_feedback::{HeroDialog, HeroToast};
 use crate::hero_file_view::HERO_WRITE_TIMEOUT;
 use crate::hero_roster::Edit;
@@ -30,12 +30,11 @@ pub(crate) enum Act {
     Dismiss(usize),
 }
 
-impl<F> HeroDesk<F> {
-    pub(crate) fn modal_close_action(&self) -> Option<Act> {
-        match (&self.feedback.dialog, &self.pending_folder) {
-            (Some(_), _) => Some(Act::Close),
-            (None, Some(_)) => Some(Act::KeepFolder),
-            (None, None) => None,
+impl Act {
+    fn close_modal(modal: HeroModal) -> Self {
+        match modal {
+            HeroModal::Error => Self::Close,
+            HeroModal::Folder => Self::KeepFolder,
         }
     }
 }
@@ -172,11 +171,11 @@ impl TunerApp {
     }
 
     pub(crate) fn handle_hero_modal_keys(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(close) = self.ws.hero.modal_close_action() else {
+        let Some(modal) = self.ws.hero.modal() else {
             return false;
         };
         if ev.keystroke.key == "escape" {
-            self.hero_act(close, cx);
+            self.hero_act(Act::close_modal(modal), cx);
         }
         true
     }
@@ -385,5 +384,16 @@ impl TunerApp {
                     .child(text(HeroText::Untouched, lang)),
             )
             .child(div().flex().justify_end().gap(u(8.)).children(buttons))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_closes_errors_and_keeps_the_current_folder() {
+        assert!(matches!(Act::close_modal(HeroModal::Error), Act::Close));
+        assert!(matches!(Act::close_modal(HeroModal::Folder), Act::KeepFolder));
     }
 }

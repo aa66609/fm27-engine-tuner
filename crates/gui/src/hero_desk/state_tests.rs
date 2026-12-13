@@ -323,21 +323,25 @@ fn folder_confirmation_is_atomic_and_old_results_never_follow_a_b_a() {
 
 #[test]
 fn only_error_and_folder_dialogs_capture_input_across_workspaces() {
-    use crate::ui_hero_dialogs::Act;
-
     let mut desk = loaded("hero_mode off");
     let job = desk.plan_set_mode(HeroMode::On).unwrap();
-    assert!(desk.modal_close_action().is_none());
+    assert!(desk.modal().is_none());
+    assert!(EditTarget::SearchAttr.can_begin(&desk));
     desk.finish_write(&job, Err(HeroFileError::Busy));
-    assert!(matches!(desk.modal_close_action(), Some(Act::Close)));
+    assert!(matches!(desk.modal(), Some(HeroModal::Error)));
+    assert!(!EditTarget::SearchAttr.can_begin(&desk));
     assert!(desk.close_dialog().is_none());
-    assert!(desk.modal_close_action().is_none());
+    assert!(desk.modal().is_none());
+    assert!(EditTarget::SearchAttr.can_begin(&desk));
 
     desk.roster.uid_input = "7".into();
     assert!(!desk.change_folder(Path::new("B"), false));
-    assert!(matches!(desk.modal_close_action(), Some(Act::KeepFolder)));
+    assert!(matches!(desk.modal(), Some(HeroModal::Folder)));
+    assert!(!EditTarget::SearchAttr.can_begin(&desk));
+    assert!(!EditTarget::HeroUid.can_begin(&desk));
     assert_eq!(desk.take_folder(), Some(PathBuf::from("B")));
-    assert!(desk.modal_close_action().is_none());
+    assert!(desk.modal().is_none());
+    assert!(EditTarget::HeroUid.can_begin(&desk));
 }
 
 #[test]

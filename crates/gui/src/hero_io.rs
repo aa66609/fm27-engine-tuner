@@ -1,4 +1,5 @@
 use crate::app::{EditState, TunerApp};
+use crate::hero_desk::HeroModal;
 use crate::hero_file_view::{Completion, ReadJob, WriteJob};
 use gpui::{Bounds, Context, Pixels};
 use std::cell::Cell;
@@ -10,11 +11,27 @@ fn close_hero_editor(editing: &mut Option<EditState>, bounds: &Cell<Option<Bound
     }
 }
 
+fn take_modal_edit(modal: Option<HeroModal>, editing: &mut Option<EditState>) -> Option<EditState> {
+    modal?;
+    let mut edit = editing.take()?;
+    edit.replace_range(None, "", false, None);
+    Some(edit)
+}
+
 impl TunerApp {
+    pub(crate) fn finish_edit_for_hero_modal(&mut self) {
+        if let Some(edit) = take_modal_edit(self.ws.hero.modal(), &mut self.editing) {
+            self.commit_edit_buffer(edit);
+        }
+    }
+
     fn hero_completed(&mut self, completion: Completion, cx: &mut Context<Self>) {
         match completion {
             Completion::Ignored => {}
-            Completion::Done => cx.notify(),
+            Completion::Done => {
+                self.finish_edit_for_hero_modal();
+                cx.notify();
+            }
             Completion::Read(read) => self.read_heroes(read, cx),
         }
     }
@@ -62,6 +79,8 @@ impl TunerApp {
     }
 }
 
+#[cfg(test)]
+mod hero_desk_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

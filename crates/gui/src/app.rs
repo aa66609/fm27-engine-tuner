@@ -93,7 +93,7 @@ impl EditTarget {
     }
 
     pub(crate) fn can_begin<F: Clone>(self, desk: &HeroDesk<F>) -> bool {
-        !self.is_hero() || !desk.input_locked()
+        desk.modal().is_none() && (!self.is_hero() || desk.busy().is_none())
     }
 
     pub(crate) fn sync_hero<F: Clone>(self, desk: &mut HeroDesk<F>, text: &str) {
@@ -807,11 +807,15 @@ impl TunerApp {
 
     pub(crate) fn commit_active_edit_buffer(&mut self) {
         if let Some(ed) = self.editing.take() {
-            self.sync_edit_buffer(ed.target, &ed.buffer);
-            self.active_edit_bounds.set(None);
-            if let EditTarget::StarCell(cell) = ed.target {
-                self.commit_star_cell(cell);
-            }
+            self.commit_edit_buffer(ed);
+        }
+    }
+
+    pub(crate) fn commit_edit_buffer(&mut self, ed: EditState) {
+        self.sync_edit_buffer(ed.target, &ed.buffer);
+        self.active_edit_bounds.set(None);
+        if let EditTarget::StarCell(cell) = ed.target {
+            self.commit_star_cell(cell);
         }
     }
 
@@ -844,9 +848,6 @@ impl TunerApp {
         new_selected_utf16: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) {
-        if self.ws.hero.modal_close_action().is_some() {
-            return;
-        }
         let Some(ref mut ed) = self.editing else {
             return;
         };
@@ -1745,6 +1746,7 @@ impl TunerApp {
             return;
         }
         if !self.ws.hero.change_folder(&norm, confirmed) {
+            self.finish_edit_for_hero_modal();
             if self.ws.hero.input_locked() {
                 self.set_toast(ToastKind::Warning, hero_text::text(HeroText::FolderBusy, self.lang), None);
             }
