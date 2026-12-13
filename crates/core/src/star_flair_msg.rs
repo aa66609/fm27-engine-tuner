@@ -20,7 +20,7 @@ fn range_message(lang: Lang, field: &'static str, value: i64, max: i32) -> Strin
     let name = field_name(field, lang);
     match lang {
         Lang::ZhTw => format!("{name}為 {value}，必須介於 0 至 {max}。"),
-        Lang::ZhCn => format!("{name}为 {value}，必须介于 0 至 {max}。"),
+        Lang::ZhCn => format!("{name}为 {value}，必须在 0 到 {max} 之间。"),
         Lang::En => format!("{name} is {value}. Enter a value from 0 to {max}."),
         Lang::Ko => format!("{name} 값이 {value}입니다. 0에서 {max} 사이의 값을 입력하세요."),
         Lang::Ja => format!("{name}の値は{value}です。0から{max}までの値を入力してください。"),
@@ -43,13 +43,13 @@ impl StarParseError {
                 "每个星级需要 9 个值，请检查星级、条件、加成和球员习惯。",
                 "A star tier requires 9 values. Check the tier, requirements, boosts and player traits.",
                 "스타 등급에는 값이 9개 필요합니다. 등급, 조건, 부스트와 선수 특성을 확인하세요.",
-                "スターの設定には9つの値が必要です。ランク、条件、ブースト、選手の特徴を確認してください。",
+                "スターの各ランクには9つの値が必要です。ランク、条件、ブースト、選手の特徴を確認してください。",
             ][lang as usize].to_owned(),
             Self::UnknownMode(value) => match lang {
                 Lang::ZhTw => format!("無法辨識的明星模式「{value}」。"),
                 Lang::ZhCn => format!("无法识别的明星模式“{value}”。"),
                 Lang::En => format!("Unknown star mode \"{value}\"."),
-                Lang::Ko => format!("알 수 없는 스타 모드 \"{value}\"."),
+                Lang::Ko => format!("알 수 없는 스타 모드입니다: \"{value}\"."),
                 Lang::Ja => format!("不明なスターモード「{value}」です。"),
             },
             Self::InvalidTier(value) => tier_message(lang, value),
@@ -60,7 +60,7 @@ impl StarParseError {
                     Lang::ZhTw => format!("{name}的值「{value}」無效，請輸入範圍內的整數。"),
                     Lang::ZhCn => format!("{name}的值“{value}”无效，请输入范围内的整数。"),
                     Lang::En => format!("Invalid {name} value \"{value}\". Enter an integer within range."),
-                    Lang::Ko => format!("{name} 값 \"{value}\"이 잘못되었습니다. 범위 안의 정수를 입력하세요."),
+                    Lang::Ko => format!("{name} 값(\"{value}\")이 잘못되었습니다. 범위 안의 정수를 입력하세요."),
                     Lang::Ja => format!("{name}の値「{value}」は無効です。範囲内の整数を入力してください。"),
                 }
             }
@@ -70,7 +70,7 @@ impl StarParseError {
                 Lang::ZhTw => format!("能力／聲望條件「{value}」無效，請填 and 或 or。"),
                 Lang::ZhCn => format!("能力／声望条件“{value}”无效，请填 and 或 or。"),
                 Lang::En => format!("Invalid CA / Rep rule \"{value}\". Use \"and\" or \"or\"."),
-                Lang::Ko => format!("능력 / 명성 조건 \"{value}\"이 잘못되었습니다. and 또는 or를 입력하세요."),
+                Lang::Ko => format!("능력 / 명성 조건(\"{value}\")이 잘못되었습니다. and 또는 or 중 하나를 입력하세요."),
                 Lang::Ja => format!("能力／評価の条件「{value}」は無効です。and または or を指定してください。"),
             },
             Self::RawOutOfRange { field, value, max } => range_message(lang, field, *value, *max),
@@ -78,8 +78,8 @@ impl StarParseError {
                 Lang::ZhTw => format!("這個星等的設定含有無法辨識的球員習慣「{value}」。"),
                 Lang::ZhCn => format!("这个星级的设置含有无法识别的球员习惯“{value}”。"),
                 Lang::En => format!("The star tier contains an unknown player trait \"{value}\"."),
-                Lang::Ko => format!("스타 등급에 알 수 없는 선수 특성 \"{value}\"이 있습니다."),
-                Lang::Ja => format!("スターのランクに不明な選手の特徴「{value}」が含まれています。"),
+                Lang::Ko => format!("스타 등급에 알 수 없는 선수 특성(\"{value}\")이 포함되어 있습니다."),
+                Lang::Ja => format!("このランクの設定に不明な選手の特徴「{value}」が含まれています。"),
             },
         };
         match lang {
@@ -97,7 +97,7 @@ fn tier_message(lang: Lang, value: &str) -> String {
         Lang::ZhCn => format!("星级“{value}”无效，请填 1、2 或 3。"),
         Lang::En => format!("Invalid star tier \"{value}\". Use 1, 2 or 3."),
         Lang::Ko => {
-            format!("스타 등급 \"{value}\"이 잘못되었습니다. 1, 2, 3 중 하나를 입력하세요.")
+            format!("스타 등급(\"{value}\")이 잘못되었습니다. 1, 2, 3 중 하나를 입력하세요.")
         }
         Lang::Ja => format!("ランク「{value}」は無効です。1、2、3のいずれかを指定してください。"),
     }
@@ -299,5 +299,31 @@ mod tests {
                 msg.clone()
             });
         }
+    }
+
+    #[test]
+    fn strict_star_diagnostics_follow_zh_cn_ko_ja_grammar_and_batchim_rules() {
+        let range_err = LeverConfig::parse_strict_lang(
+            "star_flair_tier 1 201 6500 or 75 75 80 45 none",
+            Lang::ZhCn,
+        )
+        .unwrap_err();
+        assert!(range_err[0].contains("之间"), "{}", range_err[0]);
+
+        for bad_line in [
+            "star_flair_mode weird",
+            "star_flair_tier 4 145 6500 or 75 75 80 45 none",
+            "star_flair_tier 1 oops 6500 or 75 75 80 45 none",
+            "star_flair_tier 1 145 6500 xor 75 75 80 45 none",
+            "star_flair_tier 1 145 6500 or 75 75 80 45 BadTrait",
+        ] {
+            let ko = LeverConfig::parse_strict_lang(bad_line, Lang::Ko).unwrap_err();
+            assert!(!ko[0].contains("\"이"), "{bad_line} -> {}", ko[0]);
+        }
+        let ko_mode = LeverConfig::parse_strict_lang("star_flair_mode weird", Lang::Ko).unwrap_err();
+        assert!(ko_mode[0].contains("입니다"), "{}", ko_mode[0]);
+
+        let ja_arity = LeverConfig::parse_strict_lang("star_flair_tier 1", Lang::Ja).unwrap_err();
+        assert!(ja_arity[0].contains("各ランク"), "{}", ja_arity[0]);
     }
 }

@@ -69,8 +69,8 @@ pub const SCENARIOS: &[ScenarioInfo] = &[
         title_zh_tw: "後衛只靠跑、不看站位盯人",
         title_zh_cn: "后卫只靠跑、不看站位盯人",
         title_en: "Defenders ignore position & marking",
-        title_ko: "수비수가 위치 선정·마크보다 발만 믿을 때",
-        title_ja: "DFがポジショニングやマークを軽視するとき",
+        title_ko: "수비수가 수비 위치 선정·일대일 마크보다 발만 믿을 때",
+        title_ja: "DFがポジショニングやマーキングを軽視するとき",
         attrs: &[32, 68, 20, 35],
     },
     ScenarioInfo {
@@ -119,7 +119,7 @@ pub fn preset_desc(p: BuiltinPreset, lang: Lang) -> &'static str {
             "针对 FM 27.2.0 引擎上限 100 校准的原创均衡方案，抵消预压缩且高段不平顶，让技术与精神重新成为主角。",
             "Balanced tuning calibrated for FM 27.2.0's 100 engine cap, undoing Stage-1 compression cleanly without flat-topping elite ratings.",
             "FM 27.2.0의 원값 100 상한에 맞춰 조정된 기본 밸런스 프리셋입니다. 고평가 평탄화 없이 기술·정신 능력치를 되살립니다.",
-            "FM 27.2.0 の原値 100 上限に合わせて調整された標準バランス設定です。高評価の頭打ちを防ぎつつ技術・メンタルを活かします。",
+            "FM 27.2.0 の内部値 100 上限に合わせて調整された標準バランス設定です。高評価の頭打ちを防ぎつつ技術・メンタルを活かします。",
         ),
         BuiltinPreset::Gentle50 => pick(
             lang,
@@ -134,7 +134,7 @@ pub fn preset_desc(p: BuiltinPreset, lang: Lang) -> &'static str {
             "只強化技術與精神，速度與爆發力完全維持原版。",
             "只强化技术与精神，速度与爆发力完全维持原版。",
             "Boosts technical and mental only. Pace and Acceleration stay vanilla.",
-            "기술과 정신만 강화하고, 주력과 순간 속도는 순정 바닐라로 유지합니다.",
+            "기술과 정신만 강화하고, 주력과 가속도는 순정 바닐라로 유지합니다.",
             "テクニカルとメンタルのみ強化し、スピードと加速力はバニラのまま維持します。",
         ),
         BuiltinPreset::VanillaOff => pick(
@@ -162,7 +162,7 @@ pub fn tier_labels(lang: Lang) -> [(f64, &'static str); 4] {
 pub fn curve_legend(lang: Lang) -> (&'static str, &'static str, &'static str) {
     match lang {
         Lang::ZhTw => ("━ 目前設定", "━ 均衡預設", "┄ 原版 FM27"),
-        Lang::ZhCn => ("━ 当前设置", "━ 均衡默认", "┄ 原版 FM27"),
+        Lang::ZhCn => ("━ 当前设置", "━ 均衡预设", "┄ 原版 FM27"),
         Lang::En => ("━ Current", "━ Balanced", "┄ Vanilla FM27"),
         Lang::Ko => ("━ 현재 설정", "━ 밸런스 기본", "┄ 바닐라 FM27"),
         Lang::Ja => ("━ 現在の設定", "━ バランス標準", "┄ バニラ FM27"),
@@ -176,7 +176,7 @@ pub fn curve_hover_readout(lang: Lang, fm_in: f64, fm_out: f64, delta_str: &str)
         Lang::ZhCn => format!("原版 {fm_in:.1} → 场上 {fm_out:.1} ({delta_str})"),
         Lang::En => format!("FM {fm_in:.1} → Feel {fm_out:.1} ({delta_str})"),
         Lang::Ko => format!("순정 {fm_in:.1} → 체감 {fm_out:.1} ({delta_str})"),
-        Lang::Ja => format!("原版 {fm_in:.1} → 体感 {fm_out:.1} ({delta_str})"),
+        Lang::Ja => format!("バニラ {fm_in:.1} → 体感 {fm_out:.1} ({delta_str})"),
     }
 }
 
@@ -197,11 +197,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "決定球員多快讀懂比賽走勢。模組讓盯人、站位與搶斷一起幫助預判，防守好手不再只靠速度追人。",
-                "决定球员多快读懂比赛走势。模组让盯人、站位与抢断共同辅助预判，防守好手不再只靠速度追人。",
+                "決定球員多快讀懂比賽走勢。模組讓盯人、防守站位與搶斷一起幫助預判，防守好手不再只靠速度追人。",
+                "决定球员多快读懂比赛走势。本 Mod 让盯人、防守站位与抢断共同辅助预判，防守好手不再只靠速度追人。",
                 "Controls how quickly a player reads play. Marking, Positioning and Tackling now feed it, so defenders win on brains.",
-                "경기 흐름을 얼마나 빨리 읽는지 결정합니다. 일대일 마크·위치 선정·태클이 예측력을 보조해 지능형 수비수가 빛을 발합니다.",
-                "展開を読む速さを左右します。マーク・ポジショニング・タックルが予測力を補い、スピード頼みでない知的な守備が活きます。",
+                "경기 흐름을 얼마나 빨리 읽는지 결정합니다. 일대일 마크·수비 위치 선정·태클이 예측력을 보조해 지능형 수비수가 빛을 발합니다.",
+                "展開を読む速さを左右します。マーキング・ポジショニング・タックルが予測力を補い、スピード頼みでない知的な守備が活きます。",
             ),
         ),
         // Vision
@@ -210,14 +210,14 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 lang,
                 "讓組織核心真正送出撕裂防線的傳球",
                 "让组织核心真正送出撕裂防线的传球",
-                "Playmakers finally thread passes that split a defence",
+                "Playmakers finally thread passes that split a defense",
                 "플레이메이커가 수비 라인을 가르는 킬패스를 찔러 넣습니다",
                 "司令塔が守備網を切り裂くスルーパスを通せるようになります",
             ),
             pick(
                 lang,
                 "原版引擎對傳球重視不足；模組將傳球與技術匯入視野通道並拉開差距，讓組織核心能真正送出撕裂防線的直塞球。",
-                "原版引擎对传球重视不足；模组将传球与技术汇入视野通道并拉开差距，让组织核心真正送出撕裂防线的直塞球。",
+                "原版引擎对传球重视不足；本 Mod 将传球与技术汇入视野通道并拉开差距，让组织核心真正送出撕裂防线的直塞球。",
                 "Vanilla undervalues passing. Passing and Technique now feed Vision with a wider gap, so true playmakers find the killer ball.",
                 "순정 엔진은 패스 비중이 낮습니다. 패스와 개인기를 시야 채널에 통합하고 격차를 넓혀 진짜 플레이메이커가 결정적 스루패스를 만듭니다.",
                 "バニラではパスの影響が控えめです。パスとテクニックを視野に統合して差を広げ、本物の司令塔が決定的なスルーパスを出せます。",
@@ -229,7 +229,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 lang,
                 "細膩型球員過人更有威脅",
                 "细腻型球员过人更有威胁",
-                "Skilful dribblers become a genuine threat",
+                "Skillful dribblers become a genuine threat",
                 "발기술이 뛰어난 드리블러가 진짜 위협이 됩니다",
                 "足元の巧いドリブラーが確かな脅威になります",
             ),
@@ -237,9 +237,9 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 lang,
                 "融入技術、平衡與才華，讓腳下細膩的球員過人更有威脅，不再被體能型邊鋒完全取代。",
                 "融入技术、平衡与才华，让脚下细腻的球员过人更有威胁，不再被体能型边锋完全取代。",
-                "Technique, Balance and Flair now power Dribbling, so skilful players beat their man instead of losing out to athletic wingers.",
+                "Technique, Balance and Flair now power Dribbling, so skillful players beat their man instead of losing out to athletic wingers.",
                 "개인기·균형 감각·천재성이 드리블을 뒷받침해, 피지컬형 윙어에게 밀리지 않고 기술로 수비를 제칩니다.",
-                "テクニック・バランス・直観力がドリブルを支え、身体能力重視のウインガーに埋もれず技術で相手を剥がせます。",
+                "テクニック・バランス・直観力がドリブルを支え、身体能力重視のウィンガーに埋もれず技術で相手を剥がせます。",
             ),
         ),
         // Finishing
@@ -254,7 +254,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "結合鎮定度放大門前終結差距，頂級射手把握機會更穩定，低射門球員更容易浪費單刀。",
+                "結合鎮定放大門前終結差距，頂級射手把握機會更穩定，低射門球員更容易浪費單刀。",
                 "结合镇定放大门前终结差距，顶级射手把握机会更稳定，低射门球员更容易浪费单刀。",
                 "Composure widens the finishing gap. Top strikers convert more chances, while poor finishers waste more one-on-ones.",
                 "침착성과 결합해 결정력 격차를 넓힙니다. 일류 공격수는 찬스를 깔끔히 마무리하고, 결정력이 낮은 선수는 1대1 기회를 더 자주 놓칩니다.",
@@ -287,7 +287,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "起步爆發仍是優勢，但不再碾壓一切",
                 "起步爆发仍是优势，但不再碾压一切",
                 "Quick acceleration still helps without dominating alone",
-                "순간 속도는 여전히 강점이지만 모든 걸 압도하지는 않습니다",
+                "가속도는 여전히 강점이지만 모든 걸 압도하지는 않습니다",
                 "加速力は武器のまま、単体での支配力を抑えます",
             ),
             pick(
@@ -295,7 +295,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "適度收斂純爆發力的統治力，讓高球商與細膩型球員有足夠空間反制。",
                 "适度收敛纯爆发力的统治力，让高球商与细腻型球员有足够空间反制。",
                 "Moderates raw Acceleration dominance so technically and tactically gifted players can compete.",
-                "순수 순간 속도의 편중을 적절히 완화해 기술·지능형 선수들이 대등하게 경쟁할 수 있습니다.",
+                "순수 가속도의 편중을 적절히 완화해 기술·지능형 선수들이 대등하게 경쟁할 수 있습니다.",
                 "純粋な加速力偏重をほどよく抑え、技術や戦術眼に優れた選手が対抗できるようにします。",
             ),
         ),
@@ -314,8 +314,8 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "結合防守站位、盯人與決斷，讓防守穩健的後衛全場更少失位漏人。",
                 "结合防守站位、盯人与决断，让防守稳健的后卫全场更少失位漏人。",
                 "Blends in Positioning, Marking and Decisions, so dependable defenders lose their runner less often across the full match.",
-                "위치 선정·일대일 마크·판단력을 함께 반영해, 믿음직한 수비수가 90분 내내 마크를 놓치는 실수를 줄입니다.",
-                "ポジショニング・マーク・判断力を反映し、堅実なDFが試合終盤まで相手を見失いにくくなります。",
+                "수비 위치 선정·일대일 마크·판단력을 함께 반영해, 믿음직한 수비수가 90분 내내 마크를 놓치는 실수를 줄입니다.",
+                "ポジショニング・マーキング・判断力を反映し、堅実なDFが試合終盤まで相手を見失いにくくなります。",
             ),
         ),
         // Jumping Reach
@@ -334,7 +334,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "融入头球与勇敢，让争顶不只看身高弹跳，头球技术好的球员也能赢下高空球。",
                 "Blends in Heading and Bravery, so winning in the air is about more than spring, and good headers win more duels.",
                 "헤더와 대담성을 함께 반영해, 단순히 키와 점프만이 아니라 헤더 기술과 투지가 좋은 선수도 공중볼을 따냅니다.",
-                "ヘディングと勇敢さを反映し、ジャンプ到達点だけでなくヘディングの上手い選手も空中戦を制します。",
+                "ヘディングと度胸を反映し、ジャンプ力だけでなくヘディングの上手い選手も空中戦を制します。",
             ),
         ),
         // Composure
@@ -371,7 +371,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "融入工作投入與防守站位，讓懂得配合的球員執行戰術更穩定。此屬性預設不放大差距。",
                 "融入工作投入与防守站位，让懂得配合的球员执行战术更稳定。此属性默认不放大差距。",
                 "Blends in Work Rate and Positioning so cooperative players follow the plan more consistently. Gap stays vanilla by default.",
-                "활동량과 위치 선정을 반영해 팀플레이가 좋은 선수가 전술을 꾸준히 따릅니다. 기본 설정에서는 격차를 키우지 않습니다.",
+                "활동량과 수비 위치 선정을 반영해 팀플레이가 좋은 선수가 전술을 꾸준히 따릅니다. 기본 설정에서는 격차를 키우지 않습니다.",
                 "運動量とポジショニングを取り入れ、戦術遂行の安定感を高めます。初期設定では格差倍率はバニラ同等です。",
             ),
         ),
@@ -448,7 +448,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "拉开头球技术差距，并占弹跳争顶通道 15% 的比重。",
                 "Widens the heading gap and contributes 15% to the Jumping Reach channel for aerial duels.",
                 "헤더 정확도와 위력의 격차를 넓히며, 공중볼 경합을 담당하는 점프 거리 채널의 15%를 차지합니다.",
-                "ヘディングの質の上下差を広げ、空中戦を左右するジャンプ到達点チャンネルの 15% を担います。",
+                "ヘディングの質の上下差を広げ、空中戦を左右するジャンプ力チャンネルの 15% を担います。",
             ),
         ),
         // Long Shots
@@ -486,7 +486,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "拉开盯人能力差距，并辅助预判与集中，懂得贴身防守的后卫更难被甩开。",
                 "Widens the marking gap and feeds Anticipation and Concentration, so defenders who stay tight are harder to lose.",
                 "일대일 마크 격차를 키우고 예측력·집중력도 보조해, 밀착 수비에 능한 수비수가 훨씬 단단해집니다.",
-                "マーク能力の差を広げつつ予測力と集中力にも寄与し、密着守備に長けたDFが簡単には外されなくなります。",
+                "マーキングの差を広げつつ予測力と集中力にも寄与し、密着守備に長けたDFが簡単には外されなくなります。",
             ),
         ),
         // Passing
@@ -501,7 +501,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "拉開傳球強弱差距，讓 18 分傳球大師在場上真正甩開 12 分普通球員，並同時餵給視野通道。",
+                "拉開傳球強弱差距，讓 18 分傳球大師在場上真正甩開 12 分普通球員，並同時匯入視野通道。",
                 "拉开传球强弱差距，让 18 分传球大师在场上真正甩开 12 分普通球员，并同时汇入视野通道。",
                 "Widens the passing gap so an 18-rated passer genuinely outclasses a 12-rated one. It also feeds the Vision channel.",
                 "패스 능력의 격차를 넓혀 18 능력치 패스 마스터가 12 평균 선수를 압도하게 하며, 시야 채널에도 크게 기여합니다.",
@@ -554,7 +554,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "原版不变，仅作为弹跳争顶的来源",
                 "Unchanged on its own, feeds aerial duels",
                 "자체 수치는 바닐라 유지, 점프 거리 채널을 보조",
-                "単体はバニラ維持、ジャンプ到達点の補助元",
+                "単体はバニラ維持、ジャンプ力の補助元",
             ),
             pick(
                 lang,
@@ -562,7 +562,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "本身数值与原版相同，默认以 10% 的比重辅助弹跳争顶。",
                 "Its own value matches vanilla. By default it contributes 10% to the Jumping Reach channel.",
                 "대담성 자체는 순정과 동일하며, 기본 설정에서 점프 거리 채널에 10% 비중으로 기여합니다.",
-                "勇敢さ自体はバニラと同一で、初期設定ではジャンプ到達点チャンネルへ 10% 寄与します。",
+                "度胸自体はバニラと同一で、初期設定ではジャンプ力チャンネルへ 10% 寄与します。",
             ),
         ),
         // Decisions
@@ -615,11 +615,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "拉開無球跑動強弱差距，讓懂得讀懂空檔的球員更常出現在威脅位置。",
-                "拉开无球跑动强弱差距，让懂得读懂空档的球员更常出现在威胁位置。",
-                "Widens Off the Ball separation so players who read space turn up in dangerous areas more often.",
+                "拉開無球跑動強弱差距，讓善於尋找空檔的球員更常出現在威脅位置。",
+                "拉开无球跑动强弱差距，让善于发现空当的球员更常出现在威胁位置。",
+                "Widens Off The Ball separation so players who read space turn up in dangerous areas more often.",
                 "오프 더 볼 격차를 넓혀 공간을 읽는 선수가 결정적 위치에 더 자주 나타납니다.",
-                "オフ ザ ボールの差を広げ、スペースを読む選手が危険な位置へ入りやすくなります。",
+                "オフザボールの差を広げ、スペースを読む選手が危険な位置へ入りやすくなります。",
             ),
         ),
         // Positioning
@@ -629,7 +629,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "站位好的後衛先一步封住路線",
                 "站位好的后卫先一步封住路线",
                 "Well-positioned defenders close lanes first",
-                "위치 선정이 좋은 수비수가 패스 길을 먼저 차단합니다",
+                "수비 위치 선정이 좋은 수비수가 패스 길을 먼저 차단합니다",
                 "ポジショニングの良いDFが一歩先にコースを塞ぎます",
             ),
             pick(
@@ -649,7 +649,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "原版不变，支持耐力与团队合作",
                 "Unchanged on its own, feeds Stamina & Teamwork",
                 "자체 수치는 바닐라 유지, 지구력·팀워크 보조",
-                "単体はバニラ維持、スタミナ・連携の補助元",
+                "単体はバニラ維持、スタミナ・チームワークの補助元",
             ),
             pick(
                 lang,
@@ -695,7 +695,7 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "此为引擎 15 至 68 范围内的自定义属性编号，可自由设置放大倍率或融合来源。",
                 "Custom attribute slot within the native DLL's valid 15 to 68 range. Configure gap scaling or source blends freely.",
                 "네이티브 DLL이 허용하는 15~68 범위의 사용자 지정 슬롯입니다. 격차 배율과 연관 능력치 혼합을 자유롭게 설정하세요.",
-                "ネイティブ DLL が受け付ける 15〜68 範囲のカスタムスロットです。格差倍率や関連能力の配合を自由に設定できます。",
+                "ネイティブ DLL が受け付ける 15～68 の範囲のカスタムスロットです。格差倍率や関連能力の配合を自由に設定できます。",
             ),
         ),
     }
@@ -870,7 +870,7 @@ pub fn dynamic_impact_sentences(
                     "With own {n} at 12 and linked attributes at 18, on-pitch feel shifts to {help_ex_12_18:.1} ({feel_12:.1} unblended)."
                 ),
                 Lang::Ko => format!(
-                    "본인의 {n} 수치가 12이고 연관 능력치가 모두 18이라면, 경기 체감은 {help_ex_12_18:.1}로 조정됩니다(미혼합 시 {feel_12:.1})."
+                    "본인의 {n} 수치가 12이고 연관 능력치가 모두 18이라면, 경기 체감은 {help_ex_12_18:.1} 수준으로 조정됩니다(미혼합 시 {feel_12:.1})."
                 ),
                 Lang::Ja => format!(
                     "本人の{n}が 12 でも関連能力がすべて 18 なら、試合での体感は {help_ex_12_18:.1} に変わります（非配合時は {feel_12:.1}）。"
@@ -888,7 +888,7 @@ pub fn dynamic_impact_sentences(
                     "With own {n} at 12 and linked attributes at 18, on-pitch feel stays at {help_ex_12_18:.1} ({feel_12:.1} unblended)."
                 ),
                 Lang::Ko => format!(
-                    "본인의 {n} 수치가 12이고 연관 능력치가 모두 18이라면, 경기 체감은 {help_ex_12_18:.1}로 유지됩니다(미혼합 시 {feel_12:.1})."
+                    "본인의 {n} 수치가 12이고 연관 능력치가 모두 18이라면, 경기 체감은 {help_ex_12_18:.1} 수준으로 유지됩니다(미혼합 시 {feel_12:.1})."
                 ),
                 Lang::Ja => format!(
                     "本人の{n}が 12 でも関連能力がすべて 18 なら、試合での体感は {help_ex_12_18:.1} のまま維持されます（非配合時は {feel_12:.1}）。"
@@ -1011,7 +1011,7 @@ pub fn format_plain_diff(d: &PlainDiff, lang: Lang) -> (String, bool) {
                 Lang::ZhTw => format!("{n}：關聯來源或內部比重已調整"),
                 Lang::ZhCn => format!("{n}：关联来源或内部占比已调整"),
                 Lang::En => format!("{n}: linked sources or mix weights adjusted"),
-                Lang::Ko => format!("{n}: 연관 속성 구성 또는 세부 비중 조정"),
+                Lang::Ko => format!("{n}: 연관 능력치 구성 또는 세부 비중 조정"),
                 Lang::Ja => format!("{n}：関連元または内部配合比率を調整"),
             };
             (text, false)
@@ -1122,7 +1122,7 @@ pub fn zoom_toast(lang: Lang, target_pct: i32, eff_pct: i32, window_capped: bool
             Lang::ZhCn => format!("目标 {target_pct}% · 实际 {eff_pct}%（受窗口限制）"),
             Lang::En => format!("Target {target_pct}% · Actual {eff_pct}% (window cap)"),
             Lang::Ko => format!("목표 {target_pct}% · 실제 {eff_pct}% (창 크기 제한)"),
-            Lang::Ja => format!("目標 {target_pct}% ・ 実効 {eff_pct}%（ウィンドウ上限）"),
+            Lang::Ja => format!("目標 {target_pct}% · 実効 {eff_pct}%（ウィンドウ上限）"),
         }
     } else {
         match lang {
@@ -1172,13 +1172,13 @@ pub fn match_scope_short_badge(scope: MatchScope, lang: Lang) -> &'static str {
             "含后台 Full Detail",
             "incl. background Full Detail",
             "백그라운드 Full Detail 포함",
-            "背景 Full Detail 含む",
+            "バックグラウンド Full Detail 含む",
         ),
         MatchScope::WatchedOnly => pick(
             lang,
             "僅觀看比賽",
             "仅观看比赛",
-            "Watched only",
+            "Watched Only",
             "관전만",
             "観戦のみ",
         ),
@@ -1194,7 +1194,7 @@ pub fn match_scope_desc(scope: MatchScope, lang: Lang) -> &'static str {
             "所有 Full Detail 比赛均应用调整（包含后台模拟的 AI vs AI；QME 本身不受影响）",
             "Applies remaps to all Full Detail matches, including background AI vs AI (QME is always unaffected)",
             "백그라운드 AI vs AI를 포함한 모든 Full Detail 경기에 적용됩니다 (QME는 원래 영향 없음)",
-            "背景の AI vs AI を含むすべての Full Detail 試合に適用されます（QME は元より影響外）",
+            "バックグラウンドの AI vs AI を含むすべての Full Detail 試合に適用されます（QME は元より対象外）",
         ),
         MatchScope::WatchedOnly => pick(
             lang,
@@ -1202,7 +1202,7 @@ pub fn match_scope_desc(scope: MatchScope, lang: Lang) -> &'static str {
             "仅应用于你进入观看的比赛（含预定观战 AI vs AI）；后台 Full Detail AI vs AI、赛前即时结果与度假保持 100% 原版",
             "Remaps only matches you watch (incl. scheduled spectated AI vs AI); background Full Detail AI vs AI, pre-kickoff Instant Result, and Holiday stay 100% vanilla",
             "직접 관전하는 경기(예약 관전 AI vs AI 포함)만 적용됩니다. 백그라운드 Full Detail AI vs AI, 경기 전 즉시 결과, 휴가는 100% 순정 유지",
-            "観戦する試合（予定観戦 AI vs AI 含む）のみ適用。背景の Full Detail AI vs AI・試合前インスタントリザルト・休暇は 100% バニラ維持",
+            "観戦する試合（観戦予定の AI vs AI を含む）のみ適用。バックグラウンドの Full Detail AI vs AI・試合前インスタントリザルト・休暇は 100% バニラ維持",
         ),
     }
 }
@@ -1213,18 +1213,18 @@ pub fn match_scope_toast(scope: MatchScope, lang: Lang) -> &'static str {
         MatchScope::All => pick(
             lang,
             "已切換為「所有比賽」：所有 Full Detail 比賽（含背景 AI vs AI）皆會套用設定（記得「套用至 FM27」）",
-            "已切换为「所有比赛」：所有 Full Detail 比赛（含后台 AI vs AI）都会应用设置（记得「应用至 FM27」）",
-            "Scope: All Matches — all Full Detail matches (incl. background AI vs AI) receive remaps (use Apply to FM27 to take effect)",
+            "已切换为“所有比赛”：所有 Full Detail 比赛（含后台 AI vs AI）都会应用设置（记得“应用至 FM27”）",
+            "Scope: All Matches — all Full Detail matches (including background AI vs AI) receive remaps (click Apply to FM27 to apply)",
             "적용 범위: 모든 경기 — 백그라운드 AI vs AI 포함 모든 Full Detail 경기에 적용됩니다 ('FM27에 적용' 필요)",
-            "適用範囲：すべての試合 — 背景の AI vs AI を含むすべての Full Detail 試合に適用されます（「FM27へ反映」で反映）",
+            "適用範囲：すべての試合 — バックグラウンドの AI vs AI を含むすべての Full Detail 試合に適用されます（「FM27へ反映」で適用）",
         ),
         MatchScope::WatchedOnly => pick(
             lang,
             "已切換為「僅觀看比賽」：背景 Full Detail AI vs AI 維持原版，僅套用於你進入觀看的比賽（記得「套用至 FM27」）",
-            "已切换为「仅观看比赛」：后台 Full Detail AI vs AI 保持原版，仅应用于你进入观看的比赛（记得「应用至 FM27」）",
-            "Scope: Watched Only — background Full Detail AI vs AI stays vanilla; only live/watched matches are remapped (use Apply to FM27 to take effect)",
-            "적용 범위: 관전 경기만 — 백그라운드 Full Detail AI vs AI는 원판 유지, 직접 관전하는 경기만 적용됩니다 ('FM27에 적용' 필요)",
-            "適用範囲：観戦試合のみ — 背景の Full Detail AI vs AI はバニラ維持、観戦する試合のみ適用されます（「FM27へ反映」で反映）",
+            "已切换为“仅观看比赛”：后台 Full Detail AI vs AI 保持原版，仅应用于你进入观看的比赛（记得“应用至 FM27”）",
+            "Scope: Watched Only — background Full Detail AI vs AI stays vanilla; only watched matches are remapped (click Apply to FM27 to apply)",
+            "적용 범위: 관전 경기만 — 백그라운드 Full Detail AI vs AI는 순정 유지, 직접 관전하는 경기만 적용됩니다 ('FM27에 적용' 필요)",
+            "適用範囲：観戦試合のみ — バックグラウンドの Full Detail AI vs AI はバニラ維持、観戦する試合のみ適用されます（「FM27へ反映」で適用）",
         ),
     }
 }
@@ -1271,30 +1271,30 @@ pub fn incompatible_hook_message(lang: Lang, at: HookRefusal, missing: &[HookFea
     let now = apply_now_label(lang);
     match (at, lang) {
         (HookRefusal::ExportProfileCfg, Lang::ZhTw) => format!("尚未寫入設定檔：目標資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請先關閉 FM27 並使用「{apply}」更新{plugin}"),
-        (HookRefusal::ExportProfileCfg, Lang::ZhCn) => format!("尚未写入配置文件：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请先关闭 FM27 并使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportProfileCfg, Lang::ZhCn) => format!("尚未写入配置文件：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持“{feat}”的旧版，请先关闭 FM27 并使用“{apply}”更新{plugin}"),
         (HookRefusal::ExportProfileCfg, Lang::En) => format!("Config file was not written: the {plugin} (fm27_engine_hook.dll) in the selected folder is an older version without {feat} support. Close FM27 and run {apply} first to update the {plugin}."),
-        (HookRefusal::ExportProfileCfg, Lang::Ko) => format!("설정 파일을 쓰지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
+        (HookRefusal::ExportProfileCfg, Lang::Ko) => format!("설정 파일을 저장하지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
         (HookRefusal::ExportProfileCfg, Lang::Ja) => format!("設定ファイルは書き込まれませんでした：選択フォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。先に FM27 を終了し「{apply}」で{plugin}を更新してください。"),
         (HookRefusal::ExportLevers, Lang::ZhTw) => format!("尚未寫入 levers.cfg：目標資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請先關閉 FM27 並使用「{apply}」更新{plugin}"),
-        (HookRefusal::ExportLevers, Lang::ZhCn) => format!("尚未写入 levers.cfg：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请先关闭 FM27 并使用「{apply}」更新{plugin}"),
+        (HookRefusal::ExportLevers, Lang::ZhCn) => format!("尚未写入 levers.cfg：目标文件夹内的{plugin}（fm27_engine_hook.dll）为不支持“{feat}”的旧版，请先关闭 FM27 并使用“{apply}”更新{plugin}"),
         (HookRefusal::ExportLevers, Lang::En) => format!("levers.cfg was not written: the {plugin} (fm27_engine_hook.dll) in the selected folder is an older version without {feat} support. Close FM27 and run {apply} first to update the {plugin}."),
-        (HookRefusal::ExportLevers, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
+        (HookRefusal::ExportLevers, Lang::Ko) => format!("levers.cfg를 저장하지 않았습니다: 선택한 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 먼저 FM27을 종료하고 '{apply}'으로 {plugin}을 업데이트하세요."),
         (HookRefusal::ExportLevers, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択フォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。先に FM27 を終了し「{apply}」で{plugin}を更新してください。"),
         (HookRefusal::DeployLocked, Lang::ZhTw) => format!("尚未寫入 levers.cfg：舊版{plugin}（fm27_engine_hook.dll，不支援「{feat}」）正被執行中的 FM27 鎖定或為唯讀而未覆寫，請先關閉 FM27（或解除唯讀）後再次點擊「{now}」以更新 DLL"),
-        (HookRefusal::DeployLocked, Lang::ZhCn) => format!("尚未写入 levers.cfg：旧版{plugin}（fm27_engine_hook.dll，不支持「{feat}」）正被运行中的 FM27 锁定或为只读而未覆写，请先关闭 FM27（或解除只读）后再次点击「{now}」以更新 DLL"),
-        (HookRefusal::DeployLocked, Lang::En) => format!("levers.cfg was not written: the existing older {plugin} (fm27_engine_hook.dll, without {feat} support) is locked by a running FM27 process or read-only. Close FM27 (or clear read-only) and click {now} again to update the DLL."),
-        (HookRefusal::DeployLocked, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: '{feat}' 기능을 지원하지 않는 구버전 {plugin}(fm27_engine_hook.dll)이 실행 중인 FM27에 잠겨 있거나 읽기 전용입니다. FM27을 종료(또는 읽기 전용 해제)한 뒤 '{now}'을 다시 클릭하세요."),
+        (HookRefusal::DeployLocked, Lang::ZhCn) => format!("尚未写入 levers.cfg：旧版{plugin}（fm27_engine_hook.dll，不支持“{feat}”）正被运行中的 FM27 锁定或为只读，未能覆盖；请先关闭 FM27（或取消只读）后再次点击“{now}”更新 DLL"),
+        (HookRefusal::DeployLocked, Lang::En) => format!("levers.cfg was not written: the older {plugin} (fm27_engine_hook.dll, without {feat} support) is locked by a running FM27 process or is read-only. Close FM27 (or clear read-only) and click {now} again to update it."),
+        (HookRefusal::DeployLocked, Lang::Ko) => format!("levers.cfg를 저장하지 않았습니다: '{feat}' 기능을 지원하지 않는 구버전 {plugin}(fm27_engine_hook.dll)이 실행 중인 FM27에 잠겨 있거나 읽기 전용입니다. FM27을 종료하거나 읽기 전용을 해제한 뒤 '{now}'을 다시 클릭하세요."),
         (HookRefusal::DeployLocked, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：「{feat}」未対応の旧版{plugin}（fm27_engine_hook.dll）が起動中の FM27 によりロック中または読み取り専用です。FM27 を終了（または読み取り専用解除）後、再度「{now}」を押してください。"),
         (HookRefusal::DeployUnbundled, Lang::ZhTw) => format!("尚未寫入 levers.cfg：遊戲資料夾內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，且目前開發建置未內嵌新版 DLL（請以 scripts/build-release.ps1 建置完整版後再「{apply}」）"),
-        (HookRefusal::DeployUnbundled, Lang::ZhCn) => format!("尚未写入 levers.cfg：游戏文件夹内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，且当前开发构建未内嵌新版 DLL（请以 scripts/build-release.ps1 构建完整版后再「{apply}」）"),
+        (HookRefusal::DeployUnbundled, Lang::ZhCn) => format!("尚未写入 levers.cfg：游戏文件夹内的{plugin}（fm27_engine_hook.dll）为不支持“{feat}”的旧版，且当前开发构建未内嵌新版 DLL（请使用 scripts/build-release.ps1 构建完整版后再点击“{apply}”）"),
         (HookRefusal::DeployUnbundled, Lang::En) => format!("levers.cfg was not written: the existing {plugin} (fm27_engine_hook.dll) in the game folder is an older build without {feat} support, and this dev build does not bundle DLLs (build with scripts/build-release.ps1)."),
-        (HookRefusal::DeployUnbundled, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 게임 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전이며 이 개발 빌드에는 DLL이 포함되어 있지 않습니다 (scripts/build-release.ps1로 빌드하세요)."),
+        (HookRefusal::DeployUnbundled, Lang::Ko) => format!("levers.cfg를 저장하지 않았습니다: 게임 폴더의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전이며 이 개발 빌드에는 DLL이 포함되어 있지 않습니다 (scripts/build-release.ps1 스크립트로 빌드하세요)."),
         (HookRefusal::DeployUnbundled, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：ゲームフォルダ内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版であり、この開発ビルドには DLL が同梱されていません（scripts/build-release.ps1 でビルドしてください）。"),
         (HookRefusal::DeployOldSource, Lang::ZhTw) => format!("尚未寫入 levers.cfg：所選 Mod 來源內的{plugin}（fm27_engine_hook.dll）為不支援「{feat}」的舊版，請改用新版 Mod 來源或內建版本後再「{apply}」"),
-        (HookRefusal::DeployOldSource, Lang::ZhCn) => format!("尚未写入 levers.cfg：所选 Mod 来源内的{plugin}（fm27_engine_hook.dll）为不支持「{feat}」的旧版，请改用新版 Mod 来源或内置版本后再「{apply}」"),
+        (HookRefusal::DeployOldSource, Lang::ZhCn) => format!("尚未写入 levers.cfg：所选 Mod 来源内的{plugin}（fm27_engine_hook.dll）为不支持“{feat}”的旧版，请改用新版 Mod 来源或内置版本后再点击“{apply}”"),
         (HookRefusal::DeployOldSource, Lang::En) => format!("levers.cfg was not written: the {plugin} (fm27_engine_hook.dll) in the selected mod source is an older version without {feat} support. Switch to a newer mod source or the bundled build, then run {apply} again."),
-        (HookRefusal::DeployOldSource, Lang::Ko) => format!("levers.cfg를 쓰지 않았습니다: 선택한 모드 소스의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 새 모드 소스나 내장 버전으로 바꾼 뒤 다시 '{apply}'을 실행하세요."),
-        (HookRefusal::DeployOldSource, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択した Mod ソース内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。新しい Mod ソースまたは内蔵版に切り替えてから再度「{apply}」を実行してください。"),
+        (HookRefusal::DeployOldSource, Lang::Ko) => format!("levers.cfg를 저장하지 않았습니다: 선택한 Mod 소스의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 새 Mod 소스나 내장 버전으로 바꾼 뒤 다시 '{apply}'을 실행하세요."),
+        (HookRefusal::DeployOldSource, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択した Mod ソース内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。新しい Mod ソースまたは同梱版に切り替えてから再度「{apply}」を実行してください。"),
     }
 }
 

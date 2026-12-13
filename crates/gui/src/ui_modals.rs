@@ -331,7 +331,7 @@ impl TunerApp {
                                     .text_color(c(tok::MUTED))
                                     .child(self.t(
                                         "尚未保存任何個人方案。在上方輸入名稱按下「儲存目前設定」，就能把你的調校永久收進本機方案庫，隨時切換或匯出分享給朋友。",
-                                        "尚未保存任何个人方案。在上方输入名称点击「保存当前设置」，就能把你的调校永久收进本机方案库。",
+                                        "尚未保存任何个人方案。在上方输入名称点击“保存当前设置”，就能把你的调校永久收进本机方案库。",
                                         "No saved profiles yet. Name your current tuning above and click Save Profile to keep it locally.",
                                         "아직 저장된 프리셋이 없습니다. 위에 이름을 입력해 현재 설정을 저장해 보세요.",
                                         "保存済みのプリセットはありません。上で名前を付けて保存できます。",
@@ -602,7 +602,7 @@ impl TunerApp {
                         match self.lang {
                             Lang::ZhTw => format!("與目前設定有 {total_diffs} 項差異：{joined}{tail}"),
                             Lang::ZhCn => format!("与当前设置共有 {total_diffs} 项差异：{joined}{tail}"),
-                            Lang::En => format!("{total_diffs} differences from current: {joined}{tail}"),
+                            Lang::En => format!("{total_diffs} {} from current: {joined}{tail}", if total_diffs == 1 { "difference" } else { "differences" }),
                             Lang::Ko => format!("현재 설정과 {total_diffs}개 차이: {joined}{tail}"),
                             Lang::Ja => format!("現在の設定と{total_diffs}件の差分：{joined}{tail}"),
                         }
@@ -668,14 +668,14 @@ impl TunerApp {
                                             .text_color(c(tok::MUTED))
                                             .child(match self.lang {
                                                 Lang::ZhTw | Lang::ZhCn => format!("{} 通道", prev.channel_count),
-                                                Lang::En => format!("{} channels", prev.channel_count),
+                                                Lang::En => format!("{} {}", prev.channel_count, if prev.channel_count == 1 { "channel" } else { "channels" }),
                                                 Lang::Ko => format!("{} 채널", prev.channel_count),
                                                 Lang::Ja => format!("{} ch", prev.channel_count),
                                             })
                                             .child(match self.lang {
                                                 Lang::ZhTw => format!("{} 規則", prev.rule_count),
                                                 Lang::ZhCn => format!("{} 规则", prev.rule_count),
-                                                Lang::En => format!("{} rules", prev.rule_count),
+                                                Lang::En => format!("{} {}", prev.rule_count, if prev.rule_count == 1 { "rule" } else { "rules" }),
                                                 Lang::Ko => format!("{} 규칙", prev.rule_count),
                                                 Lang::Ja => format!("{} ルール", prev.rule_count),
                                             })
@@ -1233,7 +1233,7 @@ impl TunerApp {
                     .text_color(c(tok::BOOST_INK))
                     .child(match self.lang {
                         Lang::ZhTw => format!("設定相容性提示（{total} 項，不影響「套用至 FM27」）"),
-                        Lang::ZhCn => format!("设置兼容性提示（{total} 项，不影响「应用至 FM27」）"),
+                        Lang::ZhCn => format!("设置兼容性提示（{total} 项，不影响“应用至 FM27”）"),
                         Lang::En => format!("Compatibility Warnings ({total} — non-blocking)"),
                         Lang::Ko => format!("호환성 안내 ({total}건 · FM27에 적용 가능)"),
                         Lang::Ja => format!("互換性の注意（{total}件・FM27へ反映可能）"),
@@ -1273,7 +1273,8 @@ impl TunerApp {
         let val_warnings = self.config.validate_lang(self.lang).warnings;
         let base_lbl = if let Some(ref nm) = self.active_profile_name {
             match self.lang {
-                Lang::ZhTw | Lang::ZhCn => format!("方案「{nm}」"),
+                Lang::ZhTw => format!("方案「{nm}」"),
+                Lang::ZhCn => format!("方案“{nm}”"),
                 Lang::En => format!("Profile \"{nm}\""),
                 Lang::Ko => format!("프리셋 \"{nm}\""),
                 Lang::Ja => format!("プリセット「{nm}」"),
@@ -1281,7 +1282,8 @@ impl TunerApp {
         } else if let Some(preset) = self.baseline_preset {
             let p_lbl = preset_label(preset, self.lang);
             match self.lang {
-                Lang::ZhTw | Lang::ZhCn | Lang::Ja => format!("「{p_lbl}」"),
+                Lang::ZhTw | Lang::Ja => format!("「{p_lbl}」"),
+                Lang::ZhCn => format!("“{p_lbl}”"),
                 Lang::En | Lang::Ko => p_lbl.to_string(),
             }
         } else if self.has_deployed_or_exported {
@@ -2106,7 +2108,7 @@ impl TunerApp {
                                     .text_color(c(tok::MUTED))
                                     .child(self.t(
                                         "提醒：若先前曾安裝過其他修改比賽引擎的模組，請先從 BepInEx/plugins/ 移除，以免發生衝突或重複套用。",
-                                        "提示：如果之前安装过其他修改比赛引擎的模组，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
+                                        "提示：如果之前安装过其他修改比赛引擎的 Mod，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
                                         "Note: If you previously installed any other match-engine-modifying mod, remove it from BepInEx/plugins/ first to avoid conflicts.",
                                         "안내: 이전에 다른 경기 엔진 수정 모드를 설치한 적이 있다면 충돌을 피하기 위해 BepInEx/plugins/에서 먼저 제거하세요.",
                                         "注意：他の試合エンジン改変 Mod を導入している場合は、競合を防ぐため先に BepInEx/plugins/ から削除してください。",

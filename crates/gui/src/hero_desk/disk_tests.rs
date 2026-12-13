@@ -77,7 +77,7 @@ fn assert_conflict(desk: &HeroDesk) {
     let dialog = desk.feedback.dialog.as_ref().unwrap();
     assert_eq!(
         dialog.message(Lang::ZhTw, desk.file()),
-        "檔案已被其他程式修改，已重新載入，請再操作一次"
+        "檔案已被其他程式修改，已重新讀取，請再操作一次"
     );
 }
 

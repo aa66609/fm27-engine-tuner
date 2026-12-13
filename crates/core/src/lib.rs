@@ -530,7 +530,7 @@ impl LeverConfig {
                         Lang::ZhCn => format!("#{id} {nm} mix 权重 {} 超出合法范围（须在 0.0–2.0 之间）", m.weight),
                         Lang::En => format!("#{id} {nm} mix weight {} is outside the valid range (0.0–2.0)", m.weight),
                         Lang::Ko => format!("#{id} {nm} 연계 가중치 {}가 허용 범위(0.0–2.0)를 벗어났습니다", m.weight),
-                        Lang::Ja => format!("#{id} {nm} の連動比率 {} が有効範囲（0.0〜2.0）外です", m.weight),
+                        Lang::Ja => format!("#{id} {nm} の連動比率 {} が有効範囲（0.0～2.0）外です", m.weight),
                     });
                 }
             }
@@ -1252,7 +1252,7 @@ impl LeverConfig {
                     let Ok(dst) = parts[1].parse::<i32>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：目標屬性編號「{}」不是整數。", parts[1]),
-                            Lang::ZhCn => format!("第 {line_no} 行：目标属性编号「{}」不是整数。", parts[1]),
+                            Lang::ZhCn => format!("第 {line_no} 行：目标属性编号“{}”不是整数。", parts[1]),
                             Lang::En => format!("Line {line_no}: target attribute ID \"{}\" is not an integer.", parts[1]),
                             Lang::Ko => format!("{line_no}번째 줄: 대상 능력치 ID \"{}\"가 정수가 아닙니다.", parts[1]),
                             Lang::Ja => format!("{line_no}行目：対象能力ID「{}」が整数ではありません。", parts[1]),
@@ -1262,7 +1262,7 @@ impl LeverConfig {
                     let Ok(src) = parts[2].parse::<i32>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：來源屬性編號「{}」不是整數。", parts[2]),
-                            Lang::ZhCn => format!("第 {line_no} 行：来源属性编号「{}」不是整数。", parts[2]),
+                            Lang::ZhCn => format!("第 {line_no} 行：来源属性编号“{}”不是整数。", parts[2]),
                             Lang::En => format!("Line {line_no}: source attribute ID \"{}\" is not an integer.", parts[2]),
                             Lang::Ko => format!("{line_no}번째 줄: 소스 능력치 ID \"{}\"가 정수가 아닙니다.", parts[2]),
                             Lang::Ja => format!("{line_no}行目：連動元能力ID「{}」が整数ではありません。", parts[2]),
@@ -1272,7 +1272,7 @@ impl LeverConfig {
                     let Ok(weight) = parts[3].parse::<f64>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：比重「{}」不是有效數字。", parts[3]),
-                            Lang::ZhCn => format!("第 {line_no} 行：比重「{}」不是有效数字。", parts[3]),
+                            Lang::ZhCn => format!("第 {line_no} 行：比重“{}”不是有效数字。", parts[3]),
                             Lang::En => format!("Line {line_no}: weight \"{}\" is not a valid number.", parts[3]),
                             Lang::Ko => format!("{line_no}번째 줄: 가중치 \"{}\"가 유효한 숫자가 아닙니다.", parts[3]),
                             Lang::Ja => format!("{line_no}行目：比率「{}」が有効な数値ではありません。", parts[3]),
@@ -1332,7 +1332,7 @@ impl LeverConfig {
                     let Ok(attr) = parts[1].parse::<i32>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：屬性編號「{}」不是整數。", parts[1]),
-                            Lang::ZhCn => format!("第 {line_no} 行：属性编号「{}」不是整数。", parts[1]),
+                            Lang::ZhCn => format!("第 {line_no} 行：属性编号“{}”不是整数。", parts[1]),
                             Lang::En => format!("Line {line_no}: attribute ID \"{}\" is not an integer.", parts[1]),
                             Lang::Ko => format!("{line_no}번째 줄: 능력치 ID \"{}\"가 정수가 아닙니다.", parts[1]),
                             Lang::Ja => format!("{line_no}行目：能力ID「{}」が整数ではありません。", parts[1]),
@@ -1342,7 +1342,7 @@ impl LeverConfig {
                     let Ok(a) = parts[2].parse::<f64>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：倍率 a「{}」不是有效數字。", parts[2]),
-                            Lang::ZhCn => format!("第 {line_no} 行：倍率 a「{}」不是有效数字。", parts[2]),
+                            Lang::ZhCn => format!("第 {line_no} 行：倍率 a“{}”不是有效数字。", parts[2]),
                             Lang::En => format!("Line {line_no}: multiplier `a` (\"{}\") is not a valid number.", parts[2]),
                             Lang::Ko => format!("{line_no}번째 줄: 배율 a(\"{}\")가 유효한 숫자가 아닙니다.", parts[2]),
                             Lang::Ja => format!("{line_no}行目：倍率 a「{}」が有効な数値ではありません。", parts[2]),
@@ -1352,7 +1352,7 @@ impl LeverConfig {
                     let Ok(b) = parts[3].parse::<f64>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：偏移 b「{}」不是有效數字。", parts[3]),
-                            Lang::ZhCn => format!("第 {line_no} 行：偏移 b「{}」不是有效数字。", parts[3]),
+                            Lang::ZhCn => format!("第 {line_no} 行：偏移 b“{}”不是有效数字。", parts[3]),
                             Lang::En => format!("Line {line_no}: offset `b` (\"{}\") is not a valid number.", parts[3]),
                             Lang::Ko => format!("{line_no}번째 줄: 오프셋 b(\"{}\")가 유효한 숫자가 아닙니다.", parts[3]),
                             Lang::Ja => format!("{line_no}行目：オフセット b「{}」が有効な数値ではありません。", parts[3]),
@@ -1362,7 +1362,7 @@ impl LeverConfig {
                     let Ok(lo) = parts[4].parse::<i32>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：下限 lo「{}」不是整數。", parts[4]),
-                            Lang::ZhCn => format!("第 {line_no} 行：下限 lo「{}」不是整数。", parts[4]),
+                            Lang::ZhCn => format!("第 {line_no} 行：下限 lo“{}”不是整数。", parts[4]),
                             Lang::En => format!("Line {line_no}: lower bound `lo` (\"{}\") is not an integer.", parts[4]),
                             Lang::Ko => format!("{line_no}번째 줄: 하한 lo(\"{}\")가 정수가 아닙니다.", parts[4]),
                             Lang::Ja => format!("{line_no}行目：下限 lo「{}」が整数ではありません。", parts[4]),
@@ -1372,7 +1372,7 @@ impl LeverConfig {
                     let Ok(hi) = parts[5].parse::<i32>() else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：上限 hi「{}」不是整數。", parts[5]),
-                            Lang::ZhCn => format!("第 {line_no} 行：上限 hi「{}」不是整数。", parts[5]),
+                            Lang::ZhCn => format!("第 {line_no} 行：上限 hi“{}”不是整数。", parts[5]),
                             Lang::En => format!("Line {line_no}: upper bound `hi` (\"{}\") is not an integer.", parts[5]),
                             Lang::Ko => format!("{line_no}번째 줄: 상한 hi(\"{}\")가 정수가 아닙니다.", parts[5]),
                             Lang::Ja => format!("{line_no}行目：上限 hi「{}」が整数ではありません。", parts[5]),
@@ -1425,7 +1425,7 @@ impl LeverConfig {
                     let Some(parsed_scope) = MatchScope::parse_token(parts[1]) else {
                         errors.push(match lang {
                             Lang::ZhTw => format!("第 {line_no} 行：無效的 scope「{}」（只接受 `all` 或 `watched_only`）。", parts[1]),
-                            Lang::ZhCn => format!("第 {line_no} 行：无效的 scope「{}」（只接受 `all` 或 `watched_only`）。", parts[1]),
+                            Lang::ZhCn => format!("第 {line_no} 行：无效的 scope“{}”（只接受 `all` 或 `watched_only`）。", parts[1]),
                             Lang::En => format!("Line {line_no}: invalid scope \"{}\" (expected `all` or `watched_only`).", parts[1]),
                             Lang::Ko => format!("{line_no}번째 줄: 잘못된 scope \"{}\" (`all` 또는 `watched_only`만 허용).", parts[1]),
                             Lang::Ja => format!("{line_no}行目：不正な scope「{}」（`all` または `watched_only` のみ有効）。", parts[1]),
@@ -1457,7 +1457,7 @@ impl LeverConfig {
                 other => {
                     errors.push(match lang {
                         Lang::ZhTw => format!("第 {line_no} 行：無法辨識的指令「{other}」，只接受 mix、remap、scope、star_flair_mode 或 star_flair_tier。"),
-                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令「{other}」，只接受 mix、remap、scope、star_flair_mode 或 star_flair_tier。"),
+                        Lang::ZhCn => format!("第 {line_no} 行：无法识别的指令“{other}”，只接受 mix、remap、scope、star_flair_mode 或 star_flair_tier。"),
                         Lang::En => format!("Line {line_no}: unrecognized directive \"{other}\" (only `mix`, `remap`, `scope`, `star_flair_mode`, and `star_flair_tier` are allowed)."),
                         Lang::Ko => format!("{line_no}번째 줄: 알 수 없는 명령어 \"{other}\" (mix, remap, scope, star_flair_mode, star_flair_tier만 허용)."),
                         Lang::Ja => format!("{line_no}行目：不明な命令「{other}」（mix / remap / scope / star_flair_mode / star_flair_tier のみ有効）。"),
@@ -2275,5 +2275,27 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         assert!(!switched.is_empty(), "Star still on after switching to Vanilla Off");
         assert!(switched.has_same_attribute_rules(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
         assert!(!switched.has_same_rules(&LeverConfig::from_preset(BuiltinPreset::VanillaOff)));
+    }
+
+    #[test]
+    fn zh_cn_parse_errors_use_double_quotes_not_corner_quotes() {
+        let cases = [
+            "mix x 15 0.5\n",
+            "mix 15 x 0.5\n",
+            "mix 15 16 x\n",
+            "remap x 1.0 0 0 100\n",
+            "remap 15 x 0 0 100\n",
+            "remap 15 1.0 x 0 100\n",
+            "remap 15 1.0 0 x 100\n",
+            "remap 15 1.0 0 0 x\n",
+            "scope invalid\n",
+            "bogus 1 2 3\n",
+        ];
+        for src in cases {
+            let errs = LeverConfig::parse_strict_lang(src, Lang::ZhCn).expect_err(src);
+            for err in &errs {
+                assert!(!err.contains('「') && !err.contains('」'), "{src:?} -> {err}");
+            }
+        }
     }
 }

@@ -159,22 +159,22 @@ const TABLE: [[&str; 5]; 38] = [
     [
         "不受屬性「僅觀看比賽」限制。",
         "不受属性“仅观看比赛”限制。",
-        "Not limited by the attribute Watched Only scope.",
-        "능력치의 관전 경기만 설정과 무관합니다.",
+        "Not limited by the Watched Only attribute scope.",
+        "능력치의 '관전 경기만' 설정과 무관합니다.",
         "能力値の「観戦試合のみ」の制限を受けません。",
     ],
     [
         "由高到低依序比對：{three} → {two} → {one}，套用第一個符合的檔次。",
         "由高到低依次比对：{three} → {two} → {one}，应用第一个符合的档次。",
-        "Checked from {three} through {two} to {one}. The first matching tier applies.",
+        "Checked in order: {three} → {two} → {one}. The first matching tier applies.",
         "{three} → {two} → {one} 순으로 확인해 처음 충족한 등급을 적용합니다.",
         "{three} → {two} → {one}の順に判定し、最初に一致したランクを適用します。",
     ],
-    ["明星模式", "明星模式", "Star mode", "스타 모드", "スターモード"],
+    ["明星模式", "明星模式", "Star Mode", "스타 모드", "スターモード"],
     [
         "不啟用，完全維持原版的才華表現。",
         "不启用，完全保留原版的才华表现。",
-        "Keeps vanilla Flair behaviour.",
+        "Keeps vanilla Flair behavior.",
         "기본 천재성 동작을 그대로 유지합니다.",
         "直観力の挙動を通常のままにします。",
     ],
@@ -183,13 +183,13 @@ const TABLE: [[&str; 5]; 38] = [
         "开赛前补足才华和球员习惯，仍受原版上限限制。",
         "Adds base Flair and player traits pre-match, within vanilla limits.",
         "경기 전 기본 상한 내에서 천재성을 높이고 선수 특성을 추가합니다.",
-        "試合前に通常の上限内で直観力を補い、選手の特徴を追加します。",
+        "試合前に通常上限内で直観力を補い、選手の特徴を追加します。",
     ],
     [
         "含上一項，比賽中再把才華推過原版上限。",
         "含上一项，比赛中再把才华提升到原版上限以上。",
         "Includes the pre-match boost and pushes live Flair beyond vanilla limits.",
-        "경기 전 효과에 더해 경기 중 천재성을 기본 상한 너머로 높입니다.",
+        "경기 전 효과에 더해 경기 중 천재성을 기본 상한 이상으로 높입니다.",
         "試合前の効果に加え、試合中の直観力を通常上限より高くします。",
     ],
     [
@@ -209,16 +209,16 @@ const TABLE: [[&str; 5]; 38] = [
     [
         "{n} 個錯誤：修正前不能匯出 levers.cfg、套用至 FM27 或輸出 ZIP",
         "{n} 个错误：修正前无法导出 levers.cfg、应用至 FM27 或导出 ZIP",
-        "{n} errors: fix them before exporting levers.cfg, applying to FM27 or exporting the ZIP",
-        "오류 {n}개. 수정해야 levers.cfg 내보내기, FM27 적용 또는 ZIP 내보내기가 가능합니다.",
-        "エラー{n}件。修正するまでlevers.cfgの出力、FM27への反映、ZIPの出力はできません。",
+        "Errors ({n}): fix before exporting levers.cfg, applying to FM27, or exporting a ZIP",
+        "오류 {n}개. 수정해야 levers.cfg 내보내기, 'FM27에 적용' 또는 ZIP 내보내기가 가능합니다.",
+        "エラー{n}件。修正するまで levers.cfg の出力、「FM27へ反映」、ZIP の出力はできません。",
     ],
     [
         "{n} 個欄位超出範圍：修正前不能匯出 levers.cfg、套用至 FM27 或輸出 ZIP",
         "{n} 个字段超出范围：修正前无法导出 levers.cfg、应用至 FM27 或导出 ZIP",
-        "{n} fields are out of range: fix them before exporting levers.cfg, applying to FM27 or exporting the ZIP",
-        "범위를 벗어난 항목 {n}개. 수정해야 levers.cfg 내보내기, FM27 적용 또는 ZIP 내보내기가 가능합니다.",
-        "範囲外の項目が{n}件あります。修正するまでlevers.cfgの出力、FM27への反映、ZIPの出力はできません。",
+        "Out-of-range fields ({n}): fix before exporting levers.cfg, applying to FM27, or exporting a ZIP",
+        "범위를 벗어난 항목 {n}개. 수정해야 levers.cfg 내보내기, 'FM27에 적용' 또는 ZIP 내보내기가 가능합니다.",
+        "範囲外の項目が{n}件あります。修正するまで levers.cfg の出力、「FM27へ反映」、ZIP の出力はできません。",
     ],
     [
         "{tier} {field}：輸入 {value}，上限 {max}。這個輸入還沒有寫進設定，設定仍是 {kept}。",
@@ -236,7 +236,7 @@ const TABLE: [[&str; 5]; 38] = [
         "設定にエラーがあるため、サンプル結果と前後比較の更新を一時停止しています。",
     ],
     [
-        "明星加成正在作用",
+        "明星加成正在生效",
         "明星加成正在生效",
         "Star Boost is active",
         "스타 부스트 적용 중",
@@ -253,7 +253,7 @@ const TABLE: [[&str; 5]; 38] = [
         "場上才華目標只在「{mode}」生效。",
         "场上才华目标只在“{mode}”生效。",
         "Live Flair Target only applies in {mode}.",
-        "경기 중 천재성 목표는 {mode}에서만 적용됩니다.",
+        "경기 중 천재성 목표는 '{mode}'에서만 적용됩니다.",
         "試合中直観力目標は「{mode}」でのみ有効です。",
     ],
     [
@@ -271,15 +271,15 @@ const TABLE: [[&str; 5]; 38] = [
         "試合中に{floor}や{target}を変更すると、進行中の試合で選手の数値が変わることがあり、その後も変更前の状態に戻らない場合があります。変更は試合後をおすすめします。",
     ],
     ["前後對照", "前后对照", "Compare", "비교", "前後比較"],
-    ["欄位說明", "字段说明", "Field guide", "항목 설명", "項目の説明"],
+    ["欄位說明", "字段说明", "Field Guide", "항목 설명", "項目の説明"],
     ["設定試算", "设置试算", "Projected", "설정 예상값", "設定の試算"],
     ["場上即時", "场上实时", "Live Match", "실시간 경기", "試合中の実測値"],
-    ["樣本球員", "样本球员", "Sample players", "샘플 선수", "サンプル選手"],
+    ["樣本球員", "样本球员", "Sample Players", "샘플 선수", "サンプル選手"],
     ["觀看", "观看", "Watched", "관전", "観戦"],
-    ["未觀看", "未观看", "Not watched", "미관전", "非観戦"],
+    ["未觀看", "未观看", "Not Watched", "미관전", "非観戦"],
     [
         "由英雄接手",
-        "由英雄接手",
+        "由英雄接管",
         "Hero takes over",
         "히어로가 대신 적용",
         "ヒーローが優先",
@@ -302,7 +302,7 @@ const TABLE: [[&str; 5]; 38] = [
         "這組數值引擎外掛不會處理：第 {slot} 格 = {value}，超過 {max}。",
         "引擎插件不会处理这组数值：第 {slot} 格 = {value}，超过 {max}。",
         "The Match Plugin skips this player. Slot {slot} = {value} exceeds {max}.",
-        "매치 플러그인이 이 선수를 건너뜁니다. 슬롯 {slot} 값 {value}이 상한 {max}을 초과했습니다.",
+        "매치 플러그인이 이 선수를 건너뜁니다. 슬롯 {slot}의 값({value})이 상한({max})을 초과했습니다.",
         "試合プラグインの処理対象外です。スロット{slot}の値{value}が上限{max}を超えています。",
     ],
     [
@@ -316,7 +316,7 @@ const TABLE: [[&str; 5]; 38] = [
         "{mode}（分檔已自訂，開啟後才生效）",
         "{mode}（分档已自定义，开启后才生效）",
         "{mode} (custom tiers apply when enabled)",
-        "{mode} (사용자 설정 등급은 켜면 적용됨)",
+        "{mode} (사용자 지정 등급은 켜면 적용됨)",
         "{mode}（カスタムランクは有効にすると適用されます）",
     ],
     [
@@ -729,5 +729,31 @@ mod tests {
         }
         assert!(text(StarText::StarTiming, Lang::En).contains("{floor}"));
         assert!(text(StarText::StarTiming, Lang::En).contains("{target}"));
+    }
+
+    #[test]
+    fn v23_star_strings_keep_five_lang_terminology_and_grammar_consistent() {
+        assert!(!text(StarText::StarModeOffDesc, Lang::En).contains("behaviour"));
+        assert!(text(StarText::StarModeOffDesc, Lang::En).contains("behavior"));
+        assert!(text(StarText::StarMatchChangeNote, Lang::ZhTw).contains("重放"));
+        assert!(text(StarText::StarMatchChangeNote, Lang::Ko).contains("다시 보기"));
+        assert!(!text(StarText::PreviewRosterKept, Lang::Ja).contains("リスト"));
+        assert!(!text(StarText::PreviewSub, Lang::Ja).contains("リスト"));
+        assert!(!text(StarText::PreviewRejected, Lang::Ko).contains("{value}이"));
+        assert!(!text(StarText::StarErrorsHead, Lang::En).starts_with("{n} errors"));
+        assert!(!text(StarText::StarDraftErrHead, Lang::En).starts_with("{n} fields"));
+        assert_eq!(
+            crate::star_text_fields::text(crate::star_text_fields::FieldText::PreviewAttrTuning, Lang::ZhCn),
+            "属性调校"
+        );
+        assert_eq!(
+            crate::star_text_fields::text(crate::star_text_fields::FieldText::PreviewAttrTuning, Lang::Ja),
+            "能力調整"
+        );
+        for field in crate::star_desk::STAR_FIELDS {
+            for part in field_guide(field, Lang::Ko) {
+                assert!(!part.contains("선발"), "{field:?}: {part}");
+            }
+        }
     }
 }

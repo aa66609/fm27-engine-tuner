@@ -214,9 +214,9 @@ impl ClutchTrigger {
 
 pub fn clutch_trigger_name(t: ClutchTrigger, lang: Lang) -> &'static str {
     match t {
-        ClutchTrigger::Trailing => pick(lang, "比分落後", "比分落后", "Trailing", "뒤질 때", "ビハインド時"),
+        ClutchTrigger::Trailing => pick(lang, "比分落後", "比分落后", "Trailing", "지고 있을 때", "ビハインド時"),
         ClutchTrigger::Clutch75 => pick(lang, "75 分鐘起", "75 分钟起", "75'+", "75분 이후", "75分以降"),
-        ClutchTrigger::Crowd => pick(lang, "持球被包夾", "持球被包夹", "On-Ball 1v2+", "볼 소유 포위", "保持時包囲"),
+        ClutchTrigger::Crowd => pick(lang, "持球被包夾", "持球被包夹", "On-Ball 1v2+", "볼 소유 시 포위", "保持時の包囲"),
     }
 }
 
@@ -227,7 +227,7 @@ pub fn player_id_label(lang: Lang) -> &'static str {
 
 /// Label of the attribute-tuning scope setting (`scope` in `levers.cfg`).
 pub fn scope_label(lang: Lang) -> &'static str {
-    pick(lang, "屬性套用範圍", "属性应用范围", "Attr Scope", "능력치 적용 범위", "能力適用範囲")
+    pick(lang, "屬性套用範圍", "属性应用范围", "Attribute Scope", "능력치 적용 범위", "能力適用範囲")
 }
 
 /// Display name of a [`MatchScope`] value.
@@ -306,8 +306,9 @@ pub fn game_term(t: GameTerm, lang: Lang) -> &'static str {
 /// Simplified spellings of game terms that `zh-TW` text never uses: zh-TW writes them in
 /// Traditional characters (才華, 盤帶, 技術, 決斷, 鎮定, 球員習慣, 當前, 聲望, 嘗試, 腳背,
 /// 變向, 過人, 經常, 帶球). The tests of the core and the GUI check zh-TW text against it.
-pub const ZH_TW_FORBIDDEN_SIMPLIFIED: [&str; 14] = [
+pub const ZH_TW_FORBIDDEN_SIMPLIFIED: [&str; 21] = [
     "才华", "盘带", "技术", "决断", "镇定", "球员习惯", "当前", "声望", "尝试", "脚背", "变向", "过人", "经常", "带球",
+    "罚点球", "拦截传中", "制空范围", "出击", "击球", "肮脏动作", "稳定",
 ];
 
 #[cfg(test)]
@@ -567,18 +568,73 @@ mod tests {
     fn attribute_names_match_the_game_language_data() {
         #[rustfmt::skip]
         let zh_cn = [
-            (66, "意志力"),   // Determination   0x100379db
-            (23, "罚点球"),   // Penalty Taking  0x10037a2b
-            (28, "拦截传中"), // Command of Area 0x100379cc / 0x100a7d07
-            (46, "意外性"),   // Eccentricity    0x100379e0
-            (47, "出击"),     // Rushing Out     0x10037a32
-            (48, "击球"),     // Punching        0x10037a44
-            (56, "肮脏动作"), // Dirtiness       0x10038277
-            (59, "稳定"),     // Consistency     0x10038276
+            (27, "制空范围"),
+            (66, "意志力"),
+            (23, "罚点球"),
+            (28, "拦截传中"),
+            (46, "意外性"),
+            (47, "出击"),
+            (48, "击球"),
+            (56, "肮脏动作"),
+            (59, "稳定"),
         ];
         for (id, name) in zh_cn {
-            assert_eq!(crate::attr_name(id, Lang::ZhCn), name, "attr #{id}");
+            assert_eq!(crate::attr_name(id, Lang::ZhCn), name, "zh-CN attr #{id}");
         }
-        assert_eq!(crate::attr_name(41, Lang::Ja), "直観力", "ja Flair (0x100379e4)");
+        let zh_tw = [
+            (23, "罰點球"),
+            (50, "任意球"),
+            (66, "意志力"),
+            (27, "制空範圍"),
+            (28, "攔截傳中"),
+            (46, "意外性"),
+            (47, "出擊"),
+            (48, "擊球"),
+            (56, "骯髒動作"),
+            (59, "穩定"),
+        ];
+        for (id, name) in zh_tw {
+            assert_eq!(crate::attr_name(id, Lang::ZhTw), name, "zh-TW attr #{id}");
+        }
+        assert_eq!(crate::attr_name(23, Lang::En), "Penalty Taking", "en attr #23");
+        let ko = [
+            (45, "장거리 스로인"),
+            (35, "수비 위치 선정"),
+            (49, "가속도"),
+            (28, "페널티 박스 장악력"),
+            (47, "돌진"),
+            (62, "중요 경기"),
+            (64, "다재다능"),
+        ];
+        for (id, name) in ko {
+            assert_eq!(crate::attr_name(id, Lang::Ko), name, "ko attr #{id}");
+        }
+        let ja = [
+            (20, "マーキング"),
+            (23, "ペナルティーキック"),
+            (21, "オフザボール"),
+            (41, "直観力"),
+            (58, "度胸"),
+            (66, "意志の強さ"),
+            (54, "ジャンプ力"),
+            (61, "俊敏性"),
+            (65, "基礎体力"),
+            (27, "空中戦での高さ"),
+            (28, "支配力"),
+            (29, "コミュニケーション力"),
+            (30, "キック"),
+            (36, "反射神経"),
+            (48, "パンチング"),
+            (56, "狡猾さ"),
+            (59, "継続性"),
+            (62, "重要な試合"),
+            (63, "故障頻発性"),
+            (64, "万能性"),
+        ];
+        for (id, name) in ja {
+            assert_eq!(crate::attr_name(id, Lang::Ja), name, "ja attr #{id}");
+        }
+        assert_eq!(crate::attr_name(999, Lang::Ko), "사용자 지정 능력치 #999");
+        assert_eq!(crate::attr_name(999, Lang::Ja), "カスタム能力値 #999");
     }
 }

@@ -141,15 +141,15 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "才華、團隊合作、工作投入、反應、一對一與雙腳會跳過第一關打折保底，原值直接進第二關。",
             "才华、团队合作、工作投入、反应、一对一与双脚会跳过第一关打折保底，原值直接进第二关。",
             "Flair, Teamwork, Work Rate, Reflexes, One-on-Ones, and feet skip Stage-1 compression completely.",
-            "천재성, 팀워크, 활동량, 반사 신경, 일대일, 양발은 1단계 압축을 건너뛰고 원값 그대로 2단계로 갑니다.",
-            "直観力・チームワーク・運動量・反応・1対1・両足は第1段階圧縮を通らず原値のまま第2段階へ進みます。",
+            "천재성, 팀워크, 활동량, 반사 신경, 일대일 방어, 양발은 1단계 압축을 건너뛰고 원값 그대로 2단계로 갑니다.",
+            "直観力・チームワーク・運動量・反射神経・1対1・両足は第1段階圧縮を通らず原値のまま第2段階へ進みます。",
         ),
         dict: LocalizedText::new(
             "引擎豁免名單與雙腳、門將反應／一對一會跳過第一關打折保底，原值不灌水也不縮水，直接進入第二關曲線換算。",
             "引擎豁免名单与双脚、门将反应／一对一会跳过第一关打折保底，原值不灌水也不缩水，直接进入第二关曲线换算。",
             "Exempt attributes bypass Stage-1 floor padding and pass their raw values directly into Stage-2 without inflating weak scores.",
-            "엔진 면제 목록과 양발, 골키퍼 반사 신경·일대일은 1단계 하한 보정을 거치지 않고 원값 그대로 2단계 곡선에 들어갑니다.",
-            "免除対象と両足、GKの反応・1対1は第1段階の底上げを受けず、そのまま第2段階カーブで換算されます。",
+            "엔진 면제 목록과 양발, 골키퍼 반사 신경·일대일 방어는 1단계 하한 보정을 거치지 않고 원값 그대로 2단계 곡선에 들어갑니다.",
+            "免除対象と両足、GKの反射神経・1対1は第1段階の底上げを受けず、そのまま第2段階カーブで換算されます。",
         ),
     },
     GlossaryEntry5 {
@@ -178,9 +178,9 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         ),
         dict: LocalizedText::new(
             "因應 FM 27.2.0 非雙腳屬性上限 100 的引擎改動，模組採雙錨點設計：拉大差距的規則（倍率 > 1，如技術與精神）固定在 20 分（原始值 100）並往負值區向下伸展，徹底避免 16–20 分擠成平頂；收斂類規則（倍率 ≤ 1，如速度／爆發力）與雙腳則維持 12 分（原始值 60）支點。",
-            "因应 FM 27.2.0 非双脚属性上限 100 的引擎改动，模组采双锚点设计：拉大差距的规则（倍率 > 1，如技术与精神）固定在 20 分（原始值 100）并往负值区向下伸展，彻底避免 16–20 分挤成平顶；收敛类规则（倍率 ≤ 1，如速度／爆发力）与双脚则维持 12 分（原始值 60）支点。",
+            "因应 FM 27.2.0 非双脚属性上限 100 的引擎改动，本 Mod 采用双锚点设计：拉大差距的规则（倍率 > 1，如技术与精神）固定在 20 分（原始值 100）并往负值区向下伸展，彻底避免 16–20 分挤成平顶；收敛类规则（倍率 ≤ 1，如速度／爆发力）与双脚则维持 12 分（原始值 60）支点。",
             "Because FM 27.2.0 caps non-foot attributes at raw 100, expanding rules (a > 1, such as Technical and Mental) anchor at rating 20 (raw 100) and stretch downward into the unclamped negative zone so ratings 16–20 stay cleanly separated. Compressing rules (a ≤ 1, such as Pace/Acceleration) and feet keep the rating 12 (raw 60) pivot.",
-            "FM 27.2.0이 양발 외 능력치를 원값 100으로 제한하므로, 격차를 넓히는 규칙(배율 > 1, 기술·정신)은 20점(원값 100)에 고정한 채 음수 구간으로 아래쪽을 늘려 16–20점 평탄화를 방지합니다. 완화 규칙(배율 ≤ 1, 주력·가속력)과 양발은 12점(원값 60) 기준점을 유지합니다.",
+            "FM 27.2.0이 양발 외 능력치를 원값 100으로 제한하므로, 격차를 넓히는 규칙(배율 > 1, 기술·정신)은 20점(원값 100)에 고정한 채 음수 구간으로 아래쪽을 늘려 16–20점 평탄화를 방지합니다. 완화 규칙(배율 ≤ 1, 주력·가속도)과 양발은 12점(원값 60) 기준점을 유지합니다.",
             "FM 27.2.0が両足以外の能力を原値100で制限するため、差を広げるルール（倍率>1、技術・メンタル）は20点（原値100）を固定して負値側へ伸ばし16–20点の頭打ちを防ぎます。抑制ルール（倍率≤1、スピード・加速力）と両足は12点（原値60）を支点にします。",
         ),
     },
@@ -215,14 +215,14 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         tab: GlossaryTab::Conv,
         title: LocalizedText::new(
             "模組負值區",
-            "模组负值区",
+            "Mod 负值区",
             "Mod Negative Zone",
             "모드 음수 구간",
             "Mod負値領域",
         ),
         short_label: LocalizedText::new(
             "模組負值區",
-            "模组负值区",
+            "Mod 负值区",
             "Mod Negative Zone",
             "모드 음수 구간",
             "Mod負値領域",
@@ -236,7 +236,7 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         ),
         dict: LocalizedText::new(
             "雖然 FM 27.2.0 新增了非雙腳屬性上限 100 的截斷，但第一關仍以有號整數接收負值（技術最低 −60、視野／鎮定 −40、精神 −30）且不設負值截斷；模組正是利用這點由 20 分往下抵銷原版保底，把被壓扁的區間完整撐開。",
-            "虽然 FM 27.2.0 新增了非双脚属性上限 100 的截断，但第一关仍以有符号整数接收负值（技术最低 −60、视野／镇定 −40、精神 −30）且不设负值截断；模组正是利用这点由 20 分往下抵消原版保底，把被压扁的区间完整撑开。",
+            "虽然 FM 27.2.0 新增了非双脚属性上限 100 的截断，但第一关仍以有符号整数接收负值（技术最低 −60、视野／镇定 −40、精神 −30）且不设负值截断；Mod 正是利用这点由 20 分往下抵消原版保底，把被压扁的区间完整撑开。",
             "Even though FM 27.2.0 caps non-foot values above 100, Stage-1 still accepts signed negative integers unclamped (down to −60 Technical, −40 Vision/Composure, −30 Mental). Stretching downward from rating 20 into this negative zone cancels vanilla floor padding across the full 1–20 range.",
             "FM 27.2.0에서 양발 외 100 초과 상한이 추가되었더라도 1단계는 부호 있는 음수(기술 −60, 시야·침착성 −40, 정신 −30)를 제한 없이 받아들입니다. 모드는 20점을 고정한 채 음수 구간으로 늘려 원판 하한 보정을 상쇄하고 전 구간 변별력을 복원합니다.",
             "FM 27.2.0で両足以外の100上限が追加されても、第1段階は符号付き負値（技術−60、視野・冷静さ−40、メンタル−30）を無制限に受け入れます。20点から負値側へ伸ばすことで原版の底上げを打ち消し、1–20全体の差を復元します。",
@@ -263,14 +263,14 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "每次判定都照能力實得值穩穩吃滿、不擲骰浮動；速度與爆發力幾乎全屬此類。",
             "每次判定都照能力实得值稳稳吃满、不掷骰浮动；速度与爆发力几乎全属此类。",
             "Full engine value applies every time with zero RNG roll — Pace & Acceleration are nearly 100% deterministic.",
-            "주사위 난수 없이 매 판정마다 능력치 실효치가 그대로 적용됩니다. 주력과 가속력이 대표적입니다.",
+            "주사위 난수 없이 매 판정마다 능력치 실효치가 그대로 적용됩니다. 주력과 가속도가 대표적입니다.",
             "乱数なしで毎回そのまま実効値が効く判定です。スピードと加速力はほぼ全て安定反映です。",
         ),
         dict: LocalizedText::new(
             "每次比賽判定都照球員實得數值穩穩吃滿、不看運氣浮動。速度與爆發力幾乎全數穩定發揮，這也是原版速度型球員特別強勢的主因。",
             "每次比赛判定都照球员实得数值稳稳吃满、不看运气浮动。速度与爆发力几乎全数稳定发挥，这也是原版速度型球员特别强势的主因。",
             "Reads that apply the player's scaled value directly with zero random dice rolls. Pace and Acceleration get their full value nearly every check, explaining why speed dominates vanilla FM27.",
-            "난수 변동 없이 선수의 실효 능력치가 매번 100% 반영되는 판정입니다. 주력과 가속력이 거의 전부 이 방식이라 원판에서 피지컬 메타가 강합니다.",
+            "난수 변동 없이 선수의 실효 능력치가 매번 100% 반영되는 판정입니다. 주력과 가속도가 거의 전부 이 방식이라 원판에서 피지컬 메타가 강합니다.",
             "乱数によるブレがなく実効値が毎回そのまま反映される判定です。スピード・加速力はほぼ安定反映のため原版では走力が圧倒的に強くなります。",
         ),
     },
@@ -296,14 +296,14 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "判定前先掷随机数浮动再套用能力值；比例越高，原版压缩后的实力差越容易被运气稀释。",
             "Rolls a random number up to the attribute value; over 90% of Mental checks are rolled, diluting small vanilla gaps.",
             "판정 전에 0~능력치 사이의 난수를 굴립니다. 정신 능력은 90% 이상이 주사위라 작은 격차가 운에 묻힙니다.",
-            "判定前に0〜実効値の乱数を振ります。メンタルの9割以上は乱数判定のため、原版の狭い差は運に埋もれがちです。",
+            "判定前に0～実効値の乱数を振ります。メンタルの9割以上は乱数判定のため、原版の狭い差は運に埋もれがちです。",
         ),
         dict: LocalizedText::new(
             "引擎判定前先隨機擲骰浮動再套用能力值。盯人、決斷、預判等高達九成以上靠擲骰，原版預壓縮後強弱差常被骰子雜訊淹沒。",
             "引擎判定前先随机掷骰浮动再套用能力值。盯人、决断、预判等高达九成以上靠掷骰，原版预压缩后强弱差常被骰子噪声淹没。",
             "Checks that draw a random roll from 0 to the effective stat. Over 90% of Marking, Decisions, and Anticipation checks are rolled, so vanilla's compressed gaps get drowned out by RNG noise.",
             "실효치 범위에서 난수를 뽑아 판정합니다. 일대일 마크·판단력·예측력은 90% 이상이 주사위 판정이라 원판의 좁은 실력 차가 난수에 쉽게 희석됩니다.",
-            "実効値の範囲で乱数を引いて判定します。マーク・判断力・予測力は9割超が乱数判定のため、原版の圧縮された差はノイズに埋もれます。",
+            "実効値の範囲で乱数を引いて判定します。マーキング・判断力・予測力は9割超が乱数判定のため、原版の圧縮された差はノイズに埋もれます。",
         ),
     },
     GlossaryEntry5 {
@@ -324,18 +324,18 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "直接参照",
         ),
         tip: LocalizedText::new(
-            "少數判定不經擲骰，直接讀取球員屬性原值比對（如穩定性、大賽發揮與部分門檻）。",
+            "少數判定不經擲骰，直接讀取球員屬性原值比對（如穩定、大賽發揮與部分門檻）。",
             "少数判定不经掷骰，直接读取球员属性原值比对（如稳定、大赛发挥与部分门槛）。",
             "Reads raw attribute values directly without RNG rolling (e.g. thresholds, Consistency, Leadership).",
-            "주사위 없이 선수 능력치 원값을 직접 비교하는 소수 판정(꾸준함, 빅매치, 조건 임계치 등)입니다.",
-            "乱数を振らず能力値を直接比較する少数の判定（安定性・大一番・一部しきい値など）です。",
+            "주사위 없이 선수 능력치 원값을 직접 비교하는 소수 판정(꾸준함, 중요 경기, 조건 임계치 등)입니다.",
+            "乱数を振らず能力値を直接比較する少数の判定（継続性・重要な試合・一部しきい値など）です。",
         ),
         dict: LocalizedText::new(
-            "少數引擎情境不經臨場擲骰，直接查詢球員屬性表進行比對，常見於穩定性、大賽發揮、領導力與部分條件門檻。",
+            "少數引擎情境不經臨場擲骰，直接查詢球員屬性表進行比對，常見於穩定、大賽發揮、領導力與部分條件門檻。",
             "少数引擎情境不经临场掷骰，直接查询球员属性表进行比对，常见于稳定、大赛发挥、领导力与部分条件门槛。",
             "Direct raw attribute lookups without RNG rolling — used for Consistency, Important Matches, Leadership, and certain threshold checks. Together with Deterministic and RNG Rolls they equal 100% of reads.",
-            "난수를 거치지 않고 능력치 테이블을 직접 조회해 비교하는 판정입니다. 꾸준함, 중요 경기 활약, 리더십 및 일부 조건 판정에 쓰입니다.",
-            "乱数を介さず能力値テーブルを直接参照する判定です。安定性・大一番・リーダーシップや一部の条件チェックで使われます。",
+            "난수를 거치지 않고 능력치 테이블을 직접 조회해 비교하는 판정입니다. 꾸준함, 중요 경기, 리더십 및 일부 조건 판정에 쓰입니다.",
+            "乱数を介さず能力値テーブルを直接参照する判定です。継続性・重要な試合・リーダーシップや一部の条件チェックで使われます。",
         ),
     },
     GlossaryEntry5 {
@@ -430,7 +430,7 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "帶球瞬間起速突破能衝多遠；由速度、爆發力與目前跑速決定衝刺距離，盤帶分數越高則觸球越密集黏腳。",
             "带球瞬间起速突破能冲多远；由速度、爆发力与当前跑速决定冲刺距离，盘带分数越高则触球越密集粘脚。",
             "Combines Pace, Acceleration, and current sprint speed for burst distance, while higher Dribbling tightens touch intervals to keep the ball close.",
-            "주력·가속력·현재 속도로 돌파 거리를 정하고, 드리블이 높을수록 볼 터치 간격이 촘촘해져 공이 발에 붙습니다.",
+            "주력·가속도·현재 속도로 돌파 거리를 정하고, 드리블이 높을수록 볼 터치 간격이 촘촘해져 공이 발에 붙습니다.",
             "スピード・加速力・現在速度で突破距離を決め、ドリブルが高いほどタッチ間隔が短く足元に収まります。",
         ),
     },
@@ -492,10 +492,10 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         ),
         dict: LocalizedText::new(
             "防守者追防與持球者擺脫的速度比拚；原版防守方有 83.3% 都在比速度、靈活與爆發力，「搶斷」本身僅占 16.7%。",
-            "防守者追防与持球者摆脱的速度比拼；原版防守方有 83.3% 都在比速度、灵活与爆发力，「抢断」本身仅占 16.7%。",
+            "防守者追防与持球者摆脱的速度比拼；原版防守方有 83.3% 都在比速度、灵活与爆发力，“抢断”本身仅占 16.7%。",
             "In vanilla FM27, 83.3% of the defender's 1v1 chase score comes from Pace, Agility, and Acceleration, leaving Tackling itself at only 16.7%.",
-            "원판 FM27의 1v1 수비 점수는 83.3%가 주력·민첩성·가속력 비중이며, 정작 태클 자체는 16.7%에 불과합니다.",
-            "原版FM27の1対1守備スコアは83.3%がスピード・敏捷性・加速力で占められ、タックル自体は16.7%しかありません。",
+            "원판 FM27의 1v1 수비 점수는 83.3%가 주력·민첩성·가속도 비중이며, 정작 태클 자체는 16.7%에 불과합니다.",
+            "原版FM27の1対1守備スコアは83.3%がスピード・俊敏性・加速力で占められ、タックル自体は16.7%しかありません。",
         ),
     },
     GlossaryEntry5 {
@@ -525,9 +525,9 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         dict: LocalizedText::new(
             "運動戰 16.5 公尺內看射門、20.1 公尺外看遠射；傳中依禁區隊友制空與腳下優勢決定吊高球或低平球，逆足會受較弱腳明顯扣分。",
             "运动战 16.5 米内看射门、20.1 米外看远射；传中依禁区队友制空与脚下优势决定吊高球或低平球，逆足会受较弱脚明显扣分。",
-            "Open-play shots use Finishing inside 16.5m and Long Shots beyond 20.1m; crossing compares aerial (3×Jumping + Heading) vs ground (Finishing + First Touch), with steep weak-foot penalties.",
-            "오픈 플레이 16.5m 이내에서는 골 결정력, 20.1m 밖에서는 중거리 슛을 봅니다. 크로스는 공중(점프×3+헤더) 대 지상(결정력+퍼스트 터치)을 비교합니다.",
-            "流れの中は16.5m以内が決定力・20.1m超がロングシュートを参照。クロスは空中(3×ジャンプ+ヘディング)と地上(決定力+ファーストタッチ)を比較します。",
+            "Open-play shots use Finishing inside 16.5m and Long Shots beyond 20.1m; crossing compares aerial (3×Jumping Reach + Heading) vs ground (Finishing + First Touch), with steep weak-foot penalties.",
+            "오픈 플레이 16.5m 이내에서는 골 결정력, 20.1m 밖에서는 중거리 슛을 봅니다. 크로스는 공중(점프 거리×3+헤더) 대 지상(골 결정력+퍼스트 터치)을 비교합니다.",
+            "流れの中は16.5m以内が決定力・20.1m超がロングシュートを参照。クロスは空中(3×ジャンプ力+ヘディング)と地上(決定力+ファーストタッチ)を比較します。",
         ),
     },
     GlossaryEntry5 {
@@ -548,14 +548,14 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
             "GK＆セットプレー",
         ),
         tip: LocalizedText::new(
-            "涵蓋門將撲救距離、攔截高度、反應延遲，以及角球、自由球與界外球主罰排序。",
+            "涵蓋門將撲救距離、攔截高度、反應延遲，以及角球、任意球與界外球主罰排序。",
             "涵盖门将扑救距离、拦截高度、反应延迟，以及角球、任意球与界外球主罚排序。",
             "Covers GK dive reach, claim height, reaction delay, and corner/free-kick/throw-in taker rankings.",
             "골키퍼 다이빙 거리, 공중볼 차단 높이, 반응 지연 및 코너킥·프리킥·스로인 전담 순위를 다룹니다.",
             "GKのセービング距離・ハイボール到達点・反応遅延や、CK・FK・スローインのキッカー順位を扱います。",
         ),
         dict: LocalizedText::new(
-            "門將判定涵蓋撲救距離、高球攔截高度、反應延遲與手控穩定度；定位球則依角球、自由球、遠射與技術加權決定主罰順位。",
+            "門將判定涵蓋撲救距離、高球攔截高度、反應延遲與手控穩定度；定位球則依角球、任意球、遠射與技術加權決定主罰順位。",
             "门将判定涵盖扑救距离、高球拦截高度、反应延迟与手控稳定度；定位球则依角球、任意球、远射与技术加权决定主罚顺位。",
             "Computes goalkeeper dive distance, aerial claim height, reflex delay, and handling stability; set-piece taker rankings weight Corners, Free Kick Taking, Long Shots, and Technique.",
             "골키퍼의 다이빙 거리·차단 높이·반응 지연·핸들링 안정성을 계산하며, 세트피스는 코너킥·프리킥·중거리 슛·개인기 가중치로 전담 키커를 정합니다.",
@@ -712,7 +712,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         tag: LocalizedText::new("移動物理", "移动物理", "Movement", "이동 물리", "移動物理"),
         desc: LocalizedText::new(
             "衝刺極速主要由「速度」線性拉升，並隨疲勞遞減；帶球時若工作投入擲骰失手，還會額外降速。",
-            "冲刺极速主要由「速度」线性拉升，并随疲劳递减；带球时若工作投入掷骰失手，还会额外降速。",
+            "冲刺极速主要由“速度”线性拉升，并随疲劳递减；带球时若工作投入掷骰失手，还会额外降速。",
             "Top sprint speed scales linearly with Pace and drops with fatigue; carrying the ball adds an extra slowdown if a Work Rate roll fails.",
             "최고 스프린트 속도는 주력에 비례해 올라가고 피로에 따라 감소합니다. 드리블 중 활동량 주사위에 실패하면 추가 감속됩니다.",
             "トップスピードはスピードに比例し疲労で低下します。ボール保持中に運動量の乱数判定を外すとさらに減速します。",
@@ -739,13 +739,13 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ko: &[
                 "스프린트 = 기준 + 주력 ÷ 20 − 피로 감속",
                 "드리블 중 활동량 주사위 실패 시: 추가 0–0.5 무작위 감속",
-                "조깅 = ⅓ 스프린트 + ⅔ (기준 − 피로) (가속력·민첩성·밸런스 동시 참조)",
+                "조깅 = ⅓ 스프린트 + ⅔ (기준 − 피로) (가속도·민첩성·균형 감각 동시 참조)",
                 "공유 상황: 압박 패스 및 침투 판단, 드리블 돌파 및 가속, 체력 소모 및 피로 계산, 1v1 태클 및 추격 경합",
             ],
             ja: &[
                 "スプリント = 基準 + スピード ÷ 20 − 疲労減速",
-                "保持時に運動量ダイス失敗：さらに0〜0.5のランダム減速",
-                "ジョグ = ⅓ スプリント + ⅔ (基準 − 疲労)（加速力・敏捷性・バランスも同時参照）",
+                "保持時に運動量ダイス失敗：さらに0～0.5のランダム減速",
+                "ジョグ = ⅓ スプリント + ⅔ (基準 − 疲労)（加速力・俊敏性・バランスも同時参照）",
                 "共通シーン：プレス下のパス＆受け手判断・ドリブル突破と加速・スタミナ消費と疲労計算・1対1タックル＆チェイス",
             ],
         },
@@ -786,8 +786,8 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "Heat ≥ 31°C: Work Rate ×0.9",
             ],
             ko: &[
-                "진흙/눈 구장: 주력·가속력 × (70 + 몸싸움)% (몸싸움 최대 30 적용)",
-                "젖은 구장: 주력·가속력 × (85 + 몸싸움 ÷ 2)% (최대 +15), 밸런스 ×0.80–0.95",
+                "진흙/눈 구장: 주력·가속도 × (70 + 몸싸움)% (몸싸움 최대 30 적용)",
+                "젖은 구장: 주력·가속도 × (85 + 몸싸움 ÷ 2)% (최대 +15), 균형 감각 ×0.80–0.95",
                 "고온 ≥ 31°C: 활동량 ×0.9",
             ],
             ja: &[
@@ -820,8 +820,8 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             tw: &[
                 "運動戰：16.5 公尺內完全看射門，20.1 公尺外完全看遠射",
                 "中間距離：由射門線性過渡到遠射；精準巧射／挑射取技術與射門較低者",
-                "頭球攻門看頭球；十二碼看十二碼（集中高時有機會加 1）",
-                "遠距自由球 = (3×自由球 + 1×遠射) ÷ 4",
+                "頭球攻門看頭球；點球看罰點球（集中高時有機會加 1）",
+                "遠距任意球 = (3×任意球 + 1×遠射) ÷ 4",
             ],
             cn: &[
                 "运动战：16.5 米内完全看射门，20.1 米外完全看远射",
@@ -832,7 +832,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             en: &[
                 "Open play: 100% Finishing within 16.5m, 100% Long Shots beyond 20.1m",
                 "Between 16.5m–20.1m: linear blend; placed shots / lobs use min(Technique, Finishing)",
-                "Headers use Heading; Penalties use Penalties (high Concentration can add +1)",
+                "Headers use Heading; Penalties use Penalty Taking (high Concentration can add +1)",
                 "Long Free Kick = (3×Free Kick Taking + 1×Long Shots) ÷ 4",
             ],
             ko: &[
@@ -844,15 +844,15 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ja: &[
                 "流れの中：16.5m以内は100%決定力、20.1m超は100%ロングシュート",
                 "中間距離：決定力からロングシュートへ線形遷移。コントロール／ループはmin(テクニック, 決定力)",
-                "ヘディングはヘディング、PKはPKを参照（集中力が高いと+1の抽選あり）",
+                "ヘディングはヘディング、PKはペナルティーキックを参照（集中力が高いと+1の抽選あり）",
                 "長距離FK = (3×フリーキック + 1×ロングシュート) ÷ 4",
             ],
         },
         weight: Some(WeightBreakdown5 {
-            label: LocalizedText::new("遠距自由球", "远距任意球", "Long Free Kick", "장거리 프리킥", "長距離FK"),
+            label: LocalizedText::new("遠距任意球", "远距任意球", "Long Free Kick", "장거리 프리킥", "長距離FK"),
             parts: &[
                 WeightPart5 {
-                    label: LocalizedText::new("自由球", "任意球", "Free Kicks", "프리킥", "FK"),
+                    label: LocalizedText::new("任意球", "任意球", "Free Kick Taking", "프리킥", "フリーキック"),
                     pct: 75.0,
                     ids: &[50],
                 },
@@ -868,7 +868,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
     EnginePairing5 {
         id: 4,
         title: LocalizedText::new(
-            "十二碼大戰出場順序",
+            "點球大戰出場順序",
             "点球大战出场顺序",
             "Penalty Shootout Order",
             "승부차기 키커 순번",
@@ -876,15 +876,15 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         ),
         tag: LocalizedText::new("定位球", "定位球", "Set Pieces", "세트피스", "セットプレー"),
         desc: LocalizedText::new(
-            "教練排定十二碼大戰主罰順序：先看十二碼，再參考射門與臨場鎮定。",
-            "教练排定点球大战主罚顺序：先看罚点球，再参考射门与临场镇定。",
-            "Ranks penalty shootout takers by Penalties first, adjusted for fatigue, prior misses, Finishing, and Composure.",
+            "主教練排定點球大戰主罰順序：先看罰點球，再參考射門與臨場鎮定。",
+            "主教练排定点球大战主罚顺序：先看罚点球，再参考射门与临场镇定。",
+            "Ranks penalty shootout takers by Penalty Taking first, adjusted for fatigue, prior misses, Finishing, and Composure.",
             "승부차기 키커 순위는 페널티킥을 최우선으로 보고 골 결정력과 침착성을 보태 결정합니다.",
-            "PK戦の順番はPKを軸に、疲労・失敗回数・決定力・冷静さを加味して決まります。",
+            "PK戦の順番はペナルティーキックを軸に、疲労・失敗回数・決定力・冷静さを加味して決まります。",
         ),
         formulas: Formulas5 {
             tw: &[
-                "排序分 = 十二碼（疲勞時 ×0.5）− 3×罰失次數",
+                "排序分 = 罰點球（疲勞時 ×0.5）− 3×罰失次數",
                 "附加分 = ((2×射門 + 3×鎮定) ÷ 5 − 10) ÷ 3",
             ],
             cn: &[
@@ -892,7 +892,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "附加分 = ((2×射门 + 3×镇定) ÷ 5 − 10) ÷ 3",
             ],
             en: &[
-                "Base rank = Penalties (×0.5 when fatigued) − 3×Prior misses",
+                "Base rank = Penalty Taking (×0.5 when fatigued) − 3×Prior misses",
                 "Bonus = ((2×Finishing + 3×Composure) ÷ 5 − 10) ÷ 3",
             ],
             ko: &[
@@ -900,7 +900,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "보너스 = ((2×골 결정력 + 3×침착성) ÷ 5 − 10) ÷ 3",
             ],
             ja: &[
-                "基本点 = PK（疲労時 ×0.5）− 3×失敗回数",
+                "基本点 = ペナルティーキック（疲労時 ×0.5）− 3×失敗回数",
                 "加点 = ((2×決定力 + 3×冷静さ) ÷ 5 − 10) ÷ 3",
             ],
         },
@@ -1016,11 +1016,11 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "조건: 시야와 집중력 모두 > 30 + 압박 ÷ 10",
                 "정확도 주사위: 0 ~ 패스 (또는 크로스·골킥) 사이 무작위",
                 "헤더 패스 = 15 + 헤더 ÷ 5 m",
-                "GK 스로잉 = 20 + 스로잉 ÷ 3 m / 스로인 = 10 + 롱 스로인 m",
+                "GK 스로잉 = 20 + 스로잉 ÷ 3 m / 스로인 = 10 + 장거리 스로인 m",
             ],
             ja: &[
                 "条件：視野・集中力ともに > 30 + プレス ÷ 10",
-                "精度ダイス：0〜パス（またはクロス・キック）の乱数",
+                "精度ダイス：0～パス（またはクロス・キック）の乱数",
                 "ヘディングパス = 15 + ヘディング ÷ 5 m",
                 "スロー = 20 + スローイング ÷ 3 m ／ スローイン = 10 + ロングスロー m",
             ],
@@ -1067,7 +1067,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "크로서 조건: 크로스 > 15 + 난수 0–29",
             ],
             ja: &[
-                "空中ターゲット = 3×ジャンプ到達点 + 1×ヘディング",
+                "空中ターゲット = 3×ジャンプ力 + 1×ヘディング",
                 "地上ターゲット = 1×決定力 + 1×ファーストタッチ",
                 "クロッサー条件：クロス > 15 + 乱数 0–29",
             ],
@@ -1075,7 +1075,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         weight: Some(WeightBreakdown5 {
             label: LocalizedText::new("高空搶點", "高空抢点", "Aerial Score", "공중 경합", "空中評価"),
             parts: &[
-                WeightPart5 { label: LocalizedText::new("彈跳", "弹跳", "Jumping", "점프", "ジャンプ"), pct: 75.0, ids: &[54] },
+                WeightPart5 { label: LocalizedText::new("彈跳", "弹跳", "Jumping Reach", "점프 거리", "ジャンプ力"), pct: 75.0, ids: &[54] },
                 WeightPart5 { label: LocalizedText::new("頭球", "头球", "Heading", "헤더", "ヘディング"), pct: 25.0, ids: &[18] },
             ],
         }),
@@ -1102,7 +1102,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             tw: &[
                 "慣用腳：5.0 + 傳中 ÷ 5，不低於基準",
                 "逆足：5.0 + (傳中 + 左腳與右腳較弱者 − 20) ÷ 5（加項最低 2.5）",
-                "弧線：隨機 0 到 (0.75×技術 + 2)；自由球誤差最多減 9",
+                "弧線：隨機 0 到 (0.75×技術 + 2)；任意球誤差最多減 9",
             ],
             cn: &[
                 "惯用脚：5.0 + 传中 ÷ 5，不低于基准",
@@ -1122,7 +1122,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ja: &[
                 "利き足：5.0 + クロス ÷ 5（基準を下回らない）",
                 "逆足：5.0 + (クロス + min(左足, 右足) − 20) ÷ 5（加算下限2.5）",
-                "カーブ：0〜(0.75×テクニック + 2)の乱数。FK時は誤差を最大−9軽減",
+                "カーブ：0～(0.75×テクニック + 2)の乱数。FK時は誤差を最大−9軽減",
             ],
         },
         weight: None,
@@ -1153,7 +1153,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ],
             cn: &[
                 "抗压：镇定 + 视野 + 决断 > 100 − 压迫",
-                "安全空间 = 0.1 ×「60 − 技术」与「2×(压迫 − 镇定)」较大者",
+                "安全空间 = 0.1 ×“60 − 技术”与“2×(压迫 − 镇定)”较大者",
                 "大胆动作 = 才华、技术、镇定三项平均",
             ],
             en: &[
@@ -1213,19 +1213,19 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "Touch spacing = 16 − Dribbling ÷ 5, clamped to 3–12",
             ],
             ko: &[
-                "돌파 거리 = 0.1 × (주력 + 가속력 + 10×현재 속도)",
+                "돌파 거리 = 0.1 × (주력 + 가속도 + 10×현재 속도)",
                 "터치 간격 = 16 − 드리블 ÷ 5 (3–12 범위 제한)",
             ],
             ja: &[
                 "突破距離 = 0.1 × (スピード + 加速力 + 10×現在速度)",
-                "タッチ間隔 = 16 − ドリブル ÷ 5（3〜12に制限）",
+                "タッチ間隔 = 16 − ドリブル ÷ 5（3～12に制限）",
             ],
         },
         weight: Some(WeightBreakdown5 {
             label: LocalizedText::new("衝刺距離", "冲刺距离", "Burst Mix", "돌파 비중", "突破比率"),
             parts: &[
                 WeightPart5 { label: LocalizedText::new("速度", "速度", "Pace", "주력", "スピード"), pct: 50.0, ids: &[53] },
-                WeightPart5 { label: LocalizedText::new("爆發力", "爆发力", "Acceleration", "가속력", "加速力"), pct: 50.0, ids: &[49] },
+                WeightPart5 { label: LocalizedText::new("爆發力", "爆发力", "Acceleration", "가속도", "加速力"), pct: 50.0, ids: &[49] },
             ],
         }),
         attrs: &[53, 49, 16],
@@ -1242,7 +1242,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         tag: LocalizedText::new("1v1 對抗", "1v1 对抗", "1v1 Duel", "1v1 경합", "1対1対決"),
         desc: LocalizedText::new(
             "1v1 搶斷追防對決時，原版防守方有 83.3% 都在比身體與速度，「搶斷」本身只占 16.7%！",
-            "1v1 抢断追防对决时，原版防守方有 83.3% 都在比身体与速度，「抢断」本身只占 16.7%！",
+            "1v1 抢断追防对决时，原版防守方有 83.3% 都在比身体与速度，“抢断”本身只占 16.7%！",
             "In 1v1 Tackling & Chase Duels, 83.3% of the defender's vanilla score is pure speed & agility — Tackling itself is only 16.7%!",
             "1v1 태클 및 추격 경합에서 원판 수비 점수의 83.3%는 피지컬·속도이며, 태클 자체는 16.7%뿐입니다!",
             "1対1タックル＆チェイスでは原版守備スコアの83.3%がフィジカルと速度で、タックル自体は16.7%のみです！",
@@ -1264,14 +1264,14 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "Turn slowdown = 1.5 + 0.01×Agility (max 2.0)",
             ],
             ko: &[
-                "수비측 = (주력 + 민첩성 + 가속력 ÷ 2 + 태클 ÷ 2) ÷ 5",
-                "드리블측 = (주력 + 드리블 + 가속력 ÷ 2 + 민첩성 ÷ 2) ÷ 5",
+                "수비측 = (주력 + 민첩성 + 가속도 ÷ 2 + 태클 ÷ 2) ÷ 5",
+                "드리블측 = (주력 + 드리블 + 가속도 ÷ 2 + 민첩성 ÷ 2) ÷ 5",
                 "턴 감속 = 1.5 + 0.01×민첩성 (최대 2.0)",
             ],
             ja: &[
-                "守備側 = (スピード + 敏捷性 + 加速力 ÷ 2 + タックル ÷ 2) ÷ 5",
-                "保持側 = (スピード + ドリブル + 加速力 ÷ 2 + 敏捷性 ÷ 2) ÷ 5",
-                "ターン減速 = 1.5 + 0.01×敏捷性（上限2.0）",
+                "守備側 = (スピード + 俊敏性 + 加速力 ÷ 2 + タックル ÷ 2) ÷ 5",
+                "保持側 = (スピード + ドリブル + 加速力 ÷ 2 + 俊敏性 ÷ 2) ÷ 5",
+                "ターン減速 = 1.5 + 0.01×俊敏性（上限2.0）",
             ],
         },
         weight: Some(WeightBreakdown5 {
@@ -1323,14 +1323,14 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ],
             ja: &[
                 "地上トラップ = 0.66×ファーストタッチ + 0.34×予測力",
-                "空中制御 = 0.66×ジャンプ到達点 + 0.34×ヘディング",
-                "動き出し予測 = 予測力とオフ ザ ボールの加重",
+                "空中制御 = 0.66×ジャンプ力 + 0.34×ヘディング",
+                "動き出し予測 = 予測力とオフザボールの加重",
             ],
         },
         weight: Some(WeightBreakdown5 {
             label: LocalizedText::new("地面停球", "地面停球", "Ground Touch", "지상 트래핑", "地上トラップ"),
             parts: &[
-                WeightPart5 { label: LocalizedText::new("停球", "停球", "First Touch", "퍼스트 터치", "トラップ"), pct: 66.0, ids: &[37] },
+                WeightPart5 { label: LocalizedText::new("停球", "停球", "First Touch", "퍼스트 터치", "ファーストタッチ"), pct: 66.0, ids: &[37] },
                 WeightPart5 { label: LocalizedText::new("預判", "预判", "Anticipation", "예측력", "予測力"), pct: 34.0, ids: &[32] },
             ],
         }),
@@ -1361,27 +1361,27 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "地面：盤帶² ÷ 10 − 壓迫扣減（看平衡 + 強壯）",
             ],
             cn: &[
-                "争顶：4×(弹跳 − 10×距离) 与「强壮 ÷ 2 + 勇敢掷骰 ÷ 4」混合，低速另加平衡 + 强壮",
+                "争顶：4×(弹跳 − 10×距离) 与“强壮 ÷ 2 + 勇敢掷骰 ÷ 4”混合，低速另加平衡 + 强壮",
                 "凌空：(灵活×技术 − 120×距离) ÷ 20",
                 "头球：(灵活×头球 − 120×距离) ÷ 20",
                 "地面：盘带² ÷ 10 − 压迫扣减（看平衡 + 强壮）",
             ],
             en: &[
-                "Aerial duel: 4×(Jumping − 10×dist) blended with (Strength ÷ 2 + Bravery roll ÷ 4); low speed adds Balance + Strength",
+                "Aerial duel: 4×(Jumping Reach − 10×dist) blended with (Strength ÷ 2 + Bravery roll ÷ 4); low speed adds Balance + Strength",
                 "Volley: (Agility×Technique − 120×dist) ÷ 20",
                 "Header strike: (Agility×Heading − 120×dist) ÷ 20",
                 "Ground battle: Dribbling² ÷ 10 − pressure penalty (uses Balance + Strength)",
             ],
             ko: &[
-                "공중 경합: 4×(점프 − 10×거리)와 (몸싸움 ÷ 2 + 대담성 주사위 ÷ 4) 혼합, 저속 시 밸런스+몸싸움 추가",
+                "공중 경합: 4×(점프 거리 − 10×거리)와 (몸싸움 ÷ 2 + 대담성 주사위 ÷ 4) 혼합, 저속 시 균형 감각+몸싸움 추가",
                 "발리: (민첩성×개인기 − 120×거리) ÷ 20",
                 "헤더: (민첩성×헤더 − 120×거리) ÷ 20",
-                "지상: 드리블² ÷ 10 − 압박 차감 (밸런스 + 몸싸움 참조)",
+                "지상: 드리블² ÷ 10 − 압박 차감 (균형 감각 + 몸싸움 참조)",
             ],
             ja: &[
-                "空中戦：4×(ジャンプ − 10×距離) と (強靭さ ÷ 2 + 勇敢さダイス ÷ 4) を混合（低速時はバランス+強靭さ加算）",
-                "ボレー：(敏捷性×テクニック − 120×距離) ÷ 20",
-                "ヘッド：(敏捷性×ヘディング − 120×距離) ÷ 20",
+                "空中戦：4×(ジャンプ力 − 10×距離) と (強靭さ ÷ 2 + 度胸ダイス ÷ 4) を混合（低速時はバランス+強靭さ加算）",
+                "ボレー：(俊敏性×テクニック − 120×距離) ÷ 20",
+                "ヘッド：(俊敏性×ヘディング − 120×距離) ÷ 20",
                 "地上戦：ドリブル² ÷ 10 − プレス減点（バランス + 強靭さ参照）",
             ],
         },
@@ -1424,13 +1424,13 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ],
             ja: &[
                 "脅威スコア = 視野 + ドリブル + パス",
-                "マーク担当 = マーク + 運動量",
+                "マーク担当 = マーキング + 運動量",
             ],
         },
         weight: Some(WeightBreakdown5 {
             label: LocalizedText::new("盯人人選", "盯人人选", "Marker Score", "마커 선정", "マーク担当"),
             parts: &[
-                WeightPart5 { label: LocalizedText::new("盯人", "盯人", "Marking", "마크", "マーク"), pct: 50.0, ids: &[20] },
+                WeightPart5 { label: LocalizedText::new("盯人", "盯人", "Marking", "일대일 마크", "マーキング"), pct: 50.0, ids: &[20] },
                 WeightPart5 { label: LocalizedText::new("工作投入", "工作投入", "Work Rate", "활동량", "運動量"), pct: 50.0, ids: &[44] },
             ],
         }),
@@ -1456,14 +1456,14 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         formulas: Formulas5 {
             tw: &[
                 "撲救距離 = 0.1×基礎係數 + (靈活 + 靈活擲骰) ÷ 100 + 身高 ÷ 25",
-                "攔截高度 = 2.55 + 制空能力 ÷ 40 公尺（不低於身高 + 0.75）",
+                "攔截高度 = 2.55 + 制空範圍 ÷ 40 公尺（不低於身高 + 0.75）",
                 "反應延遲 = 0.40 − 0.003×反應擲骰 秒，最低 0",
                 "來球判讀 = ((預判 + 預判擲骰 + 決斷 + 決斷擲骰) ÷ 4 − 22) ÷ 20",
-                "手控 = 19 + 1.25×(0.05×手控球 − 0.7)（負值計 0）；擊球傾向對決 0–10",
+                "手控 = 19 + 1.25×(0.05×手控球 − 0.7)（負值計 0）；擊球對決 0–10",
             ],
             cn: &[
                 "扑救距离 = 0.1×基础系数 + (灵活 + 灵活掷骰) ÷ 100 + 身高 ÷ 25",
-                "拦截高度 = 2.55 + 制空能力 ÷ 40 米（不低于身高 + 0.75）",
+                "拦截高度 = 2.55 + 制空范围 ÷ 40 米（不低于身高 + 0.75）",
                 "反应延迟 = 0.40 − 0.003×反应掷骰 秒，最低 0",
                 "来球判读 = ((预判 + 预判掷骰 + 决断 + 决断掷骰) ÷ 4 − 22) ÷ 20",
                 "手控 = 19 + 1.25×(0.05×手控球 − 0.7)（负值计 0）；击球对决 0–10",
@@ -1473,21 +1473,21 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
                 "Claim height = 2.55 + Aerial Reach ÷ 40 m (at least Height + 0.75)",
                 "Reaction delay = max(0, 0.40 − 0.003×Reflexes roll) sec",
                 "Flight read = ((Anticipation + roll + Decisions + roll) ÷ 4 − 22) ÷ 20",
-                "Hold = 19 + 1.25×max(0, 0.05×Handling − 0.7); Tendency to Punch vs 0–10",
+                "Hold = 19 + 1.25×max(0, 0.05×Handling − 0.7); Punching vs 0–10",
             ],
             ko: &[
-                "다이빙 거리 = 0.1×기본 + (민첩성 + 민첩 주사위) ÷ 100 + 신장 ÷ 25",
+                "다이빙 거리 = 0.1×기본 + (민첩성 + 민첩성 주사위) ÷ 100 + 신장 ÷ 25",
                 "차단 높이 = 2.55 + 공중 장악력 ÷ 40 m (최소 신장 + 0.75)",
                 "반응 지연 = max(0, 0.40 − 0.003×반사 신경 주사위) 초",
                 "궤적 판독 = ((예측력 + 주사위 + 판단력 + 주사위) ÷ 4 − 22) ÷ 20",
                 "캐칭 = 19 + 1.25×max(0, 0.05×핸들링 − 0.7), 펀칭 빈도 대 0–10",
             ],
             ja: &[
-                "セーブ距離 = 0.1×基本 + (敏捷性 + 敏捷ダイス) ÷ 100 + 身長 ÷ 25",
-                "到達高度 = 2.55 + 空中リーチ ÷ 40 m（身長 + 0.75 以上）",
-                "反応遅延 = max(0, 0.40 − 0.003×反応ダイス) 秒",
+                "セーブ距離 = 0.1×基本 + (俊敏性 + 俊敏性ダイス) ÷ 100 + 身長 ÷ 25",
+                "到達高度 = 2.55 + 空中戦での高さ ÷ 40 m（身長 + 0.75 以上）",
+                "反応遅延 = max(0, 0.40 − 0.003×反射神経ダイス) 秒",
                 "弾道予測 = ((予測力 + ダイス + 判断力 + ダイス) ÷ 4 − 22) ÷ 20",
-                "キャッチ = 19 + 1.25×max(0, 0.05×ハンドリング − 0.7)、パンチ傾向 vs 0–10",
+                "キャッチ = 19 + 1.25×max(0, 0.05×ハンドリング − 0.7)、パンチング vs 0–10",
             ],
         },
         weight: None,
@@ -1551,7 +1551,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         ),
         tag: LocalizedText::new("定位球", "定位球", "Set Pieces", "세트피스", "セットプレー"),
         desc: LocalizedText::new(
-            "角球、各類自由球與界外球由誰主罰，引擎依此公式排名。",
+            "角球、各類任意球與界外球由誰主罰，引擎依此公式排名。",
             "角球、各类任意球与界外球由谁主罚，引擎依此公式排名。",
             "How the engine ranks candidates for corners, direct/deep free kicks, and long throw-ins.",
             "코너킥·각종 프리킥·스로인 전담 키커를 엔진이 어떤 공식으로 순위 매기는지 보여줍니다.",
@@ -1560,7 +1560,7 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
         formulas: Formulas5 {
             tw: &[
                 "角球 = 6×角球 + 2×傳中 + 技術 − 彈跳 − 頭球",
-                "直接自由球 = 4×自由球 + 遠射 + 技術；邊路自由球 = 4×自由球 + 2×傳中 + 技術 − 彈跳 − 頭球；後場自由球 = 4×自由球 + 2×傳球 + 技術 − 2×彈跳 − 頭球",
+                "直接任意球 = 4×任意球 + 遠射 + 技術；邊路任意球 = 4×任意球 + 2×傳中 + 技術 − 彈跳 − 頭球；後場任意球 = 4×任意球 + 2×傳球 + 技術 − 2×彈跳 − 頭球",
                 "界外球 = 界外球² − 距離懲罰",
             ],
             cn: &[
@@ -1570,24 +1570,24 @@ pub const ENGINE_PAIRINGS: &[EnginePairing5] = &[
             ],
             en: &[
                 "Corner = 6×Corners + 2×Crossing + Technique − Jumping Reach − Heading",
-                "Direct FK = 4×Free Kicks + Long Shots + Technique; Wide FK = 4×FK + 2×Crossing + Tech − Jumping − Heading; Deep FK = 4×FK + 2×Passing + Tech − 2×Jumping − Heading",
+                "Direct FK = 4×Free Kick Taking + Long Shots + Technique; Wide FK = 4×Free Kick Taking + 2×Crossing + Technique − Jumping Reach − Heading; Deep FK = 4×Free Kick Taking + 2×Passing + Technique − 2×Jumping Reach − Heading",
                 "Throw-in = Long Throws² − distance penalty",
             ],
             ko: &[
                 "코너킥 = 6×코너킥 + 2×크로스 + 개인기 − 점프 거리 − 헤더",
-                "직접 FK = 4×프리킥 + 중거리 슛 + 개인기 / 측면 FK = 4×FK + 2×크로스 + 개인기 − 점프 − 헤더 / 후방 FK = 4×FK + 2×패스 + 개인기 − 2×점프 − 헤더",
-                "스로인 = 롱 스로인² − 거리 페널티",
+                "직접 FK = 4×프리킥 + 중거리 슛 + 개인기 / 측면 FK = 4×프리킥 + 2×크로스 + 개인기 − 점프 거리 − 헤더 / 후방 FK = 4×프리킥 + 2×패스 + 개인기 − 2×점프 거리 − 헤더",
+                "스로인 = 장거리 스로인² − 거리 페널티",
             ],
             ja: &[
-                "CK = 6×コーナー + 2×クロス + テクニック − ジャンプ − ヘディング",
-                "直接FK = 4×FK + ロングシュート + テクニック／サイドFK = 4×FK + 2×クロス + テク − ジャンプ − ヘディング／後方FK = 4×FK + 2×パス + テク − 2×ジャンプ − ヘディング",
+                "CK = 6×コーナーキック + 2×クロス + テクニック − ジャンプ力 − ヘディング",
+                "直接FK = 4×フリーキック + ロングシュート + テクニック／サイドFK = 4×フリーキック + 2×クロス + テクニック − ジャンプ力 − ヘディング／後方FK = 4×フリーキック + 2×パス + テクニック − 2×ジャンプ力 − ヘディング",
                 "スローイン = ロングスロー² − 距離ペナルティ",
             ],
         },
         weight: Some(WeightBreakdown5 {
-            label: LocalizedText::new("直接自由球", "直接任意球", "Direct FK", "직접 프리킥", "直接FK"),
+            label: LocalizedText::new("直接任意球", "直接任意球", "Direct FK", "직접 프리킥", "直接FK"),
             parts: &[
-                WeightPart5 { label: LocalizedText::new("自由球", "任意球", "Free Kicks", "프리킥", "FK"), pct: 66.7, ids: &[50] },
+                WeightPart5 { label: LocalizedText::new("任意球", "任意球", "Free Kick Taking", "프리킥", "フリーキック"), pct: 66.7, ids: &[50] },
                 WeightPart5 { label: LocalizedText::new("遠射", "远射", "Long Shots", "중거리 슛", "ロングシュート"), pct: 16.7, ids: &[19] },
                 WeightPart5 { label: LocalizedText::new("技術", "技术", "Technique", "개인기", "テクニック"), pct: 16.6, ids: &[38] },
             ],
@@ -1601,4 +1601,57 @@ pub fn pairings_for(id: i32) -> Vec<&'static EnginePairing5> {
         .iter()
         .filter(|p| p.attrs.contains(&id))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fm27_tuner_core::attr_name;
+
+    #[test]
+    fn single_attr_weight_parts_match_official_attr_names() {
+        for p in ENGINE_PAIRINGS {
+            let Some(w) = p.weight.as_ref() else { continue };
+            for part in w.parts {
+                if part.ids.len() == 1 {
+                    let aid = part.ids[0];
+                    for lang in Lang::ALL {
+                        assert_eq!(
+                            part.label.get(lang),
+                            attr_name(aid, lang),
+                            "pairing {} part attr #{aid} ({lang:?})",
+                            p.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zh_cn_and_ja_glossary_and_pairing_hygiene() {
+        for g in GLOSSARY {
+            for s in [g.title.cn, g.short_label.cn, g.tip.cn, g.dict.cn] {
+                assert!(!s.contains('「') && !s.contains('」'), "glossary {} cn quotes: {s}", g.key);
+                assert!(!s.contains("模组"), "glossary {} cn 模组: {s}", g.key);
+            }
+            for s in [g.title.ja, g.short_label.ja, g.tip.ja, g.dict.ja] {
+                assert!(!s.contains('〜'), "glossary {} ja wave dash: {s}", g.key);
+            }
+        }
+        for p in ENGINE_PAIRINGS {
+            for s in [p.title.cn, p.tag.cn, p.desc.cn].into_iter().chain(p.formulas.cn.iter().copied()) {
+                assert!(!s.contains('「') && !s.contains('」'), "pairing {} cn quotes: {s}", p.id);
+                assert!(!s.contains("模组"), "pairing {} cn 模组: {s}", p.id);
+            }
+            for s in [p.title.ja, p.tag.ja, p.desc.ja].into_iter().chain(p.formulas.ja.iter().copied()) {
+                assert!(!s.contains('〜'), "pairing {} ja wave dash: {s}", p.id);
+            }
+        }
+        let spans = split_glossary_spans("改后值 -12 进入 Mod 负值区", Lang::ZhCn);
+        assert!(
+            spans.iter().any(|sp| matches!(sp, TextSpan::Tip { key: "模組負值區", .. })),
+            "expected Mod 负值区 glossary hover span, got {spans:?}"
+        );
+    }
 }

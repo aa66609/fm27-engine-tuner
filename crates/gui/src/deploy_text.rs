@@ -51,16 +51,16 @@ deploy_strings! {
     HeroesKept => [
         "不覆蓋 · 檔案中的名單有 {n} 人，{hero}為{mode}",
         "不覆盖 · 文件中的名单有 {n} 人，{hero}为{mode}",
-        "Keep the saved list ({n} selected, {hero} {mode})",
+        "Keep the saved list ({n} listed, {hero}: {mode})",
         "저장된 명단 유지 ({n}명, {hero} {mode})",
-        "保存済みの名簿を維持（{n}人、{hero}は{mode}）",
+        "保存済みの名簿を維持（{n}人、{hero}：{mode}）",
     ],
     HeroesChanged => [
         "遊戲資料夾的 heroes.cfg 在 {time} 讀取之後被改過。套用時不會覆蓋這個檔案。",
         "游戏文件夹中的 heroes.cfg 在 {time} 读取后被修改过。应用时不会覆盖此文件。",
         "heroes.cfg in the game folder changed after it was read at {time}. Applying settings will leave it unchanged.",
-        "게임 폴더의 heroes.cfg가 {time}에 읽은 후 변경되었습니다. 설정을 적용해도 이 파일은 유지됩니다.",
-        "ゲームフォルダーの heroes.cfg は {time} の読み込み後に変更されました。設定を適用しても上書きされません。",
+        "{time}에 읽은 뒤 게임 폴더의 heroes.cfg가 변경되었습니다. 설정을 적용해도 이 파일은 유지됩니다.",
+        "ゲームフォルダの heroes.cfg は {time} の読み込み後に変更されました。設定を適用しても上書きされません。",
     ],
     HeroesChangedRow => [
         "不覆蓋 · 檔案在讀取後被改過，名單需要重新讀取",
@@ -74,7 +74,7 @@ deploy_strings! {
         "此对话框显示的是刚读取的文件；英雄工作区显示的仍是之前读取的内容，请重新读取。",
         "This dialog shows the file as just read. The Heroes workspace still shows what was read earlier, so reload it.",
         "이 창에는 방금 읽은 파일이 표시됩니다. 히어로 작업 공간에는 아직 이전에 읽은 내용이 표시되므로 다시 불러오세요.",
-        "このダイアログには読み込んだばかりのファイルが表示されています。ヒーロー画面には以前に読み込んだ内容が表示されたままなので、再読み込みしてください。",
+        "このダイアログには読み込んだばかりのファイルが表示されています。ヒーロー画面には以前に読み込んだ内容が表示されたままのため、再読み込みしてください。",
     ],
     ApplyNotes => [
         "會直接覆蓋既有的 levers.cfg。之後改設定會自動重新載入，屬性調校從下一場比賽生效。首次安裝後要重開 FM27 一次。",
@@ -92,10 +92,10 @@ deploy_strings! {
         "尚未选择游戏文件夹 · 应用时不会覆盖或创建此文件",
         "No game folder selected yet. Applying settings never overwrites or creates this file.",
         "게임 폴더를 아직 선택하지 않았습니다 · 설정을 적용해도 이 파일을 덮어쓰거나 만들지 않습니다.",
-        "ゲームフォルダー未選択 · 設定を適用してもこのファイルの上書きや作成は行いません。",
+        "ゲームフォルダ未選択 · 設定を適用してもこのファイルの上書きや作成は行いません。",
     ],
     AlwaysHero => [
-        "{mode} · {n} 人", "{mode} · {n} 人", "{mode} · {n} selected", "{mode} · {n}명", "{mode} · {n}人",
+        "{mode} · {n} 人", "{mode} · {n} 人", "{mode} · {n} listed", "{mode} · {n}명", "{mode} · {n}人",
     ],
     HeroesInvalid => [
         "不覆蓋 · 檔案有錯誤，英雄名單目前無法讀取",
@@ -112,7 +112,7 @@ deploy_strings! {
         "heroes.cfg を読み込めません。設定を適用してもこのファイルには書き込みません。",
     ],
     HeroesAbsent => [
-        "套用時不建立 heroes.cfg", "应用时不创建 heroes.cfg", "Applying settings won't create heroes.cfg.",
+        "套用時不建立 heroes.cfg", "应用时不创建 heroes.cfg", "Applying settings will not create heroes.cfg.",
         "설정을 적용해도 heroes.cfg는 생성되지 않습니다.", "設定を適用しても heroes.cfg は作成されません。",
     ],
     HeroesWriting => [
@@ -120,7 +120,7 @@ deploy_strings! {
         "英雄名单正在保存，摘要显示读取时的文件内容。",
         "The hero list is being saved. The summary shows the file as it was read.",
         "히어로 명단을 저장 중입니다. 요약에는 파일을 읽은 시점의 내용이 표시됩니다.",
-        "ヒーロー名簿を保存中です。概要には読み込み時のファイルの内容が表示されます。",
+        "ヒーロー名簿を保存中です。概要には読み込み時点の内容が表示されます。",
     ],
     HeroesReading => [
         "正在讀取英雄名單，摘要可能會更新。",
@@ -141,7 +141,7 @@ deploy_strings! {
         "游戏文件夹中的{plugin}版本不支持{hero}。",
         "The {plugin} version in the game folder does not support {hero}.",
         "게임 폴더에 있는 {plugin} 버전은 {hero}를 지원하지 않습니다.",
-        "ゲームフォルダーにある{plugin}のバージョンは{hero}に対応していません。",
+        "ゲームフォルダにある{plugin}のバージョンは{hero}に対応していません。",
     ],
     ProtectedTarget => [
         "這個檔名保留給英雄名單及其相關檔案。請換個檔名再匯出。",
@@ -153,16 +153,16 @@ deploy_strings! {
     PluginTarget => [
         "ZIP 不能存放在任何 BepInEx/plugins/FM27EngineTuner 資料夾內。請換個位置。",
         "ZIP 不能保存在任何 BepInEx/plugins/FM27EngineTuner 文件夹内。请换个位置。",
-        "Save the ZIP outside every BepInEx/plugins/FM27EngineTuner folder.",
+        "Save the ZIP outside any BepInEx/plugins/FM27EngineTuner folder.",
         "ZIP은 BepInEx/plugins/FM27EngineTuner 폴더 안에 저장할 수 없습니다. 다른 위치를 선택하세요.",
-        "ZIP は BepInEx/plugins/FM27EngineTuner フォルダーの中には保存できません。別の場所を選んでください。",
+        "ZIP は BepInEx/plugins/FM27EngineTuner フォルダ内には保存できません。別の場所を選んでください。",
     ],
     ZipBuilt => [
         "已建立 Mod 壓縮包（{n} 個檔案、{kb} KB），可直接分享或解壓縮至 FM27",
         "已创建 Mod 压缩包（{n} 个文件、{kb} KB），可直接分享或解压至 FM27",
         "Built Mod ZIP ({n} files, {kb} KB) — ready to share or extract into FM27",
         "Mod ZIP 생성 완료 ({n}개 파일, {kb} KB) — 공유하거나 FM27에 압축 해제하세요",
-        "Mod ZIP を作成しました（{n}ファイル・{kb} KB）。共有または FM27 へ展開可能",
+        "Mod ZIP を作成しました（{n}ファイル・{kb} KB）。共有や FM27 への展開が可能です。",
     ],
     ZipReading => [
         "匯出時正在讀取英雄名單。", "导出时正在读取英雄名单。",
@@ -194,7 +194,7 @@ deploy_strings! {
     ZipHeroesIncluded => [
         "ZIP 內含英雄名單的{player}、備註與自訂值。分享前請先檢查。",
         "ZIP 包含英雄名单的{player}、备注和自定义值。分享前请先检查。",
-        "The ZIP includes {player} numbers, notes and custom values from the hero list. Review them before sharing.",
+        "The ZIP includes {player}s, notes, and custom values from the hero list. Review them before sharing.",
         "ZIP에 히어로 명단의 {player}, 메모 및 사용자 지정 값이 포함됩니다. 공유하기 전에 확인하세요.",
         "ZIP にはヒーロー名簿の{player}、メモ、カスタム値が含まれます。共有前に確認してください。",
     ],
@@ -251,7 +251,7 @@ mod tests {
             (Lang::ZhCn, "已创建 Mod 压缩包（6 个文件、77 KB），可直接分享或解压至 FM27"),
             (Lang::En, "Built Mod ZIP (6 files, 77 KB) — ready to share or extract into FM27"),
             (Lang::Ko, "Mod ZIP 생성 완료 (6개 파일, 77 KB) — 공유하거나 FM27에 압축 해제하세요"),
-            (Lang::Ja, "Mod ZIP を作成しました（6ファイル・77 KB）。共有または FM27 へ展開可能"),
+            (Lang::Ja, "Mod ZIP を作成しました（6ファイル・77 KB）。共有や FM27 への展開が可能です。"),
         ] {
             assert_eq!(fill(DeployText::ZipBuilt, lang, &[("n", "6"), ("kb", "77")]), expected);
         }
@@ -345,5 +345,17 @@ mod tests {
             assert!(label(DeployText::ZipHeroesImportNote).contains("heroes.import.cfg"));
             assert!(label(DeployText::ZipHeroesImportNote).contains("heroes.cfg"));
         }
+    }
+
+    #[test]
+    fn v23_deploy_strings_keep_five_lang_terminology_and_folder_naming_consistent() {
+        for &key in ALL {
+            assert!(!text(key, Lang::ZhCn).contains('「') && !text(key, Lang::ZhCn).contains('」'), "{key:?}");
+            assert!(!text(key, Lang::Ja).contains("フォルダー"), "{key:?}");
+        }
+        assert!(!fill(DeployText::ZipHeroesIncluded, Lang::En, &[]).contains("Player ID numbers"));
+        assert!(text(DeployText::PluginTarget, Lang::En).contains("outside any"));
+        assert!(text(DeployText::HeroesKept, Lang::En).contains("listed"));
+        assert!(!text(DeployText::HeroesKept, Lang::En).contains("selected"));
     }
 }

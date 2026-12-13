@@ -188,7 +188,7 @@ impl TunerApp {
             let neg = if has_neg {
                 match self.lang {
                     Lang::ZhTw => "，含模組負值區",
-                    Lang::ZhCn => "，含模组负值区",
+                    Lang::ZhCn => "，含 Mod 负值区",
                     Lang::En => ", using Mod Negative Zone",
                     Lang::Ko => ", 모드 음수 구간 사용",
                     Lang::Ja => "、Mod負値領域を使用",
@@ -361,7 +361,7 @@ impl TunerApp {
             match self.lang {
                 Lang::ZhTw => format!("{name}共 {} 次判定：穩定發揮 {}、臨場擲骰 {}、直接查表 {}。", info.live, info.det, info.roll, other_cnt),
                 Lang::ZhCn => format!("{name}共 {} 次判定：稳定发挥 {}、临场掷骰 {}、直接查表 {}。", info.live, info.det, info.roll, other_cnt),
-                Lang::En => format!("{name} has {} match reads: {} Deterministic Reads, {} RNG Dice Rolls, and {} Direct Table Lookup.", info.live, info.det, info.roll, other_cnt),
+                Lang::En => format!("{name} has {} {}: {} Deterministic Reads, {} RNG Dice Rolls, and {} Direct Table Lookup.", info.live, if info.live == 1 { "match read" } else { "match reads" }, info.det, info.roll, other_cnt),
                 Lang::Ko => format!("{name} 총 {}회 판정: 안정 발휘 {}, 임장 주사위 {}, 직접 참조 {}.", info.live, info.det, info.roll, other_cnt),
                 Lang::Ja => format!("{name}は計{}回判定：安定反映{}・乱数ダイス{}・直接参照{}。", info.live, info.det, info.roll, other_cnt),
             }
@@ -618,7 +618,7 @@ impl TunerApp {
                             .text_color(c(tok::MUTED))
                             .child(match self.lang {
                                 Lang::ZhTw | Lang::ZhCn => format!("共 {} 次（{}＋{}＋{}）", info.live, info.det, info.roll, other_cnt),
-                                Lang::En => format!("{} reads ({}+{}+{})", info.live, info.det, info.roll, other_cnt),
+                                Lang::En => format!("{} {} ({}+{}+{})", info.live, if info.live == 1 { "read" } else { "reads" }, info.det, info.roll, other_cnt),
                                 Lang::Ko => format!("총 {}회 ({}+{}+{})", info.live, info.det, info.roll, other_cnt),
                                 Lang::Ja => format!("計{}回（{}＋{}＋{}）", info.live, info.det, info.roll, other_cnt),
                             }),
@@ -760,7 +760,7 @@ impl TunerApp {
                         .child(match self.lang {
                             Lang::ZhTw => format!("它在引擎裡仍有 {} 次判定（{roll_pct_str} 靠臨場擲骰），分散在戰術判斷、AI 決策等零散位置。調整左側差距倍率仍會影響這些判定。", info.live),
                             Lang::ZhCn => format!("它在引擎里仍有 {} 次判定（{roll_pct_str} 靠临场掷骰），分散在战术判断、AI 决策等零散位置。调整左侧差距倍率仍会影响这些判定。", info.live),
-                            Lang::En => format!("It still has {} engine reads ({roll_pct_str} RNG rolls) across tactical and AI decisions. Adjusting the Gap slider still affects all of them.", info.live),
+                            Lang::En => format!("It still has {} {} ({roll_pct_str} RNG rolls) across tactical and AI decisions. Adjusting the Gap slider still affects all of them.", info.live, if info.live == 1 { "engine read" } else { "engine reads" }),
                             Lang::Ko => format!("그래도 엔진 내부에서 총 {}회 판정 ({roll_pct_str} 주사위)되며, 왼쪽 배율 슬라이더 조정이 이 판정들에 그대로 적용됩니다.", info.live),
                             Lang::Ja => format!("それでもエンジン内で計{}回（乱数{roll_pct_str}）判定されており、左の倍率調整はこれら全てに効きます。", info.live),
                         })

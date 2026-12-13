@@ -20,8 +20,8 @@ pub fn status_line(i: &StatusInputs) -> String {
         match (lang, i.profile_edited) {
             (Lang::ZhTw, true) => format!("方案「{nm}」（已修改）"),
             (Lang::ZhTw, false) => format!("方案「{nm}」"),
-            (Lang::ZhCn, true) => format!("方案「{nm}」（已修改）"),
-            (Lang::ZhCn, false) => format!("方案「{nm}」"),
+            (Lang::ZhCn, true) => format!("方案“{nm}”（已修改）"),
+            (Lang::ZhCn, false) => format!("方案“{nm}”"),
             (Lang::En, true) => format!("Profile \"{nm}\" (edited)"),
             (Lang::En, false) => format!("Profile \"{nm}\""),
             (Lang::Ko, true) => format!("프리셋 \"{nm}\" (수정됨)"),
@@ -59,10 +59,10 @@ pub fn status_line(i: &StatusInputs) -> String {
     } else if i.mod_off {
         match lang {
             Lang::ZhTw => "模組停用（levers.cfg 為空）",
-            Lang::ZhCn => "模组停用（levers.cfg 为空）",
+            Lang::ZhCn => "Mod 已停用（levers.cfg 为空）",
             Lang::En => "Mod off (empty levers.cfg)",
-            Lang::Ko => "모드 비활성화 (levers.cfg 비어 있음)",
-            Lang::Ja => "Mod無効（空の levers.cfg）",
+            Lang::Ko => "Mod 비활성화 (levers.cfg 비어 있음)",
+            Lang::Ja => "Mod オフ（空の levers.cfg）",
         }
         .to_string()
     } else {
@@ -78,8 +78,8 @@ pub fn status_line(i: &StatusInputs) -> String {
     let counts = match lang {
         Lang::ZhTw => format!("{ch_n} 個通道、{r_n} 條規則"),
         Lang::ZhCn => format!("{ch_n} 个通道、{r_n} 条规则"),
-        Lang::En => format!("{ch_n} channels, {r_n} rules"),
-        Lang::Ko => format!("{ch_n}개 채널 · {r_n}개 규칙"),
+        Lang::En => crate::copy_app::en_channels_rules(ch_n, r_n),
+        Lang::Ko => format!("{ch_n}개 채널, {r_n}개 규칙"),
         Lang::Ja => format!("{ch_n}ch・{r_n}ルール"),
     };
     let mut parts = vec![status_prefix, counts];
@@ -87,7 +87,7 @@ pub fn status_line(i: &StatusInputs) -> String {
         let scope = match lang {
             Lang::ZhTw => "僅觀看比賽",
             Lang::ZhCn => "仅观看比赛",
-            Lang::En => "Watched only",
+            Lang::En => "Watched Only",
             Lang::Ko => "관전만",
             Lang::Ja => "観戦のみ",
         };
@@ -98,7 +98,7 @@ pub fn status_line(i: &StatusInputs) -> String {
             Lang::ZhTw => "尚未匯出",
             Lang::ZhCn => "尚未导出",
             Lang::En => "not exported",
-            Lang::Ko => "미내보냄",
+            Lang::Ko => "내보내기 전",
             Lang::Ja => "未出力",
         };
         parts.push(unexp.to_string());
@@ -130,10 +130,10 @@ pub fn fm27_badge_text(source: Option<Fm27DetectSource>, lang: Lang) -> String {
                 },
             };
             match lang {
-                Lang::ZhTw => format!("已自動偵測 FM27 ({src})"),
-                Lang::ZhCn => format!("已自动检测 FM27 ({src})"),
+                Lang::ZhTw => format!("已偵測 FM27 ({src})"),
+                Lang::ZhCn => format!("已检测到 FM27 ({src})"),
                 Lang::En => format!("FM27 Detected ({src})"),
-                Lang::Ko => format!("FM27 자동 감지 ({src})"),
+                Lang::Ko => format!("FM27 감지됨 ({src})"),
                 Lang::Ja => format!("FM27 検出済 ({src})"),
             }
         }
@@ -208,12 +208,12 @@ mod tests {
                 Lang::ZhCn,
                 "2 个通道、7 条规则",
                 [
-                    "方案「A」（已修改）",
-                    "方案「A」",
+                    "方案“A”（已修改）",
+                    "方案“A”",
                     "已选原版关闭（尚未应用至 FM27）",
                     "有变更尚未导出",
                     "尚未应用至 FM27",
-                    "模组停用（levers.cfg 为空）",
+                    "Mod 已停用（levers.cfg 为空）",
                     "levers.cfg 已是最新",
                 ],
             ),
@@ -232,14 +232,14 @@ mod tests {
             ),
             (
                 Lang::Ko,
-                "2개 채널 · 7개 규칙",
+                "2개 채널, 7개 규칙",
                 [
                     "프리셋 \"A\" (수정됨)",
                     "프리셋 \"A\"",
                     "모드 끄기 선택됨 (FM27 미적용)",
                     "내보내지 않은 변경 있음",
                     "FM27에 적용 전",
-                    "모드 비활성화 (levers.cfg 비어 있음)",
+                    "Mod 비활성화 (levers.cfg 비어 있음)",
                     "levers.cfg 최신 상태",
                 ],
             ),
@@ -252,7 +252,7 @@ mod tests {
                     "Mod オフ選択中（FM27 未反映）",
                     "未出力の変更あり",
                     "FM27 未反映",
-                    "Mod無効（空の levers.cfg）",
+                    "Mod オフ（空の levers.cfg）",
                     "levers.cfg 最新",
                 ],
             ),
@@ -299,9 +299,9 @@ mod tests {
     fn watched_badge_precedes_export_note_and_needs_channels() {
         let expected = [
             "方案「A」 · 2 個通道、7 條規則 · 僅觀看比賽 · 尚未匯出",
-            "方案「A」 · 2 个通道、7 条规则 · 仅观看比赛 · 尚未导出",
-            "Profile \"A\" · 2 channels, 7 rules · Watched only · not exported",
-            "프리셋 \"A\" · 2개 채널 · 7개 규칙 · 관전만 · 미내보냄",
+            "方案“A” · 2 个通道、7 条规则 · 仅观看比赛 · 尚未导出",
+            "Profile \"A\" · 2 channels, 7 rules · Watched Only · not exported",
+            "프리셋 \"A\" · 2개 채널, 7개 규칙 · 관전만 · 내보내기 전",
             "プリセット「A」 · 2ch・7ルール · 観戦のみ · 未出力",
         ];
         for (lang, line) in Lang::ALL.into_iter().zip(expected) {
@@ -339,19 +339,19 @@ mod tests {
         ];
         let expected = [
             [
-                "已自動偵測 FM27 (Steam)",
-                "已自動偵測 FM27 (Epic)",
-                "已自動偵測 FM27 (Xbox)",
-                "已自動偵測 FM27 (本機)",
-                "已自動偵測 FM27 (已指定)",
+                "已偵測 FM27 (Steam)",
+                "已偵測 FM27 (Epic)",
+                "已偵測 FM27 (Xbox)",
+                "已偵測 FM27 (本機)",
+                "已偵測 FM27 (已指定)",
                 "點此指定 FM27 路徑",
             ],
             [
-                "已自动检测 FM27 (Steam)",
-                "已自动检测 FM27 (Epic)",
-                "已自动检测 FM27 (Xbox)",
-                "已自动检测 FM27 (本机)",
-                "已自动检测 FM27 (已指定)",
+                "已检测到 FM27 (Steam)",
+                "已检测到 FM27 (Epic)",
+                "已检测到 FM27 (Xbox)",
+                "已检测到 FM27 (本机)",
+                "已检测到 FM27 (已指定)",
                 "点此指定 FM27 路径",
             ],
             [
@@ -363,11 +363,11 @@ mod tests {
                 "Click to locate FM27",
             ],
             [
-                "FM27 자동 감지 (Steam)",
-                "FM27 자동 감지 (Epic)",
-                "FM27 자동 감지 (Xbox)",
-                "FM27 자동 감지 (로컬)",
-                "FM27 자동 감지 (수동)",
+                "FM27 감지됨 (Steam)",
+                "FM27 감지됨 (Epic)",
+                "FM27 감지됨 (Xbox)",
+                "FM27 감지됨 (로컬)",
+                "FM27 감지됨 (수동)",
                 "FM27 경로 지정",
             ],
             [
@@ -382,5 +382,25 @@ mod tests {
         for (lang, badges) in Lang::ALL.into_iter().zip(expected) {
             assert_eq!(sources.map(|source| fm27_badge_text(source, lang)), badges);
         }
+    }
+
+    #[test]
+    fn english_status_line_uses_singular_and_plural_counts() {
+        let star = StarFlairConfig::default();
+        let base = StatusInputs {
+            star: &star,
+            lang: Lang::En,
+            profile_name: None,
+            profile_edited: false,
+            mod_off: false,
+            dirty: false,
+            has_deployed_or_exported: true,
+            channels: 1,
+            rules: 1,
+            scope: MatchScope::All,
+        };
+        assert_eq!(status_line(&base), "levers.cfg up to date · 1 channel, 1 rule");
+        let zero = StatusInputs { channels: 0, rules: 1, ..base };
+        assert_eq!(status_line(&zero), "levers.cfg up to date · 0 channels, 1 rule");
     }
 }

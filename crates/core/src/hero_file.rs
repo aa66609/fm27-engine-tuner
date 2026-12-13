@@ -781,8 +781,8 @@ impl HeroFileInvalid {
             },
             Self::LoneCarriageReturn => match lang {
                 Lang::ZhTw => "現有的 heroes.cfg 含有後面沒有接 LF 的 CR 字元（可能以舊式 Mac 的 CR 換行格式存檔），無法正確分行，檔案沒有被更動。請改用 Windows (CRLF) 或 Unix (LF) 換行格式重新存檔後再試。".to_string(),
-                Lang::ZhCn => "现有的 heroes.cfg 含有后面没有接 LF 的 CR 字符（可能以旧式 Mac 的 CR 换行格式保存），无法正确分行，文件没有被改动。请改用 Windows (CRLF) 或 Unix (LF) 换行格式重新保存后再试。".to_string(),
-                Lang::En => "The existing heroes.cfg contains a carriage return (CR) that is not followed by a line feed (it may have been saved with old Mac CR-only line endings), so its lines cannot be told apart; the file was left untouched. Save it with Windows (CRLF) or Unix (LF) line endings and try again.".to_string(),
+                Lang::ZhCn => "现有的 heroes.cfg 含有单独的 CR 换行符（后面未接 LF，可能使用了旧式 Mac 换行格式），无法正确分行，文件没有被改动。请改用 Windows (CRLF) 或 Unix (LF) 换行格式重新保存后再试。".to_string(),
+                Lang::En => "The existing heroes.cfg uses standalone CR line endings (classic Mac format), so its lines cannot be read reliably; the file was left untouched. Save it with Windows (CRLF) or Unix (LF) line endings and try again.".to_string(),
                 Lang::Ko => "기존 heroes.cfg에 LF가 뒤따르지 않는 CR 문자가 있어(구형 Mac의 CR 줄바꿈 형식으로 저장되었을 수 있음) 줄을 올바르게 구분할 수 없습니다. 파일은 변경하지 않았습니다. Windows(CRLF) 또는 Unix(LF) 줄바꿈 형식으로 다시 저장한 뒤 시도하세요.".to_string(),
                 Lang::Ja => "既存の heroes.cfg には LF が続かない CR が含まれており（旧 Mac の CR のみの改行形式で保存された可能性があります）、行を正しく区切れません。ファイルは変更していません。Windows (CRLF) または Unix (LF) の改行形式で保存し直してからやり直してください。".to_string(),
             },
@@ -804,7 +804,7 @@ impl HeroFileInvalid {
                 match lang {
                     Lang::ZhTw => format!("現有的 heroes.cfg 有 {n} 個錯誤，檔案沒有被更動。請先修正：{details}"),
                     Lang::ZhCn => format!("现有的 heroes.cfg 有 {n} 个错误，文件没有被改动。请先修正：{details}"),
-                    Lang::En => format!("The existing heroes.cfg has {n} error(s); the file was left untouched. Fix them first: {details}"),
+                    Lang::En => format!("The existing heroes.cfg has {n} {}; the file was left untouched. Fix {} first: {details}", if n == 1 { "error" } else { "errors" }, if n == 1 { "it" } else { "them" }),
                     Lang::Ko => format!("기존 heroes.cfg에 오류가 {n}개 있어 파일을 변경하지 않았습니다. 먼저 수정하세요: {details}"),
                     Lang::Ja => format!("既存の heroes.cfg にエラーが {n} 件あるため、ファイルは変更していません。先に修正してください：{details}"),
                 }
@@ -828,12 +828,12 @@ impl HeroFileIoError {
             (HeroFileIoStep::Lock, Lang::Ko) => "heroes.cfg.lock을 만들거나 잠글 수 없습니다",
             (HeroFileIoStep::Lock, Lang::Ja) => "heroes.cfg.lock を作成またはロックできません",
             (HeroFileIoStep::Backup, Lang::ZhTw) => "無法寫出備份檔 heroes.cfg.bak",
-            (HeroFileIoStep::Backup, Lang::ZhCn) => "无法写出备份文件 heroes.cfg.bak",
+            (HeroFileIoStep::Backup, Lang::ZhCn) => "无法写入备份文件 heroes.cfg.bak",
             (HeroFileIoStep::Backup, Lang::En) => "Cannot write the backup file heroes.cfg.bak",
             (HeroFileIoStep::Backup, Lang::Ko) => "백업 파일 heroes.cfg.bak을 쓸 수 없습니다",
-            (HeroFileIoStep::Backup, Lang::Ja) => "バックアップ heroes.cfg.bak を書き出せません",
+            (HeroFileIoStep::Backup, Lang::Ja) => "バックアップファイル heroes.cfg.bak を書き出せません",
             (HeroFileIoStep::WriteTemp, Lang::ZhTw) => "無法寫出暫存檔 heroes.cfg.tmp",
-            (HeroFileIoStep::WriteTemp, Lang::ZhCn) => "无法写出临时文件 heroes.cfg.tmp",
+            (HeroFileIoStep::WriteTemp, Lang::ZhCn) => "无法写入临时文件 heroes.cfg.tmp",
             (HeroFileIoStep::WriteTemp, Lang::En) => "Cannot write the temporary file heroes.cfg.tmp",
             (HeroFileIoStep::WriteTemp, Lang::Ko) => "임시 파일 heroes.cfg.tmp를 쓸 수 없습니다",
             (HeroFileIoStep::WriteTemp, Lang::Ja) => "一時ファイル heroes.cfg.tmp を書き出せません",
@@ -844,7 +844,7 @@ impl HeroFileIoError {
             (HeroFileIoStep::Replace, Lang::Ja) => "heroes.cfg を新しい内容に置き換えられません（別のプログラムがファイルを開いている可能性があります）",
             (HeroFileIoStep::TargetReadOnly, Lang::ZhTw) => "heroes.cfg 是唯讀檔，無法寫入，請先取消唯讀屬性",
             (HeroFileIoStep::TargetReadOnly, Lang::ZhCn) => "heroes.cfg 是只读文件，无法写入，请先取消只读属性",
-            (HeroFileIoStep::TargetReadOnly, Lang::En) => "heroes.cfg is read-only and cannot be written; clear its read-only attribute first",
+            (HeroFileIoStep::TargetReadOnly, Lang::En) => "heroes.cfg is read-only and cannot be modified; clear its read-only attribute first",
             (HeroFileIoStep::TargetReadOnly, Lang::Ko) => "heroes.cfg가 읽기 전용이라 기록할 수 없습니다. 먼저 읽기 전용 속성을 해제하세요",
             (HeroFileIoStep::TargetReadOnly, Lang::Ja) => "heroes.cfg は読み取り専用のため書き込めません。先に読み取り専用属性を解除してください",
         };
@@ -859,7 +859,7 @@ impl HeroFileIoError {
             Lang::Ko => "heroes.cfg는 변경하지 않았습니다.",
             Lang::Ja => "heroes.cfg は変更していません。",
         };
-        format!("{step} ({cause}). {untouched}")
+        if matches!(lang, Lang::ZhTw | Lang::ZhCn | Lang::Ja) { format!("{step}（{cause}）。{untouched}") } else { format!("{step} ({cause}). {untouched}") }
     }
 }
 
@@ -870,7 +870,7 @@ impl HeroFileError {
             Self::Busy => match lang {
                 Lang::ZhTw => "heroes.cfg 正被另一個程式寫入，等待逾時，這次沒有寫入。請稍後再試。".to_string(),
                 Lang::ZhCn => "heroes.cfg 正被另一个程序写入，等待超时，本次没有写入。请稍后重试。".to_string(),
-                Lang::En => "heroes.cfg is being written by another program and the wait timed out; nothing was written. Try again in a moment.".to_string(),
+                Lang::En => "Another program is writing to heroes.cfg and the wait timed out; nothing was written. Try again in a moment.".to_string(),
                 Lang::Ko => "다른 프로그램이 heroes.cfg를 쓰는 중이라 대기 시간이 초과되었습니다. 이번에는 기록하지 않았습니다. 잠시 후 다시 시도하세요.".to_string(),
                 Lang::Ja => "heroes.cfg は別のプログラムが書き込み中で、待機がタイムアウトしました。今回は書き込んでいません。しばらくしてからやり直してください。".to_string(),
             },
@@ -881,12 +881,12 @@ impl HeroFileError {
                 Lang::ZhTw => format!("{pid} {uid} 是保留值，不是真實球員的 ID，無法加入英雄名單。"),
                 Lang::ZhCn => format!("{pid} {uid} 是保留值，不是真实球员的 ID，无法加入英雄名单。"),
                 Lang::En => format!("{pid} {uid} is a reserved value, not a real player's ID; it cannot be added to the hero list."),
-                Lang::Ko => format!("{pid} {uid}은(는) 예약된 값이며 실제 선수의 ID가 아니므로 히어로 명단에 추가할 수 없습니다."),
-                Lang::Ja => format!("{pid} {uid} は予約値で実在の選手の ID ではないため、ヒーロー名簿に追加できません。"),
+                Lang::Ko => format!("{pid} {uid} 값은 예약된 값이며 실제 선수의 ID가 아니므로 히어로 명단에 추가할 수 없습니다."),
+                Lang::Ja => format!("{pid} {uid} は予約値であり、実在する選手のIDではないため、ヒーロー名簿に追加できません。"),
                 }
             }
             Self::Rejected(errors) => {
-                let details = errors.join("; ");
+                let details = errors.iter().map(|e| e.trim_end_matches('.')).collect::<Vec<_>>().join("; ");
                 match lang {
                     Lang::ZhTw => format!("變更後的英雄設定未通過檢查，沒有寫入：{details}"),
                     Lang::ZhCn => format!("变更后的英雄设置未通过检查，没有写入：{details}"),
@@ -903,8 +903,8 @@ impl HeroFileError {
                 Lang::Ja => format!("ヒーロー名簿は上限の {MAX_HERO_PLAYERS} 人に達しているため、これ以上追加できません。"),
             },
             Self::Conflict => match lang {
-                Lang::ZhTw => "heroes.cfg 在讀取之後被其他程式改過，這次沒有寫入。請重新載入後再儲存。".to_string(),
-                Lang::ZhCn => "heroes.cfg 在读取之后被其他程序改过，本次没有写入。请重新加载后再保存。".to_string(),
+                Lang::ZhTw => "heroes.cfg 在讀取之後被其他程式改過，這次沒有寫入。請重新讀取後再儲存。".to_string(),
+                Lang::ZhCn => "heroes.cfg 在读取后已被其他程序修改，本次没有写入。请重新读取后再保存。".to_string(),
                 Lang::En => "heroes.cfg was changed by another program after it was read; nothing was written. Reload it and save again.".to_string(),
                 Lang::Ko => "heroes.cfg를 읽은 뒤 다른 프로그램이 변경했습니다. 이번에는 기록하지 않았습니다. 다시 불러온 뒤 저장하세요.".to_string(),
                 Lang::Ja => "heroes.cfg は読み込み後に別のプログラムによって変更されました。今回は書き込んでいません。再読み込みしてから保存してください。".to_string(),
@@ -928,7 +928,7 @@ fn msg_read_back_mismatch(lang: Lang) -> String {
         Lang::ZhCn => "序列化后的内容无法原样读回（内部检查）".to_string(),
         Lang::En => "the serialized content does not read back identically (internal check)".to_string(),
         Lang::Ko => "직렬화한 내용을 그대로 다시 읽을 수 없습니다(내부 검사)".to_string(),
-        Lang::Ja => "シリアライズした内容を同一に読み戻せません（内部チェック）".to_string(),
+        Lang::Ja => "シリアライズ結果を同じ内容で読み戻せません（内部チェック）".to_string(),
     }
 }
 
@@ -1806,7 +1806,7 @@ mod tests {
         .message(Lang::En);
         assert_eq!(
             parse,
-            "The existing heroes.cfg has 1 error(s); the file was left untouched. Fix them first: line 1: unknown directive \"bogus\" (expected hero_mode, hero_preset, or hero_player)"
+            "The existing heroes.cfg has 1 error; the file was left untouched. Fix it first: line 1: unknown directive \"bogus\" (expected hero_mode, hero_preset, or hero_player)"
         );
     }
 
@@ -2544,5 +2544,43 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), holder_text, "the lock holder's write was lost");
         assert_eq!(dir.names(), ["heroes.cfg", "heroes.cfg.lock", "heroes.cfg.tmp"], "no .bak");
         assert_eq!(fs::read_to_string(dir.tmp()).unwrap(), STALE_TMP, "a temp file was written");
+    }
+
+    #[test]
+    fn error_messages_handle_english_singular_and_cross_language_terminology() {
+        let one = HeroFileError::ExistingInvalid(HeroFileInvalid::Parse(vec![
+            crate::HeroParseError {
+                line: 2,
+                message: "bad".into(),
+            },
+        ]));
+        let one_en = one.message(Lang::En);
+        assert!(one_en.contains("has 1 error;") && one_en.contains("Fix it first:"), "{one_en}");
+
+        let two = HeroFileError::ExistingInvalid(HeroFileInvalid::Parse(vec![
+            crate::HeroParseError { line: 2, message: "a".into() },
+            crate::HeroParseError { line: 3, message: "b".into() },
+        ]));
+        let two_en = two.message(Lang::En);
+        assert!(two_en.contains("has 2 errors;") && two_en.contains("Fix them first:"), "{two_en}");
+
+        assert!(HeroFileError::Conflict.message(Lang::ZhTw).contains("重新讀取"));
+        assert!(HeroFileError::Conflict.message(Lang::ZhCn).contains("重新读取"));
+
+        let io_err = HeroFileError::Io(HeroFileIoError {
+            step: HeroFileIoStep::Backup,
+            kind: std::io::ErrorKind::PermissionDenied,
+            os_code: Some(5),
+        });
+        assert!(io_err.message(Lang::ZhCn).contains("无法写入备份文件"));
+        assert!(!io_err.message(Lang::Ja).contains("). "));
+        assert!(io_err.message(Lang::Ja).contains("）。"));
+
+        let mut dup = HeroConfig::default();
+        dup.players.push(crate::HeroPlayerEntry::new(0, crate::HeroPresetKind::Showman));
+        dup.players.push(crate::HeroPlayerEntry::new(0, crate::HeroPresetKind::Showman));
+        let rej = HeroFileError::Rejected(dup.validate_lang(Lang::En).errors).message(Lang::En);
+        assert!(!rej.contains(".;"), "{rej}");
+        assert!(rej.contains("; "), "{rej}");
     }
 }

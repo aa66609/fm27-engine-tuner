@@ -1192,7 +1192,7 @@ impl TunerApp {
             let extra = n - 1;
             match lang {
                 Lang::ZhTw => format!("{first}（另有 {extra} 項警示，詳見修改摘要／「套用至 FM27」視窗）"),
-                Lang::ZhCn => format!("{first}（另有 {extra} 项警示，详见修改摘要／「应用至 FM27」窗口）"),
+                Lang::ZhCn => format!("{first}（另有 {extra} 项警示，详见修改摘要／“应用至 FM27”窗口）"),
                 Lang::En => format!("{first} (+{extra} more; see Summary / Apply to FM27)"),
                 Lang::Ko => format!("{first} (외 {extra}건 — 변경 요약/FM27에 적용 창 참고)"),
                 Lang::Ja => format!("{first}（他 {extra} 件・変更要約／「FM27へ反映」画面を参照）"),
@@ -1249,7 +1249,7 @@ impl TunerApp {
                 self.baseline_config = self.config.clone();
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已將目前工作台更新到方案「{pname}」"),
-                    Lang::ZhCn => format!("已将当前工作台更新到方案「{pname}」"),
+                    Lang::ZhCn => format!("已将当前工作台更新到方案“{pname}”"),
                     Lang::En => format!("Updated profile \"{pname}\" with current workbench settings"),
                     Lang::Ko => format!("현재 작업대 설정을 \"{pname}\" 프리셋에 반영했습니다"),
                     Lang::Ja => format!("現在の設定をプリセット「{pname}」へ上書き更新しました"),
@@ -1295,7 +1295,7 @@ impl TunerApp {
                 }
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已刪除方案「{removed_name}」，工作台目前的數值保持不變"),
-                    Lang::ZhCn => format!("已删除方案「{removed_name}」，工作台当前的数值保持不变"),
+                    Lang::ZhCn => format!("已删除方案“{removed_name}”，工作台当前的数值保持不变"),
                     Lang::En => format!("Deleted profile \"{removed_name}\"; current workbench values remain unchanged"),
                     Lang::Ko => format!("프리셋 \"{removed_name}\" 삭제됨 (현재 작업대 설정 유지)"),
                     Lang::Ja => format!("プリセット「{removed_name}」を削除しました（現在の設定は維持されます）"),
@@ -1369,7 +1369,7 @@ impl TunerApp {
             Ok(()) => {
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已匯出分享檔 {fname} · 對方在「匯入設定」選擇此檔案即可"),
-                    Lang::ZhCn => format!("已导出分享档 {fname} · 对方在「导入设置」选择此文件即可"),
+                    Lang::ZhCn => format!("已导出分享档 {fname} · 对方在“导入设置”选择此文件即可"),
                     Lang::En => format!("Exported {fname} — share it for others to load via Import"),
                     Lang::Ko => format!("공유 파일 {fname} 내보내기 완료 (가져오기에서 바로 불러올 수 있음)"),
                     Lang::Ja => format!("共有ファイル {fname} を出力しました（インポートから読み込めます）"),
@@ -1490,7 +1490,7 @@ impl TunerApp {
                     let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
                     let msg = match self.lang {
                         Lang::ZhTw => format!("已套用並存入我的方案「{}」· {scope_lbl} · 目前共 {total} 個方案", saved.name),
-                        Lang::ZhCn => format!("已应用并存入我的方案「{}」· {scope_lbl} · 当前共 {total} 个方案", saved.name),
+                        Lang::ZhCn => format!("已应用并存入我的方案“{}”· {scope_lbl} · 当前共 {total} 个方案", saved.name),
                         Lang::En => format!("Applied & saved \"{}\" · {scope_lbl} ({total} saved total)", saved.name),
                         Lang::Ko => format!("\"{}\" 적용 및 저장됨 · {scope_lbl} (총 {total}개 프리셋)", saved.name),
                         Lang::Ja => format!("「{}」を適用して保存しました · {scope_lbl}（計{total}件）", saved.name),
@@ -1522,8 +1522,8 @@ impl TunerApp {
             let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
             let msg = match self.lang {
                 Lang::ZhTw => format!("已套用匯入設定「{}」：{} 個通道、{} 條規則 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::ZhCn => format!("已应用导入设置「{}」：{} 个通道、{} 条规则 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::En => format!("Applied import \"{}\": {} channels, {} rules · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::ZhCn => format!("已应用导入设置“{}”：{} 个通道、{} 条规则 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                Lang::En => format!("Applied import \"{}\": {} · {scope_lbl}", prev.suggested_name, crate::copy_app::en_channels_rules(prev.channel_count, prev.rule_count)),
                 Lang::Ko => format!("가져온 설정 \"{}\" 적용됨: {}개 채널, {}개 규칙 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
                 Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
             };
@@ -1612,7 +1612,7 @@ impl TunerApp {
         let nm = attr_name(cur_id, self.lang);
         let msg = match self.lang {
             Lang::ZhTw => format!("已將「{nm}」還原為基準設定"),
-            Lang::ZhCn => format!("已将「{nm}」还原为基准设置"),
+            Lang::ZhCn => format!("已将“{nm}”还原为基准设置"),
             Lang::En => format!("Reset \"{nm}\" to baseline"),
             Lang::Ko => format!("\"{nm}\" 속성을 기준 설정으로 복원했습니다"),
             Lang::Ja => format!("「{nm}」を基準設定へ戻しました"),
@@ -1660,7 +1660,7 @@ impl TunerApp {
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已匯出 levers.cfg：{ch} 個通道、{ru} 條規則"),
                     Lang::ZhCn => format!("已导出 levers.cfg：{ch} 个通道、{ru} 条规则"),
-                    Lang::En => format!("Exported levers.cfg: {ch} channels, {ru} rules"),
+                    Lang::En => format!("Exported levers.cfg: {}", crate::copy_app::en_channels_rules(ch, ru)),
                     Lang::Ko => format!("levers.cfg 내보내기 완료: {ch}개 채널, {ru}개 규칙"),
                     Lang::Ja => format!("levers.cfg を出力しました：{ch}ch・{ru}ルール"),
                 };
@@ -1807,7 +1807,7 @@ impl TunerApp {
                 if outcome.skipped_locked_dlls {
                     let msg = self.t(
                         "已更新 levers.cfg（比賽間熱重載生效），但舊版引擎外掛 DLL 正被執行中的 FM27 鎖定或為唯讀而未覆寫；請關閉 FM27 後再次「套用至 FM27」以更新 DLL",
-                        "已更新 levers.cfg（比赛间热重载生效），但旧版引擎插件 DLL 正被运行中的 FM27 锁定或为只读而未覆写；请关闭 FM27 后再次「应用至 FM27」以更新 DLL",
+                        "已更新 levers.cfg（比赛间热重载生效），但旧版引擎插件 DLL 正被运行中的 FM27 锁定或为只读而未覆写；请关闭 FM27 后再次“应用至 FM27”以更新 DLL",
                         "Updated levers.cfg (hot-reload active), but the existing Match Plugin DLL(s) are locked by a running FM27 process or read-only. Close FM27 and run Apply to FM27 again to update the DLLs.",
                         "levers.cfg는 업데이트되었습니다(핫 리로드 반영). 다만 기존 매치 플러그인 DLL이 실행 중인 FM27에 잠겨 있거나 읽기 전용이라 덮어쓰지 못했습니다. FM27 종료 후 다시 'FM27에 적용'을 실행하세요.",
                         "levers.cfg は更新されました（ホットリロード有効）が、既存の試合プラグイン DLL が起動中の FM27 によりロック中または読み取り専用のため未更新です。FM27 終了後に再度「FM27へ反映」を実行してください。",
@@ -1868,7 +1868,7 @@ impl TunerApp {
         if !self.mod_status.has_plugin_dlls() {
             let msg = self.t(
                 "此原始碼開發建置未內嵌引擎外掛 DLL，無法打包完整 Mod .zip（請先以 scripts/build-release.ps1 建置，或改用「匯出 levers.cfg」）",
-                "此源码开发构建未内嵌引擎插件 DLL，无法打包完整 Mod .zip（请先以 scripts/build-release.ps1 构建，或改用「导出 levers.cfg」）",
+                "此源码开发构建未内嵌引擎插件 DLL，无法打包完整 Mod .zip（请先以 scripts/build-release.ps1 构建，或改用“导出 levers.cfg”）",
                 "Match Plugin DLLs are not bundled in this source-only build. Run scripts/build-release.ps1 (or --features bundle-plugin) to package a full Mod .zip, or use Export levers.cfg.",
                 "이 개발 빌드에는 매치 플러그인 DLL이 포함되어 있지 않아 Mod .zip을 생성할 수 없습니다 (scripts/build-release.ps1로 빌드하거나 levers.cfg 내보내기 사용).",
                 "この開発ビルドには試合プラグイン DLL が同梱されていないため Mod .zip を作成できません（scripts/build-release.ps1 でビルドするか levers.cfg 出力を使用）。",
@@ -2226,7 +2226,7 @@ impl TunerApp {
             match self.lang {
                 Lang::ZhTw => format!("{} 項", ids.len()),
                 Lang::ZhCn => format!("{} 项", ids.len()),
-                Lang::En => format!("{} items", ids.len()),
+                Lang::En => format!("{} {}", ids.len(), if ids.len() == 1 { "item" } else { "items" }),
                 Lang::Ko => format!("{}개", ids.len()),
                 Lang::Ja => format!("{}件", ids.len()),
             }
@@ -2969,7 +2969,7 @@ impl TunerApp {
             let mv = fmt_minus_int(t.mod_val);
             cap.push_str(&match self.lang {
                 Lang::ZhTw => format!(" 改後值 {mv} 進入模組負值區抵銷原版保底。"),
-                Lang::ZhCn => format!(" 改后值 {mv} 进入模组负值区抵消原版保底。"),
+                Lang::ZhCn => format!(" 改后值 {mv} 进入 Mod 负值区抵消原版保底。"),
                 Lang::En => format!(" Modded raw {mv} enters the Mod Negative Zone to offset vanilla's floor."),
                 Lang::Ko => format!(" 모드 원값 {mv}가 모드 음수 구간에 들어가 원판 하한 보정을 상쇄합니다."),
                 Lang::Ja => format!(" 変更値 {mv} がMod負値領域に入り原版の底上げを相殺します。"),
@@ -2979,7 +2979,7 @@ impl TunerApp {
             let mv = fmt_minus_int(t.mod_val);
             cap.push_str(&match self.lang {
                 Lang::ZhTw => format!(" 模組輸出 {mv} 超過 100，FM 27.2.0 比賽引擎會先截斷至 100 再換算（超出部分僅在疲勞／非慣用位置扣分時緩衝）。"),
-                Lang::ZhCn => format!(" 模组输出 {mv} 超过 100，FM 27.2.0 比赛引擎会先截断至 100 再换算（超出部分仅在疲劳／非惯用位置扣分时缓冲）。"),
+                Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100，FM 27.2.0 比赛引擎会先截断至 100 再换算（超出部分仅在疲劳／非惯用位置扣分时缓冲）。"),
                 Lang::En => format!(" Modded raw {mv} exceeds 100: FM 27.2.0 caps non-foot values at 100 before curves (excess only buffers fatigue or out-of-position penalties)."),
                 Lang::Ko => format!(" 모드 원값 {mv}가 100을 초과해 FM 27.2.0 매치 엔진이 환산 전 100으로 제한합니다 (초과분은 피로/비주포지션 페널티 완충에만 작용)."),
                 Lang::Ja => format!(" 変更値 {mv} は100超過のため、FM 27.2.0 の試合エンジンが換算前に100へ制限します（超過分は疲労や適正外ペナルティの緩衝のみ）。"),
@@ -3077,7 +3077,7 @@ impl TunerApp {
                         cx,
                     ))
                     .child(self.render_pipe_col_h(
-                        self.t("模組調整後", "模组调整后", "Modded Raw", "모드 조정", "Mod調整後"),
+                        self.t("模組調整後", "Mod 调整后", "Modded Raw", "모드 조정", "Mod調整後"),
                         &remap_sub,
                         None,
                         cx,
@@ -3827,7 +3827,7 @@ impl TunerApp {
                     .when((balanced_a - 1.0).abs() > 0.005, |d| {
                         d.child(self.render_snap_btn(
                             "snap-balanced",
-                            self.t("均衡預設", "均衡默认", "Balanced", "권장값", "推奨値"),
+                            self.t("均衡預設", "均衡预设", "Balanced", "권장값", "推奨値"),
                             balanced_a,
                             cx,
                         ))
@@ -3978,7 +3978,7 @@ impl TunerApp {
                             .text_color(c(tok::MUTED))
                             .child(self.t(
                                 "此屬性目前不參與任何融合；可直接調整左側差距倍率，或點右上「+ 新增來源」建立自訂融合。",
-                                "此属性当前不参与任何融合；可直接调整左侧差距倍率，或点右上「+ 新增来源」建立自订融合。",
+                                "此属性当前不参与任何融合；可直接调整左侧差距倍率，或点右上“+ 新增来源”建立自定义融合。",
                                 "Not part of any mix yet; adjust the Gap slider on the left or click \"+ Add Source\" to blend attributes.",
                                 "아직 연계가 설정되지 않았습니다. 왼쪽 배율을 조정하거나 \"+ 소스 추가\"로 연계를 만드세요.",
                                 "現在ブレンドには未参加です。左の倍率を調整するか右上の「+ 連動元を追加」で連動を作成できます。",

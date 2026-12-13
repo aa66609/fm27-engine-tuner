@@ -658,8 +658,8 @@ fn removing_this_player_closes_immediately_and_preserves_other_warnings() {
 #[test]
 fn field_names_and_sources_use_five_languages() {
     for (lang, preset, custom, pack) in [
-        (Lang::ZhTw, "跟隨預設", "已自訂", "跟隨組合（森巴）"),
-        (Lang::ZhCn, "跟随默认", "已自定义", "跟随组合（桑巴）"),
+        (Lang::ZhTw, "跟隨預設", "已自訂", "跟隨組合（桑巴）"),
+        (Lang::ZhCn, "跟随预设", "已自定义", "跟随组合（桑巴）"),
         (Lang::En, "Preset", "Custom", "From pack (Samba)"),
         (Lang::Ko, "프리셋", "사용자 지정", "특성 묶음 사용 (삼바)"),
         (Lang::Ja, "プリセット", "カスタム", "特性パック（サンバ）"),
@@ -673,8 +673,8 @@ fn field_names_and_sources_use_five_languages() {
             assert!(!name.contains('{'));
         }
     }
-    assert_eq!(F::Drib.label(Lang::En), "Live Drib Floor");
-    assert_eq!(F::Ft.label(Lang::En), "Live Touch Floor");
+    assert_eq!(F::Drib.label(Lang::En), "Live Dribbling Floor");
+    assert_eq!(F::Ft.label(Lang::En), "Live First Touch Floor");
     assert_eq!(F::Archetype.label(Lang::Ja), "特性パック");
     assert_eq!(F::Archetype.label(Lang::Ko), "특성 묶음");
     assert_eq!(S::Pack(Street).label(Lang::ZhCn), "跟随组合（街头）");
@@ -723,7 +723,7 @@ fn range_guidance_and_skipped_fields_use_readable_names() {
     assert!(
         toast
             .message(Lang::En)
-            .contains("Base Flair Floor, Live Flair Band, Live Drib Floor, Live Touch Floor")
+            .contains("Base Flair Floor, Live Flair Band, Live Dribbling Floor, Live First Touch Floor")
     );
 }
 

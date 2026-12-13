@@ -115,7 +115,7 @@ fn drawer_and_rail_use_shared_names() {
     }
     assert_eq!(
         fill(StyleHint, Lang::En, &[]),
-        "Replaces the preset's player traits (Preset = follow the preset)"
+        "Replaces the preset's player traits (Preset = follow the preset)."
     );
     assert_eq!(
         fill(StyleHint, Lang::ZhTw, &[]),
@@ -164,7 +164,7 @@ fn summaries_distinguish_each_operation_and_list_all_tuned_fields() {
         (
             Edit::Tune(draft),
             "微調 · 球員 ID 7 · 才華臨場區間、盤帶臨場下限",
-            "Tune · Player ID 7 · Live Flair Band, Live Drib Floor",
+            "Tune · Player ID 7 · Live Flair Band, Live Dribbling Floor",
         ),
     ];
     for (edit, tw, en) in cases {
@@ -228,4 +228,27 @@ fn preset_cards_follow_custom_numbers_traits_and_active_boosts() {
     assert!(!plain.contains('%'));
     assert!(plain.contains("Rare Boost Off"), "{plain}");
     assert!(plain.contains("Player Traits Off"), "{plain}");
+}
+
+#[test]
+fn v23_hero_strings_enforce_mainland_fm_terms_and_five_lang_consistency() {
+    assert_eq!(text(Inherit, Lang::ZhCn), "跟随预设");
+    assert_eq!(text(BackToPreset, Lang::ZhCn), "改回预设");
+    assert_eq!(text(Samba, Lang::ZhTw), "桑巴");
+    assert_eq!(text(SaveOverrides, Lang::En), "Save changes");
+    assert_eq!(text(DribFloor, Lang::En), "Live Dribbling Floor");
+    assert_eq!(text(TouchFloor, Lang::En), "Live First Touch Floor");
+    assert_eq!(text(FlairBand, Lang::Ja), "試合中直観力の範囲");
+    assert!(fill(MatchChangeNote, Lang::ZhTw, &[]).contains("重放"));
+    assert!(fill(MatchChangeNote, Lang::Ko, &[]).contains("다시 보기"));
+    assert!(text(ConflictReloaded, Lang::ZhTw).contains("重新讀取"));
+    assert!(text(ConflictReloaded, Lang::ZhCn).contains("重新读取"));
+    assert!(!text(InvalidLead, Lang::ZhTw).contains("讀得到，但格式有誤，無法讀取"));
+    assert!(!text(ConflictContext, Lang::Ko).contains("서랍"));
+    assert!(!text(ConflictContext, Lang::Ja).contains("ドロワー"));
+    for &key in super::ALL {
+        assert!(!text(key, Lang::ZhCn).contains('「') && !text(key, Lang::ZhCn).contains('」'), "{key:?}");
+        assert!(!text(key, Lang::Ja).contains("フォルダー"), "{key:?}");
+        assert!(!text(key, Lang::Ko).contains("사용자 설정"), "{key:?}");
+    }
 }
