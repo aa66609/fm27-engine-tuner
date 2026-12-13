@@ -788,3 +788,68 @@ fn post_deploy_read_depends_on_folder_creation_even_on_dll_failure() {
     assert_eq!(desk.file(), &DeskFile::Missing);
     assert!(!f.heroes.exists());
 }
+
+#[test]
+fn deploy_and_zip_include_optional_panel_dll_without_touching_heroes() {
+    let f = Fixture::new();
+    f.install(b"hero_mode on\nhero_player 77 showman\n");
+    let panel_src = f.root.join("source").join(REL_PANEL_DLL);
+    fs::write(&panel_src, b"MZ-panel-dll-payload").unwrap();
+
+    let cfg = LeverConfig::balanced().serialize();
+    let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
+    assert!(out.wrote_dlls);
+    assert!(out.plugin_installed);
+    assert_eq!(
+        fs::read(out.plugin_dir.join(FILE_PANEL_DLL)).unwrap(),
+        b"MZ-panel-dll-payload"
+    );
+    assert_eq!(
+        fs::read(&f.heroes).unwrap(),
+        b"hero_mode on\nhero_player 77 showman\n"
+    );
+
+    let (summary, _) = package_mod_zip(&f.origin, &cfg, &f.out, Some(&f.heroes), Lang::En).unwrap();
+    assert_eq!(summary.entry_count, 7);
+    let mut zip = ZipArchive::new(File::open(&f.out).unwrap()).unwrap();
+    let mut names = Vec::new();
+    for i in 0..zip.len() {
+        names.push(zip.by_index(i).unwrap().name().to_string());
+    }
+    assert!(names.iter().any(|n| n == REL_PANEL_DLL));
+    assert!(names.iter().any(|n| n == REL_HEROES_IMPORT));
+    assert!(names.iter().any(|n| n == REL_CSHARP_DLL));
+    assert!(names.iter().any(|n| n == REL_NATIVE_DLL));
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_existing_two_dll_install_hot_reloads_levers_with_optional_panel_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let f = Fixture::new();
+    let plugin = f.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join(FILE_CSHARP_DLL), b"OLD_LOADER").unwrap();
+    fs::write(plugin.join(FILE_NATIVE_DLL), b"OLD_HOOK").unwrap();
+    fs::write(plugin.join(FILE_LEVERS_CFG), LeverConfig::balanced().serialize()).unwrap();
+    f.install(b"hero_mode on\nhero_player 77 showman\n");
+
+    let panel_src = f.root.join("source").join(REL_PANEL_DLL);
+    fs::write(&panel_src, b"MZ-panel-dll-payload").unwrap();
+
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1)
+        .open(plugin.join(FILE_NATIVE_DLL))
+        .unwrap();
+
+    let next_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+    let out = deploy_to_fm27_folder(&f.origin, &next_cfg, &f.game).unwrap();
+    assert!(out.skipped_locked_dlls);
+    assert!(!out.wrote_dlls);
+    assert!(out.plugin_installed);
+    assert!(!plugin.join(FILE_PANEL_DLL).exists());
+    assert_eq!(fs::read_to_string(plugin.join(FILE_LEVERS_CFG)).unwrap(), next_cfg);
+    assert_eq!(fs::read(&f.heroes).unwrap(), b"hero_mode on\nhero_player 77 showman\n");
+}

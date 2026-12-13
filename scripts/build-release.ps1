@@ -11,6 +11,7 @@
 
     Outputs:
       - target/plugin-stage/FM27EngineTuner.dll
+      - target/plugin-stage/FM27EngineTuner.Panel.dll
       - target/plugin-stage/fm27_engine_hook.dll
       - target/plugin-stage/levers.cfg
       - dist/fm27-engine-tuner.exe
@@ -35,13 +36,15 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+. ([System.IO.Path]::Combine($PSScriptRoot, "build-panel.ps1"))
+
 function Invoke-Checked {
     param(
         [Parameter(Mandatory = $true)][string]$Exe,
         [Parameter(Mandatory = $true)][string[]]$Arguments
     )
     Write-Host ">>> $Exe $($Arguments -join ' ')" -ForegroundColor Cyan
-    & $Exe @Arguments
+    & $Exe @Arguments | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($Arguments -join ' ')"
     }
@@ -74,11 +77,13 @@ function Assert-PeBinary {
 function Assert-NoPrivatePathLeak {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)][string]$Label,
+        [string[]]$ExtraNeedles = @()
     )
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     $latin1 = [System.Text.Encoding]::GetEncoding(28591)
     $asciiText = $latin1.GetString($bytes)
+    $utf8Text = [System.Text.Encoding]::UTF8.GetString($bytes)
     $evenLen = $bytes.Length - ($bytes.Length % 2)
     $utf16Even = if ($evenLen -ge 2) { [System.Text.Encoding]::Unicode.GetString($bytes, 0, $evenLen) } else { "" }
     $oddLen = if ($bytes.Length -gt 2) { ($bytes.Length - 1) - (($bytes.Length - 1) % 2) } else { 0 }
@@ -89,6 +94,12 @@ function Assert-NoPrivatePathLeak {
         $needles.Add($env:USERPROFILE)
         $needles.Add($env:USERPROFILE.Replace('\', '/'))
     }
+    foreach ($extra in $ExtraNeedles) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            $needles.Add($extra)
+            $needles.Add($extra.Replace('\', '/'))
+        }
+    }
     $needles.Add("C:\Users\")
     $needles.Add("C:/Users/")
 
@@ -96,8 +107,9 @@ function Assert-NoPrivatePathLeak {
         if ([string]::IsNullOrWhiteSpace($needle)) {
             continue
         }
-        if ($asciiText.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw "Privacy hygiene check FAILED ($Label): found ASCII path leak matching '$needle' in $Path"
+        if ($asciiText.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $utf8Text.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "Privacy hygiene check FAILED ($Label): found ASCII/UTF-8 path leak matching '$needle' in $Path"
         }
         if ($utf16Even.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
             $utf16Odd.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -126,82 +138,32 @@ function Assert-VersionsMatch {
             throw "Version mismatch: -Version '$ExpectedVersion' does not match $toml ('$found'). Bump crate versions before tagging."
         }
     }
-    $pluginCs = [System.IO.Path]::Combine($RepoRoot, "plugin", "Plugin.cs")
-    $pm = Select-String -Path $pluginCs -Pattern 'PluginVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
-    if ($null -eq $pm) {
-        throw "Could not read PluginVersion from $pluginCs"
-    }
-    $csVer = $pm.Matches[0].Groups[1].Value
-    if ($csVer -ne $ExpectedVersion) {
-        throw "Version mismatch: -Version '$ExpectedVersion' does not match plugin/Plugin.cs PluginVersion ('$csVer')."
-    }
-}
-
-function Test-HasDotnetSdk {
-    if ($null -eq (Get-Command "dotnet" -ErrorAction SilentlyContinue)) {
-        return $false
-    }
-    $sdks = @(& dotnet --list-sdks 2>$null)
-    if ($LASTEXITCODE -ne 0) {
-        return $false
-    }
-    foreach ($line in $sdks) {
-        if (-not [string]::IsNullOrWhiteSpace([string]$line)) {
-            return $true
+    foreach ($csPath in @(
+        [System.IO.Path]::Combine($RepoRoot, "plugin", "Plugin.cs"),
+        [System.IO.Path]::Combine($RepoRoot, "plugin-panel", "PanelPlugin.cs")
+    )) {
+        $pm = Select-String -Path $csPath -Pattern 'PluginVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($null -eq $pm) {
+            throw "Could not read PluginVersion from $csPath"
+        }
+        $csVer = $pm.Matches[0].Groups[1].Value
+        if ($csVer -ne $ExpectedVersion) {
+            throw "Version mismatch: -Version '$ExpectedVersion' does not match $csPath PluginVersion ('$csVer')."
         }
     }
-    return $false
-}
-
-function Find-RoslynCsc {
-    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
-        $found = @(& $vswhere -all -products * -find "MSBuild\**\Roslyn\csc.exe" 2>$null)
-        foreach ($cand in $found) {
-            $trimmed = ([string]$cand).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
-                if (Test-Path -LiteralPath $trimmed -PathType Leaf) {
-                    return $trimmed
-                }
-            }
+    foreach ($csproj in @(
+        [System.IO.Path]::Combine($RepoRoot, "plugin", "FM27EngineTuner.Plugin.csproj"),
+        [System.IO.Path]::Combine($RepoRoot, "plugin-panel", "FM27EngineTuner.Panel.csproj")
+    )) {
+        $cm = Select-String -Path $csproj -Pattern '<Version>([^<]+)</Version>' | Select-Object -First 1
+        if ($null -eq $cm) {
+            throw "Could not read <Version> from $csproj"
+        }
+        $projVer = $cm.Matches[0].Groups[1].Value
+        if ($projVer -ne $ExpectedVersion) {
+            throw "Version mismatch: -Version '$ExpectedVersion' does not match $csproj <Version> ('$projVer')."
         }
     }
-
-    $patterns = @(
-        "C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\*\Bin\Roslyn\csc.exe",
-        "C:\Program Files (x86)\Microsoft Visual Studio\*\*\MSBuild\*\Bin\Roslyn\csc.exe"
-    )
-    foreach ($pat in $patterns) {
-        $matches = @(Get-Item -Path $pat -ErrorAction SilentlyContinue | Sort-Object -Property FullName -Descending)
-        if ($matches.Count -gt 0) {
-            return $matches[0].FullName
-        }
-    }
-    return $null
-}
-
-function Get-Fm27CscReferencePaths {
-    param(
-        [Parameter(Mandatory = $true)][string]$GameDir
-    )
-    $relRefs = @(
-        @("dotnet", "System.Private.CoreLib.dll"),
-        @("dotnet", "System.Runtime.dll"),
-        @("dotnet", "System.Runtime.InteropServices.dll"),
-        @("dotnet", "netstandard.dll"),
-        @("BepInEx", "core", "BepInEx.Core.dll"),
-        @("BepInEx", "core", "BepInEx.Unity.IL2CPP.dll"),
-        @("BepInEx", "core", "BepInEx.Unity.Common.dll")
-    )
-    $resolved = New-Object System.Collections.Generic.List[string]
-    foreach ($parts in $relRefs) {
-        $full = $GameDir
-        foreach ($p in $parts) {
-            $full = Join-Path $full $p
-        }
-        $resolved.Add($full)
-    }
-    return $resolved.ToArray()
 }
 
 function Test-ValidFm27BepInExDir {
@@ -393,9 +355,7 @@ $CleanVersion = $Version.Trim().TrimStart('v', 'V')
 if ([string]::IsNullOrWhiteSpace($CleanVersion)) {
     throw "Invalid Version parameter: '$Version'"
 }
-if ($VersionExplicit) {
-    Assert-VersionsMatch -RepoRoot $RepoRoot -ExpectedVersion $CleanVersion
-}
+Assert-VersionsMatch -RepoRoot $RepoRoot -ExpectedVersion $CleanVersion
 
 if ($null -eq (Get-Command "cargo" -ErrorAction SilentlyContinue)) {
     throw "'cargo' not found on PATH. Install the Rust MSVC toolchain first."
@@ -404,6 +364,8 @@ if ($null -eq (Get-Command "cargo" -ErrorAction SilentlyContinue)) {
 $PrevRustflags = $env:RUSTFLAGS
 $PrevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
 $PrevCargoTargetDir = $env:CARGO_TARGET_DIR
+$PrevRequirePanel = $env:FM27_REQUIRE_PANEL_DLL
+$ResolvedFm27Dir = $null
 
 Push-Location $RepoRoot
 try {
@@ -440,9 +402,14 @@ try {
     $PluginDir = [System.IO.Path]::Combine($RepoRoot, "plugin")
     $PluginProj = [System.IO.Path]::Combine($PluginDir, "FM27EngineTuner.Plugin.csproj")
     $CSharpDll = [System.IO.Path]::Combine($PluginDir, "bin", "Release", "net6.0", "FM27EngineTuner.dll")
+    $PanelDll = [System.IO.Path]::Combine($RepoRoot, "plugin-panel", "bin", "Release", "net6.0", "FM27EngineTuner.Panel.dll")
 
-    # 1. Build C# BepInEx 6 IL2CPP loader in Release (prefer dotnet SDK; fallback to VS Roslyn csc.exe)
-    if (Test-HasDotnetSdk) {
+    $HasDotnetSdk = Test-HasDotnetSdk
+    $ResolvedFm27Dir = Find-Fm27BepInExDir -ExplicitDir $Fm27Dir
+    $CscExe = $null
+
+    # 1. Build C# BepInEx 6 loader + daily-screen Hero Panel in Release (prefer dotnet SDK; fallback to VS Roslyn csc.exe)
+    if ($HasDotnetSdk) {
         if (-not (Test-Path -LiteralPath $PluginProj -PathType Leaf)) {
             throw "C# plugin project not found: $PluginProj"
         }
@@ -462,45 +429,17 @@ try {
         if ([string]::IsNullOrWhiteSpace($CscExe)) {
             throw "Neither a .NET SDK nor Visual Studio Roslyn csc.exe was found. Install .NET 8 SDK (recommended) or VS 2022 Build Tools."
         }
-        $ResolvedFm27Dir = Find-Fm27BepInExDir -ExplicitDir $Fm27Dir
         if ([string]::IsNullOrWhiteSpace($ResolvedFm27Dir)) {
             throw "No local .NET SDK is installed and FM27 with BepInEx 6 could not be auto-detected for csc.exe fallback. Install .NET 8 SDK or pass -Fm27Dir <path>."
         }
         Write-Host "    Using Roslyn compiler: $CscExe" -ForegroundColor DarkGray
         Write-Host "    Using FM27 references: $ResolvedFm27Dir" -ForegroundColor DarkGray
-
-        $CsFiles = @(Get-ChildItem -LiteralPath $PluginDir -Filter "*.cs" -File | ForEach-Object { $_.FullName })
-        if ($CsFiles.Count -eq 0) {
-            throw "No C# source files found in $PluginDir"
-        }
-        $CSharpOutDir = Split-Path -Parent $CSharpDll
-        New-Item -ItemType Directory -Force -Path $CSharpOutDir | Out-Null
-
-        $cscArgs = New-Object System.Collections.Generic.List[string]
-        foreach ($flag in @(
-            "/nologo",
-            "/target:library",
-            "/nostdlib+",
-            "/noconfig",
-            "/langversion:latest",
-            "/optimize+",
-            "/deterministic+",
-            "/debug-",
-            "/unsafe+",
-            "/warnaserror+",
-            "/out:$CSharpDll"
-        )) {
-            $cscArgs.Add($flag)
-        }
-        foreach ($refDll in (Get-Fm27CscReferencePaths -GameDir $ResolvedFm27Dir)) {
-            $cscArgs.Add("/reference:$refDll")
-        }
-        foreach ($srcFile in $CsFiles) {
-            $cscArgs.Add($srcFile)
-        }
-        Invoke-Checked -Exe $CscExe -Arguments $cscArgs.ToArray()
+        $loaderRefs = Get-Fm27CscReferencePaths -GameDir $ResolvedFm27Dir
+        Invoke-RoslynLibraryBuild -CscExe $CscExe -RepoRoot $RepoRoot -GameDir $ResolvedFm27Dir -SourceDir $PluginDir -OutDll $CSharpDll -RefPaths $loaderRefs
     }
     Assert-PeBinary -Path $CSharpDll -Label "FM27EngineTuner.dll"
+
+    $PanelBuilt = Build-OptionalHeroPanelDll -RepoRoot $RepoRoot -GameDir $ResolvedFm27Dir -HasDotnetSdk $HasDotnetSdk -CscExe $CscExe -OutDll $PanelDll
 
     # 2. Build Rust x64 native hook DLL in Release
     Write-Host "`n[2/6] Building Rust x64 native hook (fm27_engine_hook.dll)..." -ForegroundColor Green
@@ -509,17 +448,25 @@ try {
     $NativeDll = [System.IO.Path]::Combine($TargetRoot, "release", "fm27_engine_hook.dll")
     Assert-PeBinary -Path $NativeDll -Label "fm27_engine_hook.dll"
 
-    # 3. Stage both DLLs into <target>/plugin-stage/
+    # 3. Stage plugin DLLs into <target>/plugin-stage/
     Write-Host "`n[3/6] Staging plugin DLLs into $TargetRoot\plugin-stage\..." -ForegroundColor Green
     $StageDir = [System.IO.Path]::Combine($TargetRoot, "plugin-stage")
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
     $StagedCSharpDll = [System.IO.Path]::Combine($StageDir, "FM27EngineTuner.dll")
+    $StagedPanelDll = [System.IO.Path]::Combine($StageDir, "FM27EngineTuner.Panel.dll")
     $StagedNativeDll = [System.IO.Path]::Combine($StageDir, "fm27_engine_hook.dll")
     Copy-Item -Force -LiteralPath $CSharpDll -Destination $StagedCSharpDll
     Copy-Item -Force -LiteralPath $NativeDll -Destination $StagedNativeDll
     Assert-PeBinary -Path $StagedCSharpDll -Label "staged FM27EngineTuner.dll"
     Assert-PeBinary -Path $StagedNativeDll -Label "staged fm27_engine_hook.dll"
+    if ($PanelBuilt) {
+        Copy-Item -Force -LiteralPath $PanelDll -Destination $StagedPanelDll
+        Assert-PeBinary -Path $StagedPanelDll -Label "staged FM27EngineTuner.Panel.dll"
+        $env:FM27_REQUIRE_PANEL_DLL = "1"
+    } elseif (Test-Path -LiteralPath $StagedPanelDll) {
+        Remove-Item -Force -LiteralPath $StagedPanelDll
+    }
 
     # 4. Build GPUI GUI workbench with bundled open-source DLLs
     Write-Host "`n[4/6] Building bundled GPUI workbench (fm27-engine-tuner.exe)..." -ForegroundColor Green
@@ -537,10 +484,17 @@ try {
     Copy-Item -Force -LiteralPath $GuiExeSrc -Destination $GuiExeDist
     Assert-PeBinary -Path $GuiExeDist -Label "dist/fm27-engine-tuner.exe"
 
-    # Verify zero local build-user path leaks across all shipped binaries
-    Assert-NoPrivatePathLeak -Path $GuiExeDist -Label "dist/fm27-engine-tuner.exe"
-    Assert-NoPrivatePathLeak -Path $StagedNativeDll -Label "staged fm27_engine_hook.dll"
-    Assert-NoPrivatePathLeak -Path $StagedCSharpDll -Label "staged FM27EngineTuner.dll"
+    # Verify zero local build-user or FM27 path leaks across all shipped binaries
+    $ExtraPrivacyNeedles = @()
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedFm27Dir)) {
+        $ExtraPrivacyNeedles += $ResolvedFm27Dir
+    }
+    Assert-NoPrivatePathLeak -Path $GuiExeDist -Label "dist/fm27-engine-tuner.exe" -ExtraNeedles $ExtraPrivacyNeedles
+    Assert-NoPrivatePathLeak -Path $StagedNativeDll -Label "staged fm27_engine_hook.dll" -ExtraNeedles $ExtraPrivacyNeedles
+    Assert-NoPrivatePathLeak -Path $StagedCSharpDll -Label "staged FM27EngineTuner.dll" -ExtraNeedles $ExtraPrivacyNeedles
+    if ($PanelBuilt) {
+        Assert-NoPrivatePathLeak -Path $StagedPanelDll -Label "staged FM27EngineTuner.Panel.dll" -ExtraNeedles $ExtraPrivacyNeedles
+    }
 
     # Extract canonical Balanced levers.cfg verbatim from crates/core/src/presets.rs (UTF-8 without BOM, LF)
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -566,13 +520,15 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-    $ZipEntries = @(
-        @{ Source = $StagedCSharpDll; Entry = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll" },
-        @{ Source = $StagedNativeDll; Entry = "BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll" },
-        @{ Source = $StagedLeversCfg; Entry = "BepInEx/plugins/FM27EngineTuner/levers.cfg" },
-        @{ Source = $ReadmePath;      Entry = "README.md" },
-        @{ Source = $LicensePath;     Entry = "LICENSE" }
-    )
+    $ZipEntries = New-Object System.Collections.Generic.List[hashtable]
+    $ZipEntries.Add(@{ Source = $StagedCSharpDll; Entry = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll" })
+    if ($PanelBuilt) {
+        $ZipEntries.Add(@{ Source = $StagedPanelDll; Entry = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.Panel.dll" })
+    }
+    $ZipEntries.Add(@{ Source = $StagedNativeDll; Entry = "BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll" })
+    $ZipEntries.Add(@{ Source = $StagedLeversCfg; Entry = "BepInEx/plugins/FM27EngineTuner/levers.cfg" })
+    $ZipEntries.Add(@{ Source = $ReadmePath;      Entry = "README.md" })
+    $ZipEntries.Add(@{ Source = $LicensePath;     Entry = "LICENSE" })
 
     $archive = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -640,6 +596,11 @@ try {
         Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     } else {
         $env:CARGO_TARGET_DIR = $PrevCargoTargetDir
+    }
+    if ($null -eq $PrevRequirePanel) {
+        Remove-Item Env:FM27_REQUIRE_PANEL_DLL -ErrorAction SilentlyContinue
+    } else {
+        $env:FM27_REQUIRE_PANEL_DLL = $PrevRequirePanel
     }
     Pop-Location
 }

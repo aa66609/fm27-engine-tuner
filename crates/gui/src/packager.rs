@@ -14,11 +14,13 @@ include!(concat!(env!("OUT_DIR"), "/bundled_plugin.rs"));
 
 pub const PLUGIN_DIR_NAME: &str = "FM27EngineTuner";
 pub const FILE_CSHARP_DLL: &str = "FM27EngineTuner.dll";
+pub const FILE_PANEL_DLL: &str = "FM27EngineTuner.Panel.dll";
 pub const FILE_LEVERS_CFG: &str = "levers.cfg";
 #[allow(dead_code)]
 pub const FILE_LOG_NAME: &str = "FM27EngineTuner.log";
 
 pub const REL_CSHARP_DLL: &str = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll";
+pub const REL_PANEL_DLL: &str = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.Panel.dll";
 pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll";
 pub const REL_LEVERS_CFG: &str = "BepInEx/plugins/FM27EngineTuner/levers.cfg";
 pub const REL_README_MD: &str = "README.md";
@@ -61,45 +63,20 @@ impl ModSourceStatus {
     /// Default status backed by workspace docs and (when bundled) self-owned plugin DLLs.
     pub fn embedded(current_cfg_bytes: usize) -> Self {
         let plugin_len = BUNDLED_PLUGIN_DLL.map(|b| b.len() as u64).unwrap_or(0);
+        let panel_len = BUNDLED_PANEL_DLL.map(|b| b.len() as u64).unwrap_or(0);
         let hook_len = BUNDLED_HOOK_DLL.map(|b| b.len() as u64).unwrap_or(0);
+        let row = |rel_path, required, exists, embedded, bytes| BundleFileStatus {
+            rel_path, required, exists, embedded, bytes,
+        };
         Self {
             origin: ModAssetOrigin::Embedded,
             files: vec![
-                BundleFileStatus {
-                    rel_path: REL_CSHARP_DLL,
-                    required: true,
-                    exists: BUNDLED_PLUGIN_DLL.is_some(),
-                    embedded: BUNDLED_PLUGIN_DLL.is_some(),
-                    bytes: plugin_len,
-                },
-                BundleFileStatus {
-                    rel_path: REL_NATIVE_DLL,
-                    required: true,
-                    exists: BUNDLED_HOOK_DLL.is_some(),
-                    embedded: BUNDLED_HOOK_DLL.is_some(),
-                    bytes: hook_len,
-                },
-                BundleFileStatus {
-                    rel_path: REL_LEVERS_CFG,
-                    required: false,
-                    exists: true,
-                    embedded: true,
-                    bytes: current_cfg_bytes as u64,
-                },
-                BundleFileStatus {
-                    rel_path: REL_README_MD,
-                    required: false,
-                    exists: true,
-                    embedded: true,
-                    bytes: BUNDLED_README_MD.len() as u64,
-                },
-                BundleFileStatus {
-                    rel_path: REL_LICENSE,
-                    required: false,
-                    exists: true,
-                    embedded: true,
-                    bytes: BUNDLED_LICENSE_TXT.len() as u64,
-                },
+                row(REL_CSHARP_DLL, true, BUNDLED_PLUGIN_DLL.is_some(), BUNDLED_PLUGIN_DLL.is_some(), plugin_len),
+                row(REL_PANEL_DLL, false, BUNDLED_PANEL_DLL.is_some(), BUNDLED_PANEL_DLL.is_some(), panel_len),
+                row(REL_NATIVE_DLL, true, BUNDLED_HOOK_DLL.is_some(), BUNDLED_HOOK_DLL.is_some(), hook_len),
+                row(REL_LEVERS_CFG, false, true, true, current_cfg_bytes as u64),
+                row(REL_README_MD, false, true, true, BUNDLED_README_MD.len() as u64),
+                row(REL_LICENSE, false, true, true, BUNDLED_LICENSE_TXT.len() as u64),
             ],
         }
     }
@@ -172,6 +149,7 @@ pub fn normalize_mod_root(selected: &Path) -> Option<PathBuf> {
 pub fn inspect_external_mod_source(mod_root: &Path) -> ModSourceStatus {
     let entries: &[(&'static str, bool)] = &[
         (REL_CSHARP_DLL, true),
+        (REL_PANEL_DLL, false),
         (REL_NATIVE_DLL, true),
         (REL_LEVERS_CFG, false),
         (REL_README_MD, false),
@@ -213,6 +191,7 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
         ModAssetOrigin::Embedded => {
             let slice: Option<&[u8]> = match rel {
                 REL_CSHARP_DLL => BUNDLED_PLUGIN_DLL,
+                REL_PANEL_DLL => BUNDLED_PANEL_DLL,
                 REL_NATIVE_DLL => BUNDLED_HOOK_DLL,
                 REL_README_MD => Some(BUNDLED_README_MD),
                 REL_LICENSE => Some(BUNDLED_LICENSE_TXT),
@@ -305,6 +284,11 @@ pub fn package_mod_zip(
             bail!("Plugin binary `{rel}` is empty");
         }
         entries.push(ZipEntry { path: rel, bytes: buf });
+    }
+    if let Some(panel_buf) = load_asset_bytes(origin, REL_PANEL_DLL)? {
+        if !panel_buf.is_empty() {
+            entries.push(ZipEntry { path: REL_PANEL_DLL, bytes: panel_buf });
+        }
     }
     entries.push(ZipEntry { path: REL_LEVERS_CFG, bytes: cfg_text.as_bytes().to_vec() });
     for rel in [REL_README_MD, REL_LICENSE] {
@@ -446,7 +430,7 @@ pub fn deploy_to_fm27_folder_lang(
     lang: Lang,
 ) -> Result<DeployOutcome> {
     use crate::deploy_commit::{
-        CommitFault, DeployTarget, DllDisposition, DllSpec, commit_coordinated_deploy,
+        CommitFault, DeployTarget, DllDisposition, DllRole, DllSpec, commit_coordinated_deploy,
     };
     let has_bepinex_core = has_bepinex_il2cpp(fm27_game_dir);
     let dest_plugin_dir = fm27_game_dir
@@ -457,16 +441,21 @@ pub fn deploy_to_fm27_folder_lang(
         .with_context(|| format!("Failed to create deploy directory {}", dest_plugin_dir.display()))?;
     let csharp_bytes = load_asset_bytes(origin, REL_CSHARP_DLL)?;
     let native_bytes = load_asset_bytes(origin, REL_NATIVE_DLL)?;
+    let panel_bytes = load_asset_bytes(origin, REL_PANEL_DLL)?.filter(|b| !b.is_empty());
     let pair = match (csharp_bytes, native_bytes) {
         (Some(cs), Some(nat)) => Some((cs, nat)),
         (None, None) => None,
         _ => bail!("Incomplete supplied plugin DLL set; both loader and native hook DLLs are required"),
     };
     let specs = pair.as_ref().map(|(cs, nat)| {
-        [
-            DllSpec { file_name: FILE_NATIVE_DLL, bytes: nat.as_slice(), is_native_hook: true },
-            DllSpec { file_name: FILE_CSHARP_DLL, bytes: cs.as_slice(), is_native_hook: false },
-        ]
+        let mut list = vec![
+            DllSpec { file_name: FILE_NATIVE_DLL, bytes: nat.as_slice(), role: DllRole::NativeHook },
+            DllSpec { file_name: FILE_CSHARP_DLL, bytes: cs.as_slice(), role: DllRole::RequiredLoader },
+        ];
+        if let Some(panel) = panel_bytes.as_deref() {
+            list.push(DllSpec { file_name: FILE_PANEL_DLL, bytes: panel, role: DllRole::OptionalAddon });
+        }
+        list
     });
     let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
     let required = required_hook_features(cfg_text);
@@ -978,6 +967,15 @@ mod tests {
                     "bundled fm27_engine_hook.dll must export {name}: {exports:?}"
                 );
             }
+            for name in ["fm27_panel_read_snapshot", "fm27_panel_apply_op"] {
+                assert!(
+                    exports.iter().any(|e| e == name),
+                    "bundled fm27_engine_hook.dll must export {name}: {exports:?}"
+                );
+            }
+            if let Some(panel) = BUNDLED_PANEL_DLL {
+                assert_eq!(&panel[..2], b"MZ");
+            }
         }
     }
 
@@ -995,7 +993,9 @@ mod tests {
         };
         let (summary, heroes) = package_mod_zip(&origin, &cfg_text, &tmp_zip, None, Lang::En).unwrap();
         assert_eq!(heroes, ZipHeroes::SkipNoFolder);
-        assert_eq!(summary.entry_count, 5);
+        let expect_panel = matches!(origin, ModAssetOrigin::Embedded) && BUNDLED_PANEL_DLL.is_some();
+        let expected_entries = if expect_panel { 6 } else { 5 };
+        assert_eq!(summary.entry_count, expected_entries);
         assert!(summary.total_bytes > 500);
 
         let f = File::open(&tmp_zip).unwrap();
@@ -1004,8 +1004,11 @@ mod tests {
         for i in 0..ar.len() {
             names.push(ar.by_index(i).unwrap().name().to_string());
         }
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), expected_entries);
         assert!(names.contains(&REL_CSHARP_DLL.to_string()));
+        if expect_panel {
+            assert!(names.contains(&REL_PANEL_DLL.to_string()));
+        }
         assert!(names.contains(&REL_NATIVE_DLL.to_string()));
         assert!(names.contains(&REL_LEVERS_CFG.to_string()));
         assert!(names.contains(&REL_README_MD.to_string()));

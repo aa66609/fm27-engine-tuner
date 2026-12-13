@@ -29,8 +29,10 @@ public sealed class Plugin : BasePlugin
     public const string PluginName = "FM27 Engine Tuner";
     public const string PluginVersion = "2.3.0";
 
-    // Intentionally retained for the lifetime of the game process while vtable[20] points into the DLL.
     private static IntPtr _nativeHookHandle;
+
+    public static IntPtr NativeHookHandle => _nativeHookHandle;
+    public static string? PluginDirectory { get; private set; }
 
     public override void Load()
     {
@@ -39,6 +41,7 @@ public sealed class Plugin : BasePlugin
         {
             pluginDir = Path.Combine(Paths.PluginPath, "FM27EngineTuner");
         }
+        PluginDirectory = pluginDir;
 
         string hookDllPath = Path.Combine(pluginDir, "fm27_engine_hook.dll");
         string cfgPath = Path.Combine(pluginDir, "levers.cfg");

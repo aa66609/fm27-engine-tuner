@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>FM27EngineTuner.Panel</AssemblyName>
+    <RootNamespace>FM27EngineTuner.Panel</RootNamespace>
+    <Product>FM27 Engine Tuner Panel</Product>
+    <Version>2.3.0</Version>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <FM27Dir Condition="'$(FM27Dir)' == '' and '$(FM27_DIR)' != ''">$(FM27_DIR)</FM27Dir>
+    <FM27CoreDir Condition="'$(FM27CoreDir)' == '' and '$(FM27Dir)' != ''">$(FM27Dir)\BepInEx\core</FM27CoreDir>
+    <FM27InteropDir Condition="'$(FM27InteropDir)' == '' and '$(FM27Dir)' != ''">$(FM27Dir)\BepInEx\interop</FM27InteropDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx.Core"><HintPath>$(FM27CoreDir)\BepInEx.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.Common"><HintPath>$(FM27CoreDir)\BepInEx.Unity.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BepInEx.Unity.IL2CPP"><HintPath>$(FM27CoreDir)\BepInEx.Unity.IL2CPP.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Common"><HintPath>$(FM27CoreDir)\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(FM27CoreDir)\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2Cppmscorlib"><HintPath>$(FM27InteropDir)\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(FM27InteropDir)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(FM27InteropDir)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(FM27InteropDir)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UIElementsModule"><HintPath>$(FM27InteropDir)\UnityEngine.UIElementsModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.InputSystem"><HintPath>$(FM27InteropDir)\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SI.Core"><HintPath>$(FM27InteropDir)\SI.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SI.Bindable"><HintPath>$(FM27InteropDir)\SI.Bindable.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SI.Bindable.Reference.Core"><HintPath>$(FM27InteropDir)\SI.Bindable.Reference.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SI.Input"><HintPath>$(FM27InteropDir)\SI.Input.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SI.UI"><HintPath>$(FM27InteropDir)\SI.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FM.UI"><HintPath>$(FM27InteropDir)\FM.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FM.Match"><HintPath>$(FM27InteropDir)\FM.Match.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

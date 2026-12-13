@@ -16,10 +16,17 @@ pub enum DllDisposition {
     SkippedLocked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DllRole {
+    NativeHook,
+    RequiredLoader,
+    OptionalAddon,
+}
+
 pub struct DllSpec<'a> {
     pub file_name: &'a str,
     pub bytes: &'a [u8],
-    pub is_native_hook: bool,
+    pub role: DllRole,
 }
 
 #[derive(Debug, Clone)]
@@ -102,7 +109,9 @@ fn inspect_installed_dlls<'a>(
         let orig = match fs::read(&dst) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                all_present = false;
+                if spec.role != DllRole::OptionalAddon {
+                    all_present = false;
+                }
                 None
             }
             Err(e) => {
@@ -111,7 +120,8 @@ fn inspect_installed_dlls<'a>(
                 });
             }
         };
-        if spec.is_native_hook {
+        let is_native_hook = spec.role == DllRole::NativeHook;
+        if is_native_hook {
             existing_hook = orig.clone();
         }
         if orig.as_deref() != Some(spec.bytes) {
@@ -120,7 +130,7 @@ fn inspect_installed_dlls<'a>(
                 file_name: spec.file_name,
                 new_bytes: spec.bytes,
                 orig_bytes: orig,
-                is_native_hook: spec.is_native_hook,
+                is_native_hook,
             });
         }
     }
@@ -186,7 +196,7 @@ fn evaluate_dll_policy<'a, F: Clone>(
     }
     let intended_hook = specs
         .iter()
-        .find(|s| s.is_native_hook)
+        .find(|s| s.role == DllRole::NativeHook)
         .map(|s| s.bytes)
         .or(existing_hook.as_deref());
     let missing = intended_hook.map(missing_for).unwrap_or_default();

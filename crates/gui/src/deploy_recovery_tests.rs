@@ -331,7 +331,7 @@ fn d9_levers_rename_failure_leaves_existing_file_unchanged() {
 
 #[test]
 fn d6_staging_failures_leave_all_destinations_untouched() {
-    use crate::deploy_commit::{CommitFault, DeployTarget, DllSpec, commit_coordinated_deploy};
+    use crate::deploy_commit::{CommitFault, DeployTarget, DllRole, DllSpec, commit_coordinated_deploy};
     for fault in [CommitFault::StageDll(0), CommitFault::StageDll(1), CommitFault::StageCfg] {
         let f = TempFixture::new("d6");
         let plugin = f.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
@@ -346,8 +346,8 @@ fn d6_staging_failures_leave_all_destinations_untouched() {
         let new_cs = b"NEW_LOADER";
         let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
         let specs = [
-            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, is_native_hook: true },
-            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, is_native_hook: false },
+            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
+            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
         ];
         let dest_cfg = plugin.join(FILE_LEVERS_CFG);
         let target = DeployTarget {
@@ -375,7 +375,7 @@ fn d6_staging_failures_leave_all_destinations_untouched() {
 
 #[test]
 fn d7_commit_failures_roll_back_replaced_and_newly_created_dlls() {
-    use crate::deploy_commit::{CommitFault, DeployTarget, DllSpec, commit_coordinated_deploy};
+    use crate::deploy_commit::{CommitFault, DeployTarget, DllRole, DllSpec, commit_coordinated_deploy};
     for fault in [CommitFault::CommitDll(0), CommitFault::CommitDll(1), CommitFault::CommitCfg] {
         let f = TempFixture::new("d7_existing");
         let plugin = f.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
@@ -390,8 +390,8 @@ fn d7_commit_failures_roll_back_replaced_and_newly_created_dlls() {
         let new_cs = b"NEW_LOADER";
         let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
         let specs = [
-            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, is_native_hook: true },
-            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, is_native_hook: false },
+            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
+            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
         ];
         let dest_cfg = plugin.join(FILE_LEVERS_CFG);
         let t1 = DeployTarget {
@@ -438,14 +438,14 @@ fn d7_commit_failures_roll_back_replaced_and_newly_created_dlls() {
 
 #[test]
 fn d8_rollback_failure_preserves_recovery_copy_and_reports_incomplete_recovery() {
-    use crate::deploy_commit::{CommitFault, DeployTarget, DllSpec, commit_coordinated_deploy};
+    use crate::deploy_commit::{CommitFault, DeployTarget, DllRole, DllSpec, commit_coordinated_deploy};
     let old_nat = synthetic_pe(&["fm27_hook_start"]);
     let old_cs = b"OLD_LOADER";
     let new_nat = synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]);
     let new_cs = b"NEW_LOADER";
     let specs = [
-        DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, is_native_hook: true },
-        DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, is_native_hook: false },
+        DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
+        DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
     ];
     let g50_s = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
     for lang in Lang::ALL {
@@ -488,7 +488,7 @@ fn d8_rollback_failure_preserves_recovery_copy_and_reports_incomplete_recovery()
 #[test]
 fn c4_c6_startup_warning_appends_and_lone_cr_and_snapshot_mismatch_are_rejected() {
     use crate::app::append_warning;
-    use crate::deploy_commit::{CommitFault, DeployTarget, DllSpec, commit_coordinated_deploy};
+    use crate::deploy_commit::{CommitFault, DeployTarget, DllRole, DllSpec, commit_coordinated_deploy};
     use crate::levers_file::{LeversReadError, read_existing_levers};
 
     let mut warn = Some("profile warning".to_string());
@@ -540,8 +540,8 @@ fn c4_c6_startup_warning_appends_and_lone_cr_and_snapshot_mismatch_are_rejected(
         let new_cs = b"NEW_LOADER";
         let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
         let specs = [
-            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, is_native_hook: true },
-            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, is_native_hook: false },
+            DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
+            DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
         ];
         let target = DeployTarget {
             dest_dir: &plugin,
