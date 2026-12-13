@@ -77,11 +77,11 @@ deploy_strings! {
         "このダイアログには読み込んだばかりのファイルが表示されています。ヒーロー画面には以前に読み込んだ内容が表示されたままのため、再読み込みしてください。",
     ],
     ApplyNotes => [
-        "會直接覆蓋既有的 levers.cfg。之後改設定會自動重新載入，屬性調校從下一場比賽生效。首次安裝後要重開 FM27 一次。",
-        "会直接覆盖现有的 levers.cfg。之后更改设置会自动重新加载，属性调校从下一场比赛生效。首次安装后需要重启 FM27 一次。",
-        "Overwrites any existing levers.cfg. Later changes reload automatically; attribute tuning applies from the next match. Restart FM27 once after the first install.",
-        "기존 levers.cfg를 덮어씁니다. 이후 변경은 자동으로 다시 불러오며, 능력치 조정은 다음 경기부터 적용됩니다. 최초 설치 후에는 FM27을 한 번 다시 시작하세요.",
-        "既存の levers.cfg は上書きされます。以降の変更は自動で再読み込みされ、能力調整は次の試合から適用されます。初回導入後は FM27 を一度再起動してください。",
+        "會更新既有的有效 levers.cfg（若現有檔案有誤則保留不動）。之後改設定會自動重新載入，屬性調校從下一場比賽生效。首次安裝後要重開 FM27 一次。",
+        "会更新现有的有效 levers.cfg（若现有文件有误则保留不动）。之后更改设置会自动重新加载，属性调校从下一场比赛生效。首次安装后需要重启 FM27 一次。",
+        "Updates an existing valid levers.cfg (an invalid file is kept untouched). Later changes reload automatically; attribute tuning applies from the next match. Restart FM27 once after the first install.",
+        "기존의 유효한 levers.cfg를 업데이트합니다(오류가 있는 파일은 그대로 유지). 이후 변경은 자동으로 다시 불러오며, 능력치 조정은 다음 경기부터 적용됩니다. 최초 설치 후에는 FM27을 한 번 다시 시작하세요.",
+        "既存の有効な levers.cfg を更新します（無効なファイルは変更せず保持します）。以降の変更は自動で再読み込みされ、能力調整は次の試合から適用されます。初回導入後は FM27 を一度再起動してください。",
     ],
     ReloadHeroes => [
         "重新讀取 heroes.cfg", "重新读取 heroes.cfg", "Reload heroes.cfg",
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn apply_notes_say_overwrite_reload_and_restart_once() {
-        let overwrite = ["覆蓋既有的 levers.cfg", "覆盖现有的 levers.cfg", "Overwrites any existing levers.cfg", "기존 levers.cfg를 덮어씁니다", "既存の levers.cfg は上書き"];
+        let overwrite = ["更新既有的有效 levers.cfg", "更新现有的有效 levers.cfg", "Updates an existing valid levers.cfg", "기존의 유효한 levers.cfg를 업데이트", "既存の有効な levers.cfg を更新"];
         let reload = ["屬性調校從下一場比賽生效", "属性调校从下一场比赛生效", "attribute tuning applies from the next match", "능력치 조정은 다음 경기부터 적용", "能力調整は次の試合から適用"];
         let restart = ["重開 FM27 一次", "重启 FM27 一次", "Restart FM27 once", "FM27을 한 번 다시 시작", "FM27 を一度再起動"];
         for lang in Lang::ALL {

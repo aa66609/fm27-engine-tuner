@@ -243,6 +243,9 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
 
 pub fn export_share_json(path: &Path, json: &str, lang: Lang) -> Result<()> {
     check_export_target(path, ExportKind::Share, lang)?;
+    if crate::levers_file::is_levers_cfg_path(path) {
+        bail!("{}", crate::levers_file::share_json_levers_target_message(lang));
+    }
     fs::write(path, json).map_err(|e| anyhow::Error::msg(match lang {
         Lang::ZhTw => format!("寫入失敗：{e}"),
         Lang::ZhCn => format!("写入失败：{e}"),
@@ -252,28 +255,17 @@ pub fn export_share_json(path: &Path, json: &str, lang: Lang) -> Result<()> {
     }))
 }
 
-/// Saves `levers.cfg` by rename, falling back to a non-atomic copy if rename fails.
-pub fn export_levers_to_path(target_path: &Path, cfg_text: &str) -> Result<PathBuf> {
-    if let Some(parent) = target_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
-        }
-    }
-    let tmp = target_path.with_extension("cfg.tmp");
-    fs::write(&tmp, cfg_text.as_bytes())
-        .with_context(|| format!("Failed to write temporary file {}", tmp.display()))?;
-    fs::rename(&tmp, target_path)
-        .or_else(|_| {
-            fs::copy(&tmp, target_path)?;
-            let _ = fs::remove_file(&tmp);
-            Ok::<_, std::io::Error>(())
-        })
-        .with_context(|| format!("Failed to write config file {}", target_path.display()))?;
-    Ok(target_path.to_path_buf())
+pub fn export_levers_to_path_lang(target_path: &Path, cfg_text: &str, lang: Lang) -> Result<PathBuf> {
+    crate::levers_file::publish_levers_protected(target_path, cfg_text, lang)
 }
 
-/// Saves `levers.cfg` directly into an external mod root (atomically overwriting any existing file).
+/// Saves `levers.cfg` via staged sibling rename, refusing to overwrite an invalid `levers.cfg`.
+pub fn export_levers_to_path(target_path: &Path, cfg_text: &str) -> Result<PathBuf> {
+    export_levers_to_path_lang(target_path, cfg_text, Lang::En)
+}
+
+/// Saves `levers.cfg` directly into an external mod root via staged sibling rename,
+/// refusing to overwrite an invalid `levers.cfg`.
 #[allow(dead_code)]
 pub fn save_levers_in_place(mod_root: &Path, cfg_text: &str) -> Result<PathBuf> {
     let plugin_dir = mod_root
@@ -337,10 +329,10 @@ pub struct DeployOutcome {
     pub has_bepinex_core: bool,
     pub wrote_dlls: bool,
     pub skipped_locked_dlls: bool,
+    pub dll_disposition: crate::deploy_commit::DllDisposition,
     pub plugin_installed: bool,
-    /// Features `levers.cfg` needs that the `fm27_engine_hook.dll` left in the plugin folder
-    /// (after any DLL update) does not export. When non-empty, `levers.cfg` is intentionally NOT
-    /// written: an older hook rejects the whole file, on hot-reload and at startup.
+    /// Features `levers.cfg` needs that the target `fm27_engine_hook.dll` (checked before writing)
+    /// does not export. When non-empty, neither DLLs nor `levers.cfg` are written.
     pub hook_missing_features: Vec<HookFeature>,
 }
 
@@ -434,7 +426,8 @@ pub fn has_bepinex_il2cpp(dir: &Path) -> bool {
 ///   `levers.cfg` hot-reload even while FM27 holds the DLLs loaded in memory.
 /// - If an existing DLL is locked/read-only (e.g., FM27 running with an older DLL), sets
 ///   `skipped_locked_dlls = true` and `wrote_dlls = false` while still updating `levers.cfg`.
-/// - Overwrites `levers.cfg` without backups. If rename fails, the fallback copy can leave a partial file.
+/// - Updates an existing valid `levers.cfg` via staged sibling rename without backups; refuses to
+///   overwrite an invalid or unreadable `levers.cfg` and propagates rename failures without copying.
 /// - In source-only unbundled builds (where plugin DLLs were not embedded), writes `levers.cfg`
 ///   cleanly and reports `wrote_dlls = false` so the UI can surface a clear localized hint.
 pub fn deploy_to_fm27_folder(
@@ -442,75 +435,67 @@ pub fn deploy_to_fm27_folder(
     cfg_text: &str,
     fm27_game_dir: &Path,
 ) -> Result<DeployOutcome> {
-    let has_bepinex_core = has_bepinex_il2cpp(fm27_game_dir);
+    deploy_to_fm27_folder_lang(origin, cfg_text, fm27_game_dir, Lang::En)
+}
 
+pub fn deploy_to_fm27_folder_lang(
+    origin: &ModAssetOrigin,
+    cfg_text: &str,
+    fm27_game_dir: &Path,
+    lang: Lang,
+) -> Result<DeployOutcome> {
+    use crate::deploy_commit::{
+        CommitFault, DeployTarget, DllDisposition, DllSpec, commit_coordinated_deploy,
+    };
+    let has_bepinex_core = has_bepinex_il2cpp(fm27_game_dir);
     let dest_plugin_dir = fm27_game_dir
         .join("BepInEx")
         .join("plugins")
         .join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&dest_plugin_dir)
         .with_context(|| format!("Failed to create deploy directory {}", dest_plugin_dir.display()))?;
-
-    let mut wrote_dlls = false;
-    let mut skipped_locked_dlls = false;
     let csharp_bytes = load_asset_bytes(origin, REL_CSHARP_DLL)?;
     let native_bytes = load_asset_bytes(origin, REL_NATIVE_DLL)?;
-
-    if let (Some(cs_buf), Some(nat_buf)) = (csharp_bytes, native_bytes) {
-        for (fname, buf) in [(FILE_CSHARP_DLL, cs_buf), (FILE_NATIVE_DLL, nat_buf)] {
-            let dst = dest_plugin_dir.join(fname);
-            // Skip writing if identical on disk (avoids Windows sharing violation while FM27 is running).
-            if dst.is_file() && fs::read(&dst).ok().as_deref() == Some(buf.as_slice()) {
-                continue;
-            }
-            if let Err(err) = fs::write(&dst, &buf) {
-                // If an existing DLL is locked by a running FM27 process or marked read-only,
-                // keep going so levers.cfg hot-reloads, and surface a warning to the user.
-                let is_locked = dst.is_file()
-                    && (err.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(err.raw_os_error(), Some(5 | 32 | 1224)));
-                if is_locked {
-                    skipped_locked_dlls = true;
-                    continue;
-                }
-                return Err(err).with_context(|| {
-                    format!("Failed to write {} to {}", fname, dst.display())
-                });
-            }
-        }
-        wrote_dlls = !skipped_locked_dlls;
-    }
-
+    let pair = match (csharp_bytes, native_bytes) {
+        (Some(cs), Some(nat)) => Some((cs, nat)),
+        (None, None) => None,
+        _ => bail!("Incomplete supplied plugin DLL set; both loader and native hook DLLs are required"),
+    };
+    let specs = pair.as_ref().map(|(cs, nat)| {
+        [
+            DllSpec { file_name: FILE_NATIVE_DLL, bytes: nat.as_slice(), is_native_hook: true },
+            DllSpec { file_name: FILE_CSHARP_DLL, bytes: cs.as_slice(), is_native_hook: false },
+        ]
+    });
+    let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
+    let required = required_hook_features(cfg_text);
+    let target = DeployTarget {
+        dest_dir: &dest_plugin_dir,
+        dest_cfg: &dest_cfg,
+        native_hook_name: FILE_NATIVE_DLL,
+        cfg_text,
+        lang,
+    };
+    let committed = commit_coordinated_deploy(
+        &target,
+        specs.as_ref().map(|s| s.as_slice()),
+        &required,
+        |bytes| missing_hook_features(bytes, &required),
+        CommitFault::None,
+    )?;
     let plugin_installed = dest_plugin_dir.join(FILE_CSHARP_DLL).is_file()
         && dest_plugin_dir.join(FILE_NATIVE_DLL).is_file();
-
-    let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
-
-    // Fail-safe upgrade guard: inspect the hook DLL that is now in the plugin folder (freshly
-    // written, already identical, or an older one we could not replace) before writing
-    // `levers.cfg`. A hook that does not export the markers for every directive in the file
-    // (pre-scope v2.1.0, pre-Star v2.2.0) rejects the whole file on hot-reload and startup.
-    let hook_missing_features = target_dir_missing_hook_features(&dest_cfg, cfg_text);
-    if !hook_missing_features.is_empty() {
-        return Ok(DeployOutcome {
-            plugin_dir: dest_plugin_dir,
-            has_bepinex_core,
-            wrote_dlls,
-            skipped_locked_dlls,
-            plugin_installed,
-            hook_missing_features,
-        });
-    }
-
-    export_levers_to_path(&dest_cfg, cfg_text)?;
-
+    let skipped_locked_dlls = committed.disposition == DllDisposition::SkippedLocked;
+    let wrote_dlls = committed.hook_missing_features.is_empty()
+        && matches!(committed.disposition, DllDisposition::Updated | DllDisposition::Unchanged);
     Ok(DeployOutcome {
         plugin_dir: dest_plugin_dir,
         has_bepinex_core,
         wrote_dlls,
         skipped_locked_dlls,
+        dll_disposition: committed.disposition,
         plugin_installed,
-        hook_missing_features: Vec::new(),
+        hook_missing_features: committed.hook_missing_features,
     })
 }
 
@@ -1277,8 +1262,9 @@ mod tests {
         fs::create_dir_all(&dest_plugin).unwrap();
         fs::write(tmp_game.join("fm.exe"), b"").unwrap();
 
-        // Pre-install an older DLL and mark it read-only to simulate a locked/unwritable existing DLL
+        let existing_cs = dest_plugin.join(FILE_CSHARP_DLL);
         let existing_hook = dest_plugin.join(FILE_NATIVE_DLL);
+        fs::write(&existing_cs, b"MZ_OLD_CSHARP_LOADER").unwrap();
         fs::write(&existing_hook, b"MZ_OLD_NATIVE_HOOK").unwrap();
         let mut perms = fs::metadata(&existing_hook).unwrap().permissions();
         perms.set_readonly(true);

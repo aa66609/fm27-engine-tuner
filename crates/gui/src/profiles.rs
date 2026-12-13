@@ -418,13 +418,12 @@ pub fn import_from_file_lang(path: &Path, lang: crate::i18n::Lang) -> Result<Par
     })?;
 
     let trimmed = text.trim_start_matches('\u{feff}').trim();
-    if ext == "json" || ext == "rfpreset" || trimmed.starts_with('{') {
-        let lbl = pick(lang, "分享檔 · .rfpreset.json", "分享档 · .rfpreset.json", "Share File · .rfpreset.json", "공유 파일 · .rfpreset.json", "共有ファイル · .rfpreset.json");
-        parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
+    let lbl = if ext == "json" || ext == "rfpreset" || trimmed.starts_with('{') {
+        pick(lang, "分享檔 · .rfpreset.json", "分享档 · .rfpreset.json", "Share File · .rfpreset.json", "공유 파일 · .rfpreset.json", "共有ファイル · .rfpreset.json")
     } else {
-        let lbl = pick(lang, "檔案 · levers.cfg", "文件 · levers.cfg", "File · levers.cfg", "파일 · levers.cfg", "ファイル · levers.cfg");
-        parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
-    }
+        pick(lang, "檔案 · levers.cfg", "文件 · levers.cfg", "File · levers.cfg", "파일 · levers.cfg", "ファイル · levers.cfg")
+    };
+    parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
 }
 
 fn import_from_zip_lang(
@@ -486,17 +485,11 @@ fn import_from_zip_lang(
         } else {
             None
         };
-        if let Some((rank, is_json)) = candidate {
-            let take = match best_match {
-                Some((cur_rank, _, _, _)) => rank < cur_rank,
-                None => true,
-            };
-            if take {
-                best_match = Some((rank, i, norm, is_json));
-                if rank == 0 {
-                    break;
-                }
-            }
+        if let Some((rank, is_json)) = candidate
+            && best_match.as_ref().is_none_or(|(cur_rank, _, _, _)| rank < *cur_rank)
+        {
+            best_match = Some((rank, i, norm, is_json));
+            if rank == 0 { break; }
         }
     }
     let target_idx = best_match.map(|(_, i, norm, is_json)| (i, norm, is_json));
@@ -649,6 +642,12 @@ pub fn parse_import_text_lang(
         cfg_body = trimmed.to_string();
     }
 
+    if crate::levers_file::has_lone_cr(cfg_body.as_bytes()) {
+        return Err(ImportError {
+            source_label: source_name.to_string(),
+            lines: vec![crate::levers_file::lone_cr_content_message(lang).to_string()],
+        });
+    }
     let config = LeverConfig::parse_strict_lang(&cfg_body, lang).map_err(|lines| ImportError {
         source_label: source_name.to_string(),
         lines,

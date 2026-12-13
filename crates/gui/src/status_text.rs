@@ -93,7 +93,7 @@ pub fn status_line(i: &StatusInputs) -> String {
         };
         parts.push(scope.to_string());
     }
-    if i.profile_name.is_some() && i.dirty {
+    if i.profile_name.is_some() && (i.dirty || !i.has_deployed_or_exported) {
         let unexp = match lang {
             Lang::ZhTw => "尚未匯出",
             Lang::ZhCn => "尚未导出",
@@ -402,5 +402,19 @@ mod tests {
         assert_eq!(status_line(&base), "levers.cfg up to date · 1 channel, 1 rule");
         let zero = StatusInputs { channels: 0, rules: 1, ..base };
         assert_eq!(status_line(&zero), "levers.cfg up to date · 0 channels, 1 rule");
+        let unsynced_prof = StatusInputs {
+            profile_name: Some("P"),
+            dirty: false,
+            has_deployed_or_exported: false,
+            ..status(Lang::En)
+        };
+        assert!(status_line(&unsynced_prof).contains("not exported"));
+        let synced_prof = StatusInputs {
+            profile_name: Some("P"),
+            dirty: false,
+            has_deployed_or_exported: true,
+            ..status(Lang::En)
+        };
+        assert!(!status_line(&synced_prof).contains("not exported"));
     }
 }

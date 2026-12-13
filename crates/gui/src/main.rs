@@ -4,6 +4,9 @@ mod app;
 mod compare_desk;
 mod copy_app;
 mod curve_canvas;
+mod deploy_commit;
+#[cfg(test)]
+mod deploy_recovery_tests;
 mod deploy_text;
 mod engine;
 mod engine_i18n;
@@ -18,6 +21,7 @@ mod hero_text;
 mod hero_tune;
 mod hero_tune_desk;
 mod i18n;
+mod levers_file;
 mod model;
 mod packager;
 mod pe_exports;

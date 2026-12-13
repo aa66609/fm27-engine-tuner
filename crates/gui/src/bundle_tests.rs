@@ -666,6 +666,7 @@ fn old_hook_accepts_legacy_cfg_and_the_post_deploy_check_reads_the_actual_dll() 
     let original = b"hero_mode on\nhero_player 7 steady\n";
     f.install(original);
     let dll = f.game.join(REL_NATIVE_DLL);
+    fs::write(f.game.join(REL_CSHARP_DLL), b"MZ_OLD_LOADER").unwrap();
     fs::write(
         &dll,
         synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]),

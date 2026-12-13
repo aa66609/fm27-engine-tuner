@@ -19,9 +19,9 @@ use crate::model::{
     attr_matches_query, is_foot_attr, pivot_fm_for, pivot_raw_for, round3,
 };
 use crate::packager::{
-    Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder,
-    discover_fm27_install, export_levers_to_path, export_share_json, inspect_fm27_dir, is_valid_fm27_dir,
-    normalize_fm27_dir, package_mod_zip, target_dir_missing_hook_features,
+    Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, discover_fm27_install, export_share_json,
+    inspect_fm27_dir, is_valid_fm27_dir, normalize_fm27_dir, package_mod_zip,
+    target_dir_missing_hook_features,
 };
 use crate::profiles::{
     ImportError, MAX_PROFILE_NAME_CHARS, MAX_PROFILE_NOTE_CHARS, ParsedImport, SavedProfile,
@@ -44,7 +44,6 @@ use gpui::{
     ScrollWheelEvent, SharedString, UTF16Selection, Window, canvas, div, point, prelude::*, px,
 };
 use std::cell::Cell;
-use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -467,6 +466,24 @@ fn submit_drafts(app: &mut TunerApp, scope: Option<MatchScope>) -> (LeverConfig,
     (cfg, report)
 }
 
+pub(crate) fn installed_levers_path(game_dir: &Path) -> PathBuf {
+    game_dir
+        .join("BepInEx")
+        .join("plugins")
+        .join(crate::packager::PLUGIN_DIR_NAME)
+        .join(crate::packager::FILE_LEVERS_CFG)
+}
+
+pub(crate) fn append_warning(slot: &mut Option<String>, next: String) {
+    match slot {
+        Some(existing) => {
+            existing.push('\n');
+            existing.push_str(&next);
+        }
+        None => *slot = Some(next),
+    }
+}
+
 pub(crate) fn export_selected_cfg(
     path: &Path,
     cfg: &str,
@@ -479,7 +496,7 @@ pub(crate) fn export_selected_cfg(
     if !missing.is_empty() {
         return Err((incompatible_hook_message(lang, at, &missing), path.parent().map(PathBuf::from)));
     }
-    export_levers_to_path(path, cfg).map_err(|e| (e.to_string(), None))
+    crate::packager::export_levers_to_path_lang(path, cfg, lang).map_err(|e| (e.to_string(), None))
 }
 
 fn checked_output(app: &mut TunerApp, scope: Option<MatchScope>, cx: &mut Context<TunerApp>) -> Option<(LeverConfig, export_gate::GateReport)> {
@@ -521,55 +538,33 @@ impl TunerApp {
         let mut active_profile_name = None;
         let mut has_deployed_or_exported = false;
 
-        if let Some(cfg_path) = fm27_info.as_ref().and_then(|i| i.existing_levers.as_ref()) {
-            match fs::read_to_string(cfg_path) {
-                Ok(text) => match LeverConfig::parse_strict_lang(&text, startup_lang) {
-                    Ok(disk_cfg) => {
-                        if startup_warn.is_none() {
-                            let rep = disk_cfg.validate_lang(startup_lang);
-                            if !rep.warnings.is_empty() {
-                                startup_warn = Some(Self::validation_warning_summary(
-                                    startup_lang,
-                                    &rep.warnings,
-                                ));
-                            }
-                        }
-                        let (preset, prof_id, prof_name) =
-                            resolve_config_identity(&disk_cfg, &profiles);
-                        config = disk_cfg.clone();
-                        saved_config = disk_cfg.clone();
-                        baseline_config = preset
-                            .map(LeverConfig::from_preset)
-                            .unwrap_or(disk_cfg);
-                        active_preset = preset;
-                        baseline_preset = preset;
-                        active_profile_id = prof_id;
-                        active_profile_name = prof_name;
-                        has_deployed_or_exported = true;
+        if let Some(info) = fm27_info.as_ref() {
+            let cfg_path = installed_levers_path(&info.path);
+            match crate::levers_file::read_existing_levers(&cfg_path, startup_lang) {
+                Ok(crate::levers_file::ExistingLevers::Missing) => {}
+                Ok(crate::levers_file::ExistingLevers::Valid { config: disk_cfg, .. }) => {
+                    let rep = disk_cfg.validate_lang(startup_lang);
+                    if !rep.warnings.is_empty() {
+                        append_warning(
+                            &mut startup_warn,
+                            Self::validation_warning_summary(startup_lang, &rep.warnings),
+                        );
                     }
-                    Err(errs) => {
-                        if startup_warn.is_none() {
-                            let first = errs.first().cloned().unwrap_or_default();
-                            startup_warn = Some(match startup_lang {
-                                Lang::ZhTw => format!("遊戲資料夾中現有的 levers.cfg 含有無效規則（{first}），暫以預設方案開啟"),
-                                Lang::ZhCn => format!("游戏文件夹中现有的 levers.cfg 含有无效规则（{first}），暂以默认方案打开"),
-                                Lang::En => format!("The levers.cfg in the game folder has invalid syntax ({first}); opened with Balanced defaults"),
-                                Lang::Ko => format!("설치된 levers.cfg에 잘못된 규칙이 있어 ({first}) 기본 밸런스로 열었습니다"),
-                                Lang::Ja => format!("既存の levers.cfg に無効な記述があるため（{first}）標準バランスで開きました"),
-                            });
-                        }
-                    }
-                },
-                Err(e) => {
-                    if startup_warn.is_none() {
-                        startup_warn = Some(match startup_lang {
-                            Lang::ZhTw => format!("無法讀取遊戲資料夾中現有的 levers.cfg（{e}），暫以預設方案開啟"),
-                            Lang::ZhCn => format!("无法读取游戏文件夹中现有的 levers.cfg（{e}），暂以默认方案打开"),
-                            Lang::En => format!("Could not read the levers.cfg in the game folder ({e}); opened with Balanced defaults"),
-                            Lang::Ko => format!("설치된 levers.cfg를 읽지 못해 ({e}) 기본 밸런스로 열었습니다"),
-                            Lang::Ja => format!("既存の levers.cfg を読み込めないため（{e}）標準バランスで開きました"),
-                        });
-                    }
+                    let (preset, prof_id, prof_name) =
+                        resolve_config_identity(&disk_cfg, &profiles);
+                    config = disk_cfg.clone();
+                    saved_config = disk_cfg.clone();
+                    baseline_config = preset
+                        .map(LeverConfig::from_preset)
+                        .unwrap_or(disk_cfg);
+                    active_preset = preset;
+                    baseline_preset = preset;
+                    active_profile_id = prof_id;
+                    active_profile_name = prof_name;
+                    has_deployed_or_exported = true;
+                }
+                Err(err) => {
+                    append_warning(&mut startup_warn, err.startup_warning(startup_lang));
                 }
             }
         }
@@ -1684,18 +1679,28 @@ impl TunerApp {
         cx.notify();
     }
 
-    fn sync_deployed_cfg_from_info(&mut self, info: &Fm27InstallInfo) {
+    fn sync_deployed_cfg(&mut self, game_dir: &Path, warn_on_err: bool) {
         self.has_deployed_or_exported = false;
-        if let Some(ref cfg_path) = info.existing_levers {
-            if let Ok(text) = fs::read_to_string(cfg_path) {
-                if let Ok(disk_cfg) = LeverConfig::parse_strict(&text) {
-                    self.saved_config = disk_cfg;
-                    self.has_deployed_or_exported = true;
-                    return;
+        let cfg_path = installed_levers_path(game_dir);
+        match crate::levers_file::read_existing_levers(&cfg_path, self.lang) {
+            Ok(crate::levers_file::ExistingLevers::Valid { config: disk_cfg, .. }) => {
+                self.saved_config = disk_cfg;
+                self.has_deployed_or_exported = true;
+            }
+            Ok(crate::levers_file::ExistingLevers::Missing) => {
+                self.saved_config = self.config.clone();
+            }
+            Err(err) => {
+                self.saved_config = self.config.clone();
+                if warn_on_err {
+                    self.set_toast(
+                        ToastKind::Warning,
+                        err.folder_switch_warning(self.lang),
+                        Some(err.path().to_path_buf()),
+                    );
                 }
             }
         }
-        self.saved_config = self.config.clone();
     }
 
     pub(crate) fn action_browse_fm27_folder(&mut self, cx: &mut Context<Self>) {
@@ -1751,7 +1756,7 @@ impl TunerApp {
             return;
         }
         let info = inspect_fm27_dir(&norm, Fm27DetectSource::Manual);
-        self.sync_deployed_cfg_from_info(&info);
+        self.sync_deployed_cfg(&info.path, true);
         self.fm27_info = Some(info);
         self.reload_heroes(cx);
         cx.notify();
@@ -1777,7 +1782,12 @@ impl TunerApp {
             return;
         }
         let text = deploy_cfg.serialize();
-        let result = deploy_to_fm27_folder(&self.mod_status.origin, &text, &game_dir);
+        let result = crate::packager::deploy_to_fm27_folder_lang(
+            &self.mod_status.origin,
+            &text,
+            &game_dir,
+            self.lang,
+        );
         if let Some(read) = self.ws.hero.after_deploy(self.lang) {
             self.read_heroes(read, cx);
         }
@@ -1785,12 +1795,11 @@ impl TunerApp {
             Ok(outcome) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
                 if !outcome.hook_missing_features.is_empty() {
-                    let at = if outcome.skipped_locked_dlls {
-                        HookRefusal::DeployLocked
-                    } else if outcome.wrote_dlls {
-                        HookRefusal::DeployOldSource
-                    } else {
-                        HookRefusal::DeployUnbundled
+                    let at = match outcome.dll_disposition {
+                        crate::deploy_commit::DllDisposition::SkippedLocked => HookRefusal::DeployLocked,
+                        crate::deploy_commit::DllDisposition::Unbundled => HookRefusal::DeployUnbundled,
+                        crate::deploy_commit::DllDisposition::Updated
+                        | crate::deploy_commit::DllDisposition::Unchanged => HookRefusal::DeployOldSource,
                     };
                     let msg = incompatible_hook_message(self.lang, at, &outcome.hook_missing_features);
                     self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir));
@@ -1858,7 +1867,11 @@ impl TunerApp {
                     toast.message.push_str(&deploy_text::fill(DeployText::HookMissing, self.lang, &[]));
                 }
             }
-            Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
+            Err(e) => {
+                self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
+                self.sync_deployed_cfg(&game_dir, false);
+                self.set_toast(ToastKind::Error, format!("{e:#}"), None);
+            }
         }
         cx.notify();
     }
@@ -1920,7 +1933,9 @@ impl TunerApp {
                 let kind = if warning { ToastKind::Warning } else { ToastKind::Success };
                 self.set_toast(kind, msg, Some(summary.output_path));
             }
-            Err(e) => self.set_toast(ToastKind::Error, format!("{e}"), None),
+            Err(e) => {
+                self.set_toast(ToastKind::Error, format!("{e:#}"), None);
+            }
         }
         cx.notify();
     }

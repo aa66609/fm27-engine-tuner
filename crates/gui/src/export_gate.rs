@@ -11,7 +11,7 @@ pub enum ExportKind<'a> {
     Zip(Option<&'a Path>),
 }
 
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy().to_lowercase();
     let raw = raw.replacen(r"\\?\unc\", r"\\", 1);
     let path = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(&raw));
