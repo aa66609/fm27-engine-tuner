@@ -7,6 +7,125 @@ pub const PIVOT_RAW: f64 = 60.0; // UI attribute 12 on FM's 1-100 internal scale
 pub const PIVOT_TOP_RAW: f64 = 100.0; // UI attribute 20 on FM's 1-100 internal scale (FM 27.2.0 expanding pivot)
 pub const ENGINE_MAX_RAW: i32 = 100; // FM 27.2.0 hard upper clamp before Stage-1/Stage-2 (non-foot attrs)
 
+/// FM 27.2.0 verified 54-slot classification for raw upper bounds above `100` (`101..=127`).
+///
+/// Partitions all 54 modifiable attributes (`15..=68`) with zero gaps and zero overlaps:
+/// - [`Cap127Tier::FreshSafeOver100`] (1): `#41 Flair` — halved before adding tactical Creative
+///   Freedom, giving a real fresh boost whenever `CF <= 15` while staying safely below the danger ceiling.
+/// - [`Cap127Tier::HeadroomRecommended`] (9): `#20, #21, #25, #32, #33, #35, #44, #67, #68` — capped at
+///   `100` when fresh, where `101..=127` buffers heavy fatigue and out-of-position penalties.
+/// - [`Cap127Tier::AvoidOver100`] (13): `#39, #40, #49, #51, #53, #54, #55, #56, #57, #61, #63, #65, #66` —
+///   values over `100` trigger angle/turn/OOP inversions (`#39/#40`), Born Leader loss & shout swings
+///   (`#55/#66 >= 102`), 4x quadratic tactical scaling (`#53`), or AI injury/sub threshold shifts (`#63/#65/#66`).
+/// - [`Cap127Tier::FlatTopLowBenefit`] (31): remaining modifiable attributes (`15..=68`) that flat-top
+///   at `100` on fresh players with little fatigue/OOP headroom payoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap127Tier {
+    FreshSafeOver100,
+    HeadroomRecommended,
+    FlatTopLowBenefit,
+    AvoidOver100,
+}
+
+/// Returns the FM 27.2.0 `> 100` cap classification for attribute `id`.
+pub fn cap127_tier(id: i32) -> Cap127Tier {
+    match id {
+        41 => Cap127Tier::FreshSafeOver100,
+        20 | 21 | 25 | 32 | 33 | 35 | 44 | 67 | 68 => Cap127Tier::HeadroomRecommended,
+        39 | 40 | 49 | 51 | 53 | 54 | 55 | 56 | 57 | 61 | 63 | 65 | 66 => Cap127Tier::AvoidOver100,
+        _ => Cap127Tier::FlatTopLowBenefit,
+    }
+}
+
+/// Returns `true` for the 10 attributes (`#41` + 9 headroom shields) where enabling `hi = 127`
+/// is supported and safe in FM 27.2.0.
+pub fn supports_headroom_127(id: i32) -> bool {
+    matches!(
+        cap127_tier(id),
+        Cap127Tier::FreshSafeOver100 | Cap127Tier::HeadroomRecommended
+    )
+}
+
+/// FM 27.2.0 `#41 Flair` inline evaluation at balanced tactical creative freedom (`CF = 10`):
+/// `v = min(100, raw / 2 + 25)`, `eff = max(1, (v + 1) / 2)`.
+/// Yields `raw=100 => (75, 38)`, `raw=127 => (88, 44)` (`+15.8%`) even at 100% fresh.
+pub const fn eval_flair_inline_cf10(raw: i32) -> (i32, i32) {
+    let v = raw / 2 + 25;
+    let clamped_v = if v > ENGINE_MAX_RAW {
+        ENGINE_MAX_RAW
+    } else {
+        v
+    };
+    let eff = (clamped_v + 1) / 2;
+    (clamped_v, if eff < 1 { 1 } else { eff })
+}
+
+/// Number of verified Tier-1b AI tactical direct-read sites for attribute `id` (12 attrs, 22 sites total).
+pub fn tier1b_ai_tactical_reads(id: i32) -> u8 {
+    match id {
+        15 => 1,
+        20 => 1,
+        22 => 2,
+        25 => 4,
+        30 => 1,
+        37 => 5,
+        38 => 1,
+        44 => 1,
+        53 => 3,
+        54 => 1,
+        61 => 1,
+        67 => 1,
+        _ => 0,
+    }
+}
+
+/// Returns `true` for the 5 attributes read directly by kick-velocity calculations without the
+/// standard `<= 100` fresh clamp (`#19, #30, #39, #40, #51`).
+pub fn tier1b_kick_velocity_bypass(id: i32) -> bool {
+    matches!(id, 19 | 30 | 39 | 40 | 51)
+}
+
+/// Returns `true` for the 10 attributes involved in the 11 inlined no-Stage-1 decision gates
+/// (dribbling / passing / panic-clear checks).
+pub fn has_inlined_no_stage1_gea(id: i32) -> bool {
+    matches!(id, 16 | 18 | 22 | 25 | 31 | 38 | 49 | 53 | 61 | 67)
+}
+
+/// Returns `true` for the exact 12 AI role-suitability "Avoid" slots where `lo <= -28`
+/// (`lo <= -37` even for maxed stars with `hi > 100`) can trigger `u8` wraparound if unisolated.
+pub fn is_role_avoid_slot(id: i32) -> bool {
+    matches!(
+        id,
+        16 | 22 | 25 | 35 | 38 | 41 | 44 | 46 | 47 | 52 | 53 | 67
+    )
+}
+
+/// Returns `true` for the exact 39 slots weighted by FM27's in-match AI role-suitability evaluator.
+pub fn is_role_weighted_slot(id: i32) -> bool {
+    (MIN_ATTR_ID..=MAX_ATTR_ID).contains(&id)
+        && !matches!(
+            id,
+            23 | 39 | 40 | 42 | 45 | 48 | 50 | 55 | 56 | 59 | 62..=66
+        )
+}
+
+/// Returns `true` for `#59 Consistency` and `#62 Important Matches`, where negative values (`lo < 0`)
+/// corrupt the signed pre-match consistency roll into near-100% severe off-day penalties.
+pub fn is_pcg32_negative_hazard(id: i32) -> bool {
+    matches!(id, 59 | 62)
+}
+
+/// Returns `true` for `#55 Leadership` and `#66 Determination`, which feed the `[97..=101]`
+/// Born Leader archetype and touchline shout reaction window (`>= 102` strips Born Leader).
+pub fn is_born_leader_window(id: i32) -> bool {
+    matches!(id, 55 | 66)
+}
+
+/// Returns `true` for attributes that can receive a pre-clamp `+20` match modifier (`#30, #44, #60`).
+pub fn has_preclamp_plus20(id: i32) -> bool {
+    matches!(id, 30 | 44 | 60)
+}
+
 /// Returns `true` for Left Foot (`#39`) and Right Foot (`#40`), the only modifiable slots
 /// that bypass FM 27.2.0's `min(val, 100)` upper clamp in both `get_effective_attribute`
 /// and `cache_updater`.
@@ -14,7 +133,29 @@ pub fn is_foot_attr(id: i32) -> bool {
     id == 39 || id == 40
 }
 
-/// Dual-anchor pivot on FM's `1..=100` raw scale:
+/// Bounds-aware pivot on FM's `1..=100` raw scale:
+/// - Expanding non-foot rules (`a > 1.0`) capped at `hi <= 100` anchor at FM 20 (`raw 100`) so
+///   they stretch downward without flat-topping FM 16..20.
+/// - Expanding rules with `hi > 100` (headroom / Flair over-100), compressing rules (`a <= 1.0`),
+///   and foot attributes (`#39/#40`) anchor at FM 12 (`raw 60`) so FM 18/19/20 stay distinct.
+pub fn pivot_raw_for_bounds(id: i32, a: f64, hi: i32) -> f64 {
+    if a > 1.0 && !is_foot_attr(id) && hi <= ENGINE_MAX_RAW {
+        PIVOT_TOP_RAW
+    } else {
+        PIVOT_RAW
+    }
+}
+
+/// Display-scale (`1..=20`) anchor corresponding to [`pivot_raw_for_bounds`].
+pub fn pivot_fm_for_bounds(id: i32, a: f64, hi: i32) -> i32 {
+    if a > 1.0 && !is_foot_attr(id) && hi <= ENGINE_MAX_RAW {
+        20
+    } else {
+        12
+    }
+}
+
+/// Dual-anchor pivot on FM's `1..=100` raw scale (assumes standard `hi <= 100` cap):
 /// - Expanding non-foot rules (`a > 1.0`) anchor at FM 20 (`raw 100`) so they stretch
 ///   downward into unclamped negative raw values without flat-topping FM 16..20 under
 ///   FM 27.2.0's `<= 100` match-engine cap.
@@ -22,20 +163,12 @@ pub fn is_foot_attr(id: i32) -> bool {
 ///
 /// Continuous at `a == 1.0` (`b = pivot * (1.0 - a) = 0.0` on both branches).
 pub fn pivot_raw_for(id: i32, a: f64) -> f64 {
-    if a > 1.0 && !is_foot_attr(id) {
-        PIVOT_TOP_RAW
-    } else {
-        PIVOT_RAW
-    }
+    pivot_raw_for_bounds(id, a, ENGINE_MAX_RAW)
 }
 
 /// Display-scale (`1..=20`) anchor corresponding to `pivot_raw_for(id, a)`.
 pub fn pivot_fm_for(id: i32, a: f64) -> i32 {
-    if a > 1.0 && !is_foot_attr(id) {
-        20
-    } else {
-        12
-    }
+    pivot_fm_for_bounds(id, a, ENGINE_MAX_RAW)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

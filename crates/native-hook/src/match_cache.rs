@@ -170,6 +170,7 @@ thread_local! {
 }
 
 pub fn evict_match(match_ptr: usize) {
+    crate::role_isolation::bump_role_mbi_epoch();
     let _ = MATCH_CACHE.try_with(|cell| {
         if let Ok(mut cache) = cell.try_borrow_mut() {
             if let Some(idx) = cache.find_slot(match_ptr) {

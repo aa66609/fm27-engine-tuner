@@ -2,21 +2,26 @@ use crate::{copy_app, export_gate, star_desk::{CellRef, StepKind}, star_text, ws
 use crate::curve_canvas::{EngineCurveData, render_engine_curve};
 use crate::deploy_text::{self, DeployText};
 use crate::engine::{
-    AttrFilter, GlossaryTab, attr_category_filter_matches, axis_max, curve_compact, engine_attr,
-    engine_effective_raw, eval_engine, gap_slider_range, glossary_short_label, heat_log_max,
-    is_speed_attr, trace_attr,
+    AttrFilter, GlossaryTab, MatchStatePreview, attr_category_filter_matches, axis_max,
+    curve_compact, engine_attr, eval_engine_in_state, feel_effective_raw, format_pipeline_raw_cell,
+    gap_slider_range, glossary_short_label, heat_log_max, is_outfield_oop_exempt, is_speed_attr,
+    oop_multiplier, temp_mod_for_attr, trace_attr_in_state,
 };
 use crate::hero_bundle::{HookHeroSupport, ZipHeroes};
 use crate::hero_desk::HeroDesk;
 use crate::hero_text::{self, HeroText};
 use crate::i18n::{
-    HookRefusal, Lang, attr_name, category_name, incompatible_hook_message,
-    match_scope_pill_label, match_scope_toast, pick, preset_desc,
+    AttrBadgeTone, HookRefusal, Lang, attr_cap_badges, attr_controls_guard_note, attr_name,
+    category_name, flair_match_state_pill, headroom_127_toggle_toast, incompatible_hook_message,
+    match_scope_pill_label, match_scope_toast, option_c_applied_toast, option_c_apply_button_label,
+    option_c_import_toast, option_c_preview_summary, option_c_profile_applied_toast, pick,
+    pipe_cap_caption, preset_desc,
     preset_label, zoom_auto_toast, zoom_pill_tooltip, zoom_toast,
 };
 use crate::model::{
-    BuiltinPreset, KNOWN_ATTRS, LeverConfig, MatchScope, MixEntry, RemapRule, attr_category,
-    attr_matches_query, is_foot_attr, pivot_fm_for, pivot_raw_for, round3,
+    BuiltinPreset, Cap127Tier, ENGINE_MAX_RAW, KNOWN_ATTRS, LeverConfig, MatchScope, MixEntry,
+    OptionCOptimizeReport, RemapRule, attr_category, attr_matches_query, cap127_tier, is_foot_attr,
+    pivot_fm_for_bounds, pivot_raw_for_bounds, round3, supports_headroom_127,
 };
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, discover_fm27_install, export_share_json,
@@ -324,6 +329,166 @@ fn resolve_undo_profile_baseline(
     snap
 }
 
+fn push_undo_snapshot(
+    undo_stack: &mut Vec<UndoSnapshot>,
+    redo_stack: &mut Vec<UndoSnapshot>,
+    snap: UndoSnapshot,
+) {
+    undo_stack.push(snap);
+    if undo_stack.len() > 80 {
+        undo_stack.remove(0);
+    }
+    redo_stack.clear();
+}
+
+/// Applies FM 27.2.0 Option C recommended setup onto `state`, pushing an undo snapshot only when
+/// at least one channel changes.
+fn apply_option_c_with_undo(
+    state: &mut UndoSnapshot,
+    undo_stack: &mut Vec<UndoSnapshot>,
+    redo_stack: &mut Vec<UndoSnapshot>,
+) -> OptionCOptimizeReport {
+    let mut next = state.config.clone();
+    let report = next.apply_option_c_recommended();
+    if report.is_empty() {
+        return report;
+    }
+    push_undo_snapshot(undo_stack, redo_stack, state.clone());
+    state.config = next;
+    state.active_preset = None;
+    report
+}
+
+/// Commits an externally imported `levers.cfg` into `state` with automatic FM 27.2.0 Option C
+/// optimization and a 2-step undo trail whenever optimization applies:
+/// - Undo #1 (`before_import`) restores the pre-import state.
+/// - Undo #2 (`raw_imported`, pushed only when `!preview.is_empty()`) restores the exact untouched
+///   raw imported file (preserving all mixes and original bounds) on the first `Ctrl+Z`.
+fn commit_external_import_with_undo(
+    state: &mut UndoSnapshot,
+    undo_stack: &mut Vec<UndoSnapshot>,
+    redo_stack: &mut Vec<UndoSnapshot>,
+    imported_cfg: &LeverConfig,
+    suggested_name: &str,
+) -> OptionCOptimizeReport {
+    push_undo_snapshot(undo_stack, redo_stack, state.clone());
+
+    state.config = imported_cfg.clone();
+    state.baseline_config = imported_cfg.clone();
+    state.active_preset = None;
+    state.baseline_preset = resolve_config_identity(imported_cfg, &[]).0;
+    state.active_profile_id = None;
+    state.active_profile_name = Some(suggested_name.to_string());
+
+    if imported_cfg.preview_option_c_optimization().is_empty() {
+        return OptionCOptimizeReport::default();
+    }
+
+    push_undo_snapshot(undo_stack, redo_stack, state.clone());
+    state.config.apply_option_c_recommended()
+}
+
+/// Links the active workbench state (and, when auto-optimization pushed an intermediate
+/// `raw_imported` undo entry, that top undo snapshot too) to a newly saved profile after
+/// `Apply & Save` succeeds. Leaves `before_import` and save-error rollback untouched.
+fn link_saved_profile_after_external_import(
+    state: &mut UndoSnapshot,
+    undo_stack: &mut [UndoSnapshot],
+    opt_report: OptionCOptimizeReport,
+    saved: &SavedProfile,
+) {
+    state.active_profile_id = Some(saved.id.clone());
+    state.active_profile_name = Some(saved.name.clone());
+    state.baseline_config = state.config.clone();
+    state.baseline_preset = None;
+    if !opt_report.is_empty()
+        && let Some(raw_snap) = undo_stack.last_mut()
+    {
+        raw_snap.active_profile_id = Some(saved.id.clone());
+        raw_snap.active_profile_name = Some(saved.name.clone());
+        raw_snap.baseline_preset = None;
+    }
+}
+
+/// Applies a saved profile into `state`, automatically running FM 27.2.0 Option C optimization
+/// whenever the saved profile carries validation warnings or non-unit mix sums that Option C can
+/// optimize (legacy/unoptimized profiles), while leaving clean user-customized profiles untouched
+/// (preserving intentional `100` vs `127` choices).
+///
+/// Undo contract:
+/// - Undo #1 (`before_apply`) is always pushed and restores the pre-apply workbench state.
+/// - Undo #2 (`raw_saved_profile`, pushed only when auto-optimization runs) keeps
+///   `active_profile_id`/`active_profile_name` and `baseline_config = raw_cfg`, so `Ctrl+Z` #1
+///   restores the exact saved profile on disk with 0 diffs, and `Ctrl+Z` #2 restores pre-apply.
+/// - `state.baseline_config` stays `raw_cfg` (what's on disk in `profiles.json`), so `Diffs`
+///   accurately marks the profile as `Edited` and lets the user click `Update` to persist it.
+fn apply_saved_profile_with_undo(
+    state: &mut UndoSnapshot,
+    undo_stack: &mut Vec<UndoSnapshot>,
+    redo_stack: &mut Vec<UndoSnapshot>,
+    profile_id: &str,
+    profile_name: &str,
+    raw_cfg: &LeverConfig,
+    lang: Lang,
+) -> OptionCOptimizeReport {
+    push_undo_snapshot(undo_stack, redo_stack, state.clone());
+
+    state.config = raw_cfg.clone();
+    state.baseline_config = raw_cfg.clone();
+    state.active_profile_id = Some(profile_id.to_string());
+    state.active_profile_name = Some(profile_name.to_string());
+    state.active_preset = None;
+    state.baseline_preset = None;
+
+    let needs_auto_opt = !raw_cfg.validate_lang(lang).warnings.is_empty()
+        || !raw_cfg.non_unit_mix_channels().is_empty();
+    if !needs_auto_opt {
+        return OptionCOptimizeReport::default();
+    }
+
+    let opt_preview = raw_cfg.preview_option_c_optimization();
+    if opt_preview.is_empty()
+        || (opt_preview.capped_to_100 == 0 && opt_preview.normalized_mixes == 0)
+    {
+        return OptionCOptimizeReport::default();
+    }
+
+    push_undo_snapshot(undo_stack, redo_stack, state.clone());
+    state.config.apply_option_c_recommended()
+}
+
+const COMPARATOR_ANCHOR_NEAR_RIGHT_FRAC: f32 = 0.65;
+
+fn comparator_anchor_header_merged(
+    anchor_frac: f32,
+    engine_mode: bool,
+    pivot_fm: i32,
+    anchor_val: i32,
+    max_val: i32,
+    lang: Lang,
+) -> Option<String> {
+    if anchor_frac <= COMPARATOR_ANCHOR_NEAR_RIGHT_FRAC {
+        return None;
+    }
+    Some(if engine_mode {
+        match lang {
+            Lang::ZhTw => format!("{pivot_fm} 分錨點 {anchor_val} · 上限 {max_val}"),
+            Lang::ZhCn => format!("{pivot_fm} 分锚点 {anchor_val} · 上限 {max_val}"),
+            Lang::En => format!("Anchor {pivot_fm} → {anchor_val} · Max {max_val}"),
+            Lang::Ko => format!("{pivot_fm}점 기준 {anchor_val} · 최대 {max_val}"),
+            Lang::Ja => format!("{pivot_fm}点基準 {anchor_val} · 上限 {max_val}"),
+        }
+    } else {
+        match lang {
+            Lang::ZhTw => format!("{pivot_fm} 分錨點 · 上限 {max_val}"),
+            Lang::ZhCn => format!("{pivot_fm} 分锚点 · 上限 {max_val}"),
+            Lang::En => format!("Anchor {pivot_fm} · Max {max_val}"),
+            Lang::Ko => format!("{pivot_fm}점 기준 · 최대 {max_val}"),
+            Lang::Ja => format!("{pivot_fm}点基準 · 上限 {max_val}"),
+        }
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenModal {
     Profiles,
@@ -403,6 +568,7 @@ pub struct TunerApp {
     pub(crate) filter: AttrFilter,
     pub(crate) search_query: String,
     pub(crate) probe_fm: i32,
+    pub(crate) match_state: MatchStatePreview,
     pub(crate) compare_mode: CompareMode,
     pub(crate) glossary_tab: GlossaryTab,
     pub(crate) add_mix_query: String,
@@ -605,6 +771,7 @@ impl TunerApp {
             filter: AttrFilter::Core,
             search_query: String::new(),
             probe_fm: 18,
+            match_state: MatchStatePreview::fresh(),
             compare_mode: CompareMode::Engine,
             glossary_tab: GlossaryTab::Conv,
             add_mix_query: String::new(),
@@ -699,17 +866,21 @@ impl TunerApp {
         }
     }
 
+    fn apply_snapshot_fields(&mut self, snap: UndoSnapshot) {
+        self.config = snap.config;
+        self.baseline_config = snap.baseline_config;
+        self.active_preset = snap.active_preset;
+        self.baseline_preset = snap.baseline_preset;
+        self.active_profile_id = snap.active_profile_id;
+        self.active_profile_name = snap.active_profile_name;
+    }
+
     fn restore_undo(&mut self, snap: UndoSnapshot) {
         let resolved =
             resolve_undo_profile_baseline(snap, &self.profiles, &self.balanced_baseline);
-        self.config = resolved.config;
+        self.apply_snapshot_fields(resolved);
         self.ws.star.clear_drafts();
         self.cancel_star_hold();
-        self.baseline_config = resolved.baseline_config;
-        self.active_preset = resolved.active_preset;
-        self.baseline_preset = resolved.baseline_preset;
-        self.active_profile_id = resolved.active_profile_id;
-        self.active_profile_name = resolved.active_profile_name;
     }
 
     pub(crate) fn cancel_star_hold(&mut self) {
@@ -721,11 +892,7 @@ impl TunerApp {
 
     pub(crate) fn push_undo(&mut self) {
         let snap = self.snapshot_undo();
-        self.undo_stack.push(snap);
-        if self.undo_stack.len() > 80 {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        push_undo_snapshot(&mut self.undo_stack, &mut self.redo_stack, snap);
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -1187,8 +1354,54 @@ impl TunerApp {
     }
 
     fn active_pivot(&self, id: i32) -> (i32, f64) {
-        let a = self.config.channel(id).remap.map(|r| r.a).unwrap_or(1.0);
-        (pivot_fm_for(id, a), pivot_raw_for(id, a))
+        let (a, hi) = self
+            .config
+            .channel(id)
+            .remap
+            .map(|r| (r.a, r.hi))
+            .unwrap_or((1.0, ENGINE_MAX_RAW));
+        (pivot_fm_for_bounds(id, a, hi), pivot_raw_for_bounds(id, a, hi))
+    }
+
+    pub(crate) fn action_apply_option_c_recommended(&mut self, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        let mut cur = self.snapshot_undo();
+        let report = apply_option_c_with_undo(&mut cur, &mut self.undo_stack, &mut self.redo_stack);
+        if report.is_empty() {
+            return;
+        }
+        self.apply_snapshot_fields(cur);
+        let msg = option_c_applied_toast(report, self.lang);
+        self.set_toast(ToastKind::Success, msg, None, cx);
+        cx.notify();
+    }
+
+    fn headroom_toggle_should_noop(cur_hi: i32, enable: bool) -> bool {
+        (enable && cur_hi == 127) || (!enable && cur_hi <= ENGINE_MAX_RAW)
+    }
+
+    pub(crate) fn action_toggle_headroom_127(&mut self, id: i32, enable: bool, cx: &mut Context<Self>) {
+        self.commit_active_edit_buffer();
+        if !supports_headroom_127(id) {
+            return;
+        }
+        let cur_hi = self
+            .config
+            .channel(id)
+            .remap
+            .map(|r| r.hi)
+            .unwrap_or(ENGINE_MAX_RAW);
+        if Self::headroom_toggle_should_noop(cur_hi, enable) {
+            return;
+        }
+        self.push_undo();
+        if self.config.set_headroom_127(id, enable) {
+            self.active_preset = None;
+            let fm20_raw = self.config.eval_channel_curve(id, 100.0);
+            let msg = headroom_127_toggle_toast(id, enable, fm20_raw, self.lang);
+            self.set_toast(ToastKind::Success, msg, None, cx);
+            cx.notify();
+        }
     }
 
     fn validation_warning_summary(lang: Lang, warnings: &[String]) -> String {
@@ -1200,10 +1413,10 @@ impl TunerApp {
             let extra = n - 1;
             match lang {
                 Lang::ZhTw => format!("{first}（另有 {extra} 項警示，詳見修改摘要／「套用至 FM27」視窗）"),
-                Lang::ZhCn => format!("{first}（另有 {extra} 项警示，详见修改摘要／“应用至 FM27”窗口）"),
-                Lang::En => format!("{first} (+{extra} more; see Summary / Apply to FM27)"),
+                Lang::ZhCn => format!("{first}（另有 {extra} 项提示，详见修改摘要／“应用至 FM27”窗口）"),
+                Lang::En => format!("{first} (+{extra} more; see Diffs / Apply to FM27)"),
                 Lang::Ko => format!("{first} (외 {extra}건 — 변경 요약/FM27에 적용 창 참고)"),
-                Lang::Ja => format!("{first}（他 {extra} 件・変更要約／「FM27へ反映」画面を参照）"),
+                Lang::Ja => format!("{first}（他 {extra} 件・変更一覧／「FM27へ反映」画面を参照）"),
             }
         }
     }
@@ -1213,21 +1426,29 @@ impl TunerApp {
         let Some(p) = self.profiles.iter().find(|x| x.id == id).cloned() else {
             return;
         };
-        let cfg = LeverConfig::parse(&p.cfg_text);
-        self.push_undo();
-        self.config = cfg.clone();
+        let raw_cfg = LeverConfig::parse(&p.cfg_text);
+        let mut cur = self.snapshot_undo();
+        let opt_report = apply_saved_profile_with_undo(
+            &mut cur,
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            &p.id,
+            &p.name,
+            &raw_cfg,
+            self.lang,
+        );
+        self.apply_snapshot_fields(cur);
         self.ws.star.clear_drafts();
-        self.baseline_config = cfg.clone();
-        self.active_profile_id = Some(p.id.clone());
-        self.active_profile_name = Some(p.name.clone());
-        self.active_preset = None;
-        self.baseline_preset = None;
         self.modal = None;
         self.armed_delete_id = None;
-        let ch = cfg.active_channel_count();
-        let ru = cfg.active_rule_count();
-        let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
-        let msg = copy_app::profile_applied_toast(self.lang, &p.name, ch, ru, scope_lbl);
+        let msg = if !opt_report.is_empty() {
+            option_c_profile_applied_toast(self.lang, &p.name, opt_report)
+        } else {
+            let ch = self.config.active_channel_count();
+            let ru = self.config.active_rule_count();
+            let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
+            copy_app::profile_applied_toast(self.lang, &p.name, ch, ru, scope_lbl)
+        };
         let rep = self.config.validate_lang(self.lang);
         if rep.warnings.is_empty() {
             self.set_toast(ToastKind::Success, msg, None, cx);
@@ -1463,12 +1684,16 @@ impl TunerApp {
         let Some(prev) = self.import_preview.take() else {
             return;
         };
-        self.push_undo();
-        self.config = prev.config.clone();
+        let mut cur = self.snapshot_undo();
+        let opt_report = commit_external_import_with_undo(
+            &mut cur,
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            &prev.config,
+            &prev.suggested_name,
+        );
+        self.apply_snapshot_fields(cur);
         self.ws.star.clear_drafts();
-        self.baseline_config = prev.config.clone();
-        self.active_preset = None;
-        self.baseline_preset = resolve_config_identity(&prev.config, &[]).0;
         self.import_error = None;
         let val_warnings = self.config.validate_lang(self.lang).warnings;
 
@@ -1479,8 +1704,6 @@ impl TunerApp {
                 self.import_save_name.clone()
             };
             if let Err(lock_msg) = self.ensure_profiles_safe_to_write() {
-                self.active_profile_id = None;
-                self.active_profile_name = Some(prev.suggested_name.clone());
                 self.set_toast(ToastKind::Error, lock_msg, None, cx);
                 self.modal = None;
                 cx.notify();
@@ -1491,17 +1714,33 @@ impl TunerApp {
                 upsert_profile_lang(&mut self.profiles, &name, &prev.note, &self.config, self.lang);
             match save_profiles_to_path(&self.profiles_path, &self.profiles) {
                 Ok(()) => {
-                    self.active_profile_id = Some(saved.id);
-                    self.active_profile_name = Some(saved.name.clone());
-                    self.baseline_preset = None;
+                    let mut post_save = self.snapshot_undo();
+                    link_saved_profile_after_external_import(
+                        &mut post_save,
+                        &mut self.undo_stack,
+                        opt_report,
+                        &saved,
+                    );
+                    self.apply_snapshot_fields(post_save);
                     let total = self.profiles.len();
                     let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
-                    let msg = match self.lang {
-                        Lang::ZhTw => format!("已套用並存入我的方案「{}」· {scope_lbl} · 目前共 {total} 個方案", saved.name),
-                        Lang::ZhCn => format!("已应用并存入我的方案“{}”· {scope_lbl} · 当前共 {total} 个方案", saved.name),
-                        Lang::En => format!("Applied & saved \"{}\" · {scope_lbl} ({total} saved total)", saved.name),
-                        Lang::Ko => format!("\"{}\" 적용 및 저장됨 · {scope_lbl} (총 {total}개 프리셋)", saved.name),
-                        Lang::Ja => format!("「{}」を適用して保存しました · {scope_lbl}（計{total}件）", saved.name),
+                    let msg = if !opt_report.is_empty() {
+                        option_c_import_toast(
+                            self.lang,
+                            &saved.name,
+                            prev.channel_count,
+                            prev.rule_count,
+                            opt_report,
+                            Some(total),
+                        )
+                    } else {
+                        match self.lang {
+                            Lang::ZhTw => format!("已套用並存入我的方案「{}」· {scope_lbl} · 目前共 {total} 個方案", saved.name),
+                            Lang::ZhCn => format!("已应用并存入我的方案“{}”· {scope_lbl} · 当前共 {total} 个方案", saved.name),
+                            Lang::En => format!("Applied & saved \"{}\" · {scope_lbl} ({total} saved total)", saved.name),
+                            Lang::Ko => format!("\"{}\" 적용 및 저장됨 · {scope_lbl} (총 {total}개 프리셋)", saved.name),
+                            Lang::Ja => format!("「{}」を適用して保存しました · {scope_lbl}（計{total}件）", saved.name),
+                        }
                     };
                     if val_warnings.is_empty() {
                         self.set_toast(ToastKind::Success, msg, None, cx);
@@ -1512,8 +1751,6 @@ impl TunerApp {
                 }
                 Err(e) => {
                     self.profiles = prev_profiles;
-                    self.active_profile_id = None;
-                    self.active_profile_name = Some(prev.suggested_name.clone());
                     let msg = match self.lang {
                         Lang::ZhTw => format!("設定已套用至工作台，但寫入方案庫失敗：{e}"),
                         Lang::ZhCn => format!("设置已应用至工作台，但写入方案库失败：{e}"),
@@ -1525,15 +1762,24 @@ impl TunerApp {
                 }
             }
         } else {
-            self.active_profile_id = None;
-            self.active_profile_name = Some(prev.suggested_name.clone());
             let scope_lbl = match_scope_pill_label(self.config.scope, self.lang);
-            let msg = match self.lang {
-                Lang::ZhTw => format!("已套用匯入設定「{}」：{} 個通道、{} 條規則 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::ZhCn => format!("已应用导入设置“{}”：{} 个通道、{} 条规则 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::En => format!("Applied import \"{}\": {} · {scope_lbl}", prev.suggested_name, crate::copy_app::en_channels_rules(prev.channel_count, prev.rule_count)),
-                Lang::Ko => format!("가져온 설정 \"{}\" 적용됨: {}개 채널, {}개 규칙 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
-                Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+            let msg = if !opt_report.is_empty() {
+                option_c_import_toast(
+                    self.lang,
+                    &prev.suggested_name,
+                    prev.channel_count,
+                    prev.rule_count,
+                    opt_report,
+                    None,
+                )
+            } else {
+                match self.lang {
+                    Lang::ZhTw => format!("已套用匯入設定「{}」：{} 個通道、{} 條規則 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                    Lang::ZhCn => format!("已应用导入设置“{}”：{} 个通道、{} 条规则 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                    Lang::En => format!("Applied import \"{}\": {} · {scope_lbl}", prev.suggested_name, crate::copy_app::en_channels_rules(prev.channel_count, prev.rule_count)),
+                    Lang::Ko => format!("가져온 설정 \"{}\" 적용됨: {}개 채널, {}개 규칙 · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                    Lang::Ja => format!("「{}」を適用しました：{}ch・{}ルール · {scope_lbl}", prev.suggested_name, prev.channel_count, prev.rule_count),
+                }
             };
             if val_warnings.is_empty() {
                 self.set_toast(ToastKind::Success, msg, None, cx);
@@ -1688,6 +1934,9 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         submit_drafts(self, None);
         self.dismiss_stale_toast();
+        if let Some(ref info) = self.fm27_info {
+            self.fm27_info = Some(inspect_fm27_dir(&info.path, info.source));
+        }
         self.ws.hero.refresh_deploy(self.lang);
         self.modal = Some(OpenModal::DeployConfirm(self.config.scope));
         cx.notify();
@@ -2433,12 +2682,27 @@ impl TunerApp {
             .into_any_element()
     }
 
+    fn badge_colors(tone: AttrBadgeTone) -> (u32, u32, u32) {
+        match tone {
+            AttrBadgeTone::Danger => (tok::ERR_SOFT, tok::ERR, tok::ERR),
+            AttrBadgeTone::FreshGreen => (tok::PRIMARY_SOFT, tok::PRIMARY, tok::PRIMARY),
+            AttrBadgeTone::HeadroomBlue => (tok::NERF_SOFT, tok::LINE, tok::NERF_INK),
+            AttrBadgeTone::HeadroomBlueActive => (tok::NERF_SOFT, tok::NERF, tok::NERF_INK),
+            AttrBadgeTone::FlatTopAmber => (tok::BOOST_SOFT, tok::BOOST, tok::BOOST_INK),
+            AttrBadgeTone::AvoidIsoAmber => (tok::BOOST_SOFT, tok::LINE, tok::BOOST_INK),
+        }
+    }
+
     fn render_attr_row(&self, id: i32, heat_max: f64, cx: &mut Context<Self>) -> AnyElement {
         let sel = id == self.selected_id;
         let info = engine_attr(id);
         let name = attr_name(id, self.lang);
         let modified = self.config.is_channel_modified_from(id, &self.baseline_config);
         let (badge_txt, badge_col) = self.mult_badge(id);
+        let show_mix_pill = rail_show_mix_pill(&self.config, id);
+        let rail_tag = attr_cap_badges(id, self.config.channel(id).remap, self.lang)
+            .into_iter()
+            .find_map(|b| b.compact_rail.map(|lbl| (b.tone, lbl)));
 
         let w_frac = (((1.0 + info.live as f64).ln() / heat_max).clamp(0.03, 1.0)) as f32;
         let roll_ratio = if info.live > 0 {
@@ -2480,10 +2744,12 @@ impl TunerApp {
                     .gap(u(4.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .gap(u(5.))
-                            .min_w_0()
                             .child(
                                 div()
                                     .w(u(5.))
@@ -2494,6 +2760,8 @@ impl TunerApp {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(u(12.5))
                                     .font_weight(if sel { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(c(tok::INK))
@@ -2502,6 +2770,7 @@ impl TunerApp {
                             .when(modified, |d| {
                                 d.child(
                                     div()
+                                        .flex_none()
                                         .w(u(6.))
                                         .h(u(6.))
                                         .rounded(u(999.))
@@ -2511,11 +2780,51 @@ impl TunerApp {
                     )
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(u(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(badge_col))
-                            .child(badge_txt),
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
+                            .when_some(rail_tag, |row, (tone, lbl)| {
+                                let (bg, border, fg) = Self::badge_colors(tone);
+                                row.child(
+                                    div()
+                                        .px(u(4.))
+                                        .rounded(u(4.))
+                                        .bg(c(bg))
+                                        .border_1()
+                                        .border_color(c(border))
+                                        .font_family(FONT_MONO)
+                                        .text_size(u(9.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(fg))
+                                        .whitespace_nowrap()
+                                        .child(lbl),
+                                )
+                            })
+                            .when(show_mix_pill, |row| {
+                                row.child(
+                                    div()
+                                        .px(u(4.))
+                                        .rounded(u(4.))
+                                        .bg(c(tok::PRIMARY_SOFT))
+                                        .border_1()
+                                        .border_color(ca(tok::PIVOT_LINE_A))
+                                        .text_size(u(9.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(tok::PRIMARY))
+                                        .whitespace_nowrap()
+                                        .child(rail_mix_pill_label(self.lang)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(u(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(badge_col))
+                                    .whitespace_nowrap()
+                                    .child(badge_txt),
+                            ),
                     ),
             )
             .child(
@@ -2533,33 +2842,7 @@ impl TunerApp {
     }
 
     fn mult_badge(&self, id: i32) -> (String, u32) {
-        let ch = self.config.channel(id);
-        let a = ch.remap.map(|r| r.a).unwrap_or(1.0);
-        let has_non_default_remap = ch
-            .remap
-            .map(|r| !r.is_approx_eq(&RemapRule::default()))
-            .unwrap_or(false);
-        let has_scaled_mix = !ch.mixes.is_empty() && (ch.mix_weight_sum() - 1.0).abs() > 0.005;
-        let help = self.config.help_share(id);
-        if (a - 1.0).abs() > 0.005 {
-            let col = if a > 1.0 { tok::BOOST_INK } else { tok::NERF_INK };
-            (format!("×{a:.2}"), col)
-        } else if has_non_default_remap {
-            (
-                self.t("微調", "微调", "Custom", "조정", "調整").to_string(),
-                tok::PRIMARY,
-            )
-        } else if help > 0.005 || has_scaled_mix {
-            (
-                self.t("融合", "融合", "Mix", "연계", "連動").to_string(),
-                tok::PRIMARY,
-            )
-        } else {
-            (
-                self.t("原版", "原版", "Base", "원판", "原版").to_string(),
-                tok::SUBTLE,
-            )
-        }
+        channel_mult_badge(&self.config, id, self.lang)
     }
 
     /* ---------- Column 2: Center Workbench (flex-1) ---------- */
@@ -2571,29 +2854,10 @@ impl TunerApp {
         let cat = category_name(attr_category(id), self.lang);
         let (mult_txt, mult_col) = self.mult_badge(id);
         let ch_rule = self.config.channel(id);
-        let a = ch_rule.remap.map(|r| r.a).unwrap_or(1.0);
-        let has_non_default_remap = ch_rule
-            .remap
-            .map(|r| !r.is_approx_eq(&RemapRule::default()))
-            .unwrap_or(false);
-        let has_scaled_mix =
-            !ch_rule.mixes.is_empty() && (ch_rule.mix_weight_sum() - 1.0).abs() > 0.005;
-        let help = self.config.help_share(id);
-        let feeds = self.config.feeds_channels(id);
         let ch_modified = self.config.is_channel_modified_from(id, &self.baseline_config);
-        let mult_sub = if a > 1.005 {
-            self.t("強弱差距放大", "强弱差距放大", "Gap Amplified", "격차 확대", "実力差拡大")
-        } else if a < 0.995 {
-            self.t("優勢收斂", "优势收敛", "Gap Tightened", "격차 완화", "優位抑制")
-        } else if has_non_default_remap {
-            self.t("進階位移/範圍", "高级位移/范围", "Offset / Bounds", "오프셋/범위 조정", "オフセット/範囲調整")
-        } else if help > 0.005 || has_scaled_mix {
-            self.t("只融合，不放大", "只融合，不放大", "Blended Only", "연계만 적용", "連動のみ")
-        } else if !feeds.is_empty() {
-            self.t("本身原版 · 支援融合", "本身原版 · 支持融合", "Vanilla · Feeds Others", "원판 · 타 항목 연계", "原版・他能力へ連動")
-        } else {
-            self.t("與原版相同", "与原版相同", "Vanilla FM27", "순정 원판", "バニラ同等")
-        };
+        let header_badges = attr_cap_badges(id, ch_rule.remap, self.lang);
+        let opt_preview = self.config.preview_option_c_optimization();
+        let mult_sub = workbench_mult_sub(&self.config, id, self.lang);
 
         let watched_only = self.config.scope == MatchScope::WatchedOnly;
 
@@ -2809,12 +3073,15 @@ impl TunerApp {
                                     .gap(u(10.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(u(2.))
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(u(7.))
                                     .child(
@@ -2847,7 +3114,22 @@ impl TunerApp {
                                                 .text_color(c(tok::PRIMARY))
                                                 .child(self.t("核心項", "核心项", "Core", "핵심", "コア")),
                                         )
-                                    }),
+                                    })
+                                    .children(header_badges.into_iter().map(|b| {
+                                        let (bg, border, fg) = Self::badge_colors(b.tone);
+                                        div()
+                                            .px(u(7.))
+                                            .py(u(2.))
+                                            .rounded(u(999.))
+                                            .bg(c(bg))
+                                            .border_1()
+                                            .border_color(c(border))
+                                            .text_size(u(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(fg))
+                                            .whitespace_nowrap()
+                                            .child(b.label)
+                                    })),
                             )
                             .child(
                                 div()
@@ -2858,6 +3140,7 @@ impl TunerApp {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(u(10.))
@@ -2865,6 +3148,8 @@ impl TunerApp {
                                 d.child(
                                     div()
                                         .id("btn-reset-ch")
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .px(u(8.))
                                         .py(u(3.))
                                         .rounded(u(6.))
@@ -2902,17 +3187,72 @@ impl TunerApp {
                                             .text_size(u(17.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(mult_col))
+                                            .whitespace_nowrap()
                                             .child(mult_txt),
                                     )
                                     .child(
                                         div()
                                             .text_size(u(11.))
                                             .text_color(c(tok::MUTED))
+                                            .whitespace_nowrap()
                                             .child(mult_sub),
                                     ),
                             ),
                     ),
             )
+            .when(!opt_preview.is_empty(), |body| {
+                let has_fix = opt_preview.capped_to_100 > 0 || opt_preview.normalized_mixes > 0;
+                let (bg_col, bd_col, txt_col) = if has_fix {
+                    (tok::BOOST_SOFT, tok::BOOST, tok::BOOST_INK)
+                } else {
+                    (tok::PRIMARY_SOFT, tok::PRIMARY, tok::INK)
+                };
+                body.child(
+                    div()
+                        .flex_none()
+                        .px(u(10.))
+                        .py(u(7.))
+                        .rounded(u(8.))
+                        .bg(c(bg_col))
+                        .border_1()
+                        .border_color(c(bd_col))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(u(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(txt_col))
+                                .child(option_c_preview_summary(opt_preview, self.lang)),
+                        )
+                        .child(
+                            div()
+                                .id("wb-apply-option-c")
+                                .flex_none()
+                                .h(u(26.))
+                                .px(u(10.))
+                                .rounded(u(6.))
+                                .bg(c(tok::PRIMARY))
+                                .hover(|s| s.bg(c(tok::PRIMARY_HOVER)))
+                                .text_size(u(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(tok::PRIMARY_INK))
+                                .whitespace_nowrap()
+                                .flex()
+                                .items_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.action_apply_option_c_recommended(cx);
+                                }))
+                                .child(option_c_apply_button_label(self.lang)),
+                        ),
+                )
+            })
             .child(self.render_pipeline_card(cx))
             .child(self.render_comparator_section(cx))
             .child(self.render_controls_row(cx)),
@@ -2930,7 +3270,9 @@ impl TunerApp {
     fn render_pipeline_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.selected_id;
         let info = engine_attr(id);
-        let t = trace_attr(&self.config, id, self.probe_fm);
+        let state = self.match_state;
+        let t = trace_attr_in_state(&self.config, id, self.probe_fm, state);
+        let m_tmod = temp_mod_for_attr(id, t.mod_val, state);
         let name = attr_name(id, self.lang);
         let ch_rule = self.config.channel(id);
         let remap = ch_rule.remap;
@@ -2938,8 +3280,6 @@ impl TunerApp {
         let has_non_default_remap = remap
             .map(|r| !r.is_approx_eq(&RemapRule::default()))
             .unwrap_or(false);
-        let has_scaled_mix =
-            !ch_rule.mixes.is_empty() && (ch_rule.mix_weight_sum() - 1.0).abs() > 0.005;
         let remap_sub = if has_slope_remap {
             let a_v = remap.unwrap().a;
             match self.lang {
@@ -2951,12 +3291,16 @@ impl TunerApp {
         } else if has_non_default_remap {
             self.t("位移/範圍已調", "位移/范围已调", "Offset / bounds", "오프셋/범위", "オフセット/範囲")
                 .to_string()
-        } else if self.config.help_share(id) > 0.005 || has_scaled_mix {
+        } else if channel_has_active_mix(&self.config, id) {
             self.t("僅套用融合", "仅套用融合", "Mix only", "연계만 적용", "連動のみ").to_string()
         } else {
             self.t("原值不變", "原值不变", "Unchanged", "원값 유지", "変更なし").to_string()
         };
-        let pre_sub = info.precomp_compact(self.lang);
+        let pre_sub = if id == 41 {
+            self.t("自由度 10 (÷2+25)", "自由度 10 (÷2+25)", "÷2 + 25 (CF 10)", "자유도10 (÷2+25)", "創造性10 (÷2+25)")
+        } else {
+            info.precomp_compact(self.lang)
+        };
         let cur_sub = curve_compact(info.curve, self.lang);
         let probe_frac = (self.probe_fm - 1) as f32 / 19.0;
 
@@ -3021,14 +3365,17 @@ impl TunerApp {
                 Lang::Ja => format!(" 変更値 {mv} がMod負値領域に入り原版の底上げを相殺します。"),
             });
         }
-        if t.engine_capped {
+        if t.engine_capped || (id == 41 && t.mod_val > ENGINE_MAX_RAW) {
+            cap.push_str(&pipe_cap_caption(id, t.mod_val, self.lang));
+        } else if !state.is_fresh() && t.mod_val > ENGINE_MAX_RAW && cap127_tier(id) == Cap127Tier::HeadroomRecommended {
             let mv = fmt_minus_int(t.mod_val);
+            let adj = fmt_minus_int(t.mod_val + m_tmod);
             cap.push_str(&match self.lang {
-                Lang::ZhTw => format!(" 模組輸出 {mv} 超過 100，FM 27.2.0 比賽引擎會先截斷至 100 再換算（超出部分僅在疲勞／非慣用位置扣分時緩衝）。"),
-                Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100，FM 27.2.0 比赛引擎会先截断至 100 再换算（超出部分仅在疲劳／非惯用位置扣分时缓冲）。"),
-                Lang::En => format!(" Modded raw {mv} exceeds 100: FM 27.2.0 caps non-foot values at 100 before curves (excess only buffers fatigue or out-of-position penalties)."),
-                Lang::Ko => format!(" 모드 원값 {mv}가 100을 초과해 FM 27.2.0 매치 엔진이 환산 전 100으로 제한합니다 (초과분은 피로/비주포지션 페널티 완충에만 작용)."),
-                Lang::Ja => format!(" 変更値 {mv} は100超過のため、FM 27.2.0 の試合エンジンが換算前に100へ制限します（超過分は疲労や適正外ペナルティの緩衝のみ）。"),
+                Lang::ZhTw => format!(" 127 護盾吸收了場上扣分（{mv} → {adj}），保住了頂級球星的表現水準。"),
+                Lang::ZhCn => format!(" 127 护盾抵消了场上扣分（{mv} → {adj}），保住了高分水准。"),
+                Lang::En => format!(" 127 Shield absorbed the match penalty ({mv} → {adj}), preserving high-end output."),
+                Lang::Ko => format!(" 127 완충 구간이 경기 페널티를 흡수했습니다({mv} → {adj})."),
+                Lang::Ja => format!(" 127 緩衝枠が試合中の減点を吸収しました（{mv} → {adj}）。"),
             });
         }
         if let Some(is_hi) = t.clamped
@@ -3108,6 +3455,176 @@ impl TunerApp {
                             ),
                     ),
             )
+            // Compact single-row (24px) MatchStatePreview toggle bar
+            .child({
+                let oop_m = oop_multiplier(id);
+                let state_hint: Option<(u32, u32, SharedString)> = if id == 41 {
+                    let fm20_raw = self.config.eval_channel_curve(41, 100.0);
+                    let (boosted, lbl) = flair_match_state_pill(fm20_raw, self.lang);
+                    let (bg, fg) = if boosted {
+                        (tok::PRIMARY_SOFT, tok::PRIMARY)
+                    } else {
+                        (tok::FILL, tok::MUTED)
+                    };
+                    Some((bg, fg, lbl.into()))
+                } else if oop_m == 3 {
+                    Some((
+                        tok::NERF_SOFT,
+                        tok::NERF_INK,
+                        self.t("客串 −3×", "客串 −3×", "−3× OOP", "비주포 −3×", "適性外 −3×")
+                            .into(),
+                    ))
+                } else if oop_m == 2 {
+                    Some((
+                        tok::NERF_SOFT,
+                        tok::NERF_INK,
+                        self.t("客串 −2×", "客串 −2×", "−2× OOP", "비주포 −2×", "適性外 −2×")
+                            .into(),
+                    ))
+                } else if is_outfield_oop_exempt(id) {
+                    Some((
+                        tok::FILL,
+                        tok::MUTED,
+                        self.t(
+                            "外場免客串扣分（門將 −1×）",
+                            "外场免客串扣分（门将 −1×）",
+                            "Outfield OOP-Exempt",
+                            "필드 비주포 면제",
+                            "フィールド適性外免除",
+                        )
+                        .into(),
+                    ))
+                } else if id == 30 {
+                    Some((
+                        tok::FILL,
+                        tok::MUTED,
+                        self.t("上限前 +20", "截断前 +20", "Pre-cap +20", "상한 전 +20", "上限前 +20")
+                            .into(),
+                    ))
+                } else {
+                    None
+                };
+                div()
+                    .h(u(24.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(
+                                div()
+                                    .text_size(u(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(tok::MUTED))
+                                    .whitespace_nowrap()
+                                    .child(self.t("場上狀態", "场上状态", "Match State", "경기 상태", "試合状態")),
+                            )
+                            .child(
+                                div()
+                                    .p(u(1.5))
+                                    .rounded(u(6.))
+                                    .bg(c(tok::FILL))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(2.))
+                                    .children(
+                                        [
+                                            (
+                                                "ms-fresh",
+                                                0u8,
+                                                state.is_fresh(),
+                                                self.t("滿血 100%", "满血 100%", "Fresh 100%", "체력 100%", "万全 100%"),
+                                            ),
+                                            (
+                                                "ms-t50",
+                                                1u8,
+                                                state == MatchStatePreview::tired_50(),
+                                                self.t("50% 體力", "50% 体力", "50% Cond", "체력 50%", "体力 50%"),
+                                            ),
+                                            (
+                                                "ms-t50-oop",
+                                                2u8,
+                                                !matches!(state.oop, crate::engine::OopLevel::Natural),
+                                                match state.oop {
+                                                    crate::engine::OopLevel::Competent => self.t(
+                                                        "50%+勝任客串",
+                                                        "50%+胜任客串",
+                                                        "50% + Comp",
+                                                        "50%+비주포(가능)",
+                                                        "50%+適性並",
+                                                    ),
+                                                    crate::engine::OopLevel::Accomplished => self.t(
+                                                        "50%+熟練客串",
+                                                        "50%+熟练客串",
+                                                        "50% + Accomp",
+                                                        "50%+비주포(능숙)",
+                                                        "50%+適性熟練",
+                                                    ),
+                                                    _ => self.t(
+                                                        "50%+客串",
+                                                        "50%+客串",
+                                                        "50% + OOP",
+                                                        "50%+비주포",
+                                                        "50%+適性外",
+                                                    ),
+                                                },
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(|(btn_id, kind, on, lbl)| {
+                                            div()
+                                                .id(btn_id)
+                                                .px(u(7.))
+                                                .py(u(2.))
+                                                .rounded(u(4.5))
+                                                .text_size(u(10.5))
+                                                .whitespace_nowrap()
+                                                .cursor(CursorStyle::PointingHand)
+                                                .when(on, |d| {
+                                                    d.bg(c(tok::SURFACE))
+                                                        .text_color(c(if kind == 0 {
+                                                            tok::PRIMARY
+                                                        } else {
+                                                            tok::BOOST_INK
+                                                        }))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                })
+                                                .when(!on, |d| {
+                                                    d.text_color(c(tok::MUTED))
+                                                        .hover(|s| s.text_color(c(tok::INK)))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.match_state = match kind {
+                                                        0 => MatchStatePreview::fresh(),
+                                                        1 => MatchStatePreview::tired_50(),
+                                                        _ => this.match_state.toggle_or_cycle_oop(),
+                                                    };
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .when_some(state_hint, |row, (bg, fg, lbl)| {
+                        row.child(
+                            div()
+                                .px(u(6.))
+                                .py(u(1.5))
+                                .rounded(u(999.))
+                                .bg(c(bg))
+                                .text_size(u(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(fg))
+                                .whitespace_nowrap()
+                                .child(lbl),
+                        )
+                    })
+            })
             .child(
                 div()
                     .flex()
@@ -3165,23 +3682,19 @@ impl TunerApp {
                         false,
                     ))
                     .child(self.render_pipe_cell(
-                        if t.engine_capped {
-                            format!("{} → 100", fmt_minus_int(t.mod_val))
-                        } else {
-                            fmt_minus_int(t.mod_val)
-                        },
+                        format_pipeline_raw_cell(id, t.mod_val, state),
                         false,
                         false,
                         false,
                     ))
                     .child(self.render_pipe_cell(
-                        if info.gated() {
+                        if info.gated() || id == 41 {
                             fmt_minus_int(t.m_pre)
                         } else {
                             self.t("原值直通", "原值直通", "Pass-through", "원값 직통", "そのまま").to_string()
                         },
                         false,
-                        !info.gated(),
+                        !(info.gated() || id == 41),
                         false,
                     ))
                     .child(self.render_pipe_cell(t.m_out.to_string(), false, false, true)),
@@ -3211,15 +3724,20 @@ impl TunerApp {
                         false,
                         false,
                     ))
-                    .child(self.render_pipe_cell(t.raw.to_string(), true, false, false))
                     .child(self.render_pipe_cell(
-                        if info.gated() {
+                        format_pipeline_raw_cell(id, t.raw, state),
+                        true,
+                        false,
+                        false,
+                    ))
+                    .child(self.render_pipe_cell(
+                        if info.gated() || id == 41 {
                             t.v_pre.to_string()
                         } else {
                             self.t("原值直通", "原值直通", "Pass-through", "원값 직통", "そのまま").to_string()
                         },
                         true,
-                        !info.gated(),
+                        !(info.gated() || id == 41),
                         false,
                     ))
                     .child(self.render_pipe_cell(t.v_out.to_string(), true, false, true)),
@@ -3307,7 +3825,7 @@ impl TunerApp {
             let mut v_pts = [0i32; 20];
             let mut m_pts = [0i32; 20];
             for fm in 1..=20 {
-                let tr = trace_attr(&self.config, id, fm);
+                let tr = trace_attr_in_state(&self.config, id, fm, self.match_state);
                 v_pts[(fm - 1) as usize] = tr.v_out;
                 m_pts[(fm - 1) as usize] = tr.m_out;
             }
@@ -3318,6 +3836,7 @@ impl TunerApp {
                 probe_fm: self.probe_fm,
                 anchor_fm: pivot_fm,
                 lang: self.lang,
+                state_badge: self.match_state.badge_label(self.lang),
             };
             div()
                 .w_full()
@@ -3333,19 +3852,28 @@ impl TunerApp {
             let foot = is_foot_attr(id);
             let max_val = if engine_mode {
                 axis_max(id) as f64
-            } else if foot {
+            } else if foot || id == 41 {
                 26.0
             } else {
                 20.0
             };
             let anchor_val = if engine_mode {
-                eval_engine(id, pivot_raw_i) as f64
+                eval_engine_in_state(id, pivot_raw_i, self.match_state) as f64
             } else {
                 pivot_fm as f64
             };
             let anchor_frac = (anchor_val / max_val).clamp(0.0, 1.0) as f32;
-            let anchor_near_right = anchor_frac > 0.82;
+            let av = anchor_val as i32;
             let mv = max_val as i32;
+            let merged_anchor_hdr = comparator_anchor_header_merged(
+                anchor_frac,
+                engine_mode,
+                pivot_fm,
+                av,
+                mv,
+                self.lang,
+            );
+            let anchor_near_right = merged_anchor_hdr.is_some();
             let tiers: [(i32, &str); 4] = [
                 (8, self.t("弱項球員", "弱项球员", "Weak", "약점 선수", "苦手選手")),
                 (12, self.t("一般球員", "普通球员", "Average", "평균 선수", "標準選手")),
@@ -3378,10 +3906,10 @@ impl TunerApp {
                                             .absolute()
                                             .left(gpui::relative(anchor_frac))
                                             .ml(u(-26.))
+                                            .whitespace_nowrap()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(tok::PRIMARY))
                                             .child(if engine_mode {
-                                                let av = anchor_val as i32;
                                                 match self.lang {
                                                     Lang::ZhTw => format!("{pivot_fm} 分錨點 {av}"),
                                                     Lang::ZhCn => format!("{pivot_fm} 分锚点 {av}"),
@@ -3403,6 +3931,7 @@ impl TunerApp {
                                         div()
                                             .absolute()
                                             .right_0()
+                                            .whitespace_nowrap()
                                             .child(match self.lang {
                                                 Lang::ZhTw | Lang::ZhCn => format!("上限 {mv}"),
                                                 Lang::En => format!("Max {mv}"),
@@ -3411,20 +3940,15 @@ impl TunerApp {
                                             }),
                                     )
                                 })
-                                .when(anchor_near_right, |ax| {
+                                .when_some(merged_anchor_hdr, |ax, hdr| {
                                     ax.child(
                                         div()
                                             .absolute()
                                             .right_0()
+                                            .whitespace_nowrap()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(tok::PRIMARY))
-                                            .child(match self.lang {
-                                                Lang::ZhTw => format!("{pivot_fm} 分錨點 · 上限 {mv}"),
-                                                Lang::ZhCn => format!("{pivot_fm} 分锚点 · 上限 {mv}"),
-                                                Lang::En => format!("Anchor {pivot_fm} · Max {mv}"),
-                                                Lang::Ko => format!("{pivot_fm}점 기준 · 최대 {mv}"),
-                                                Lang::Ja => format!("{pivot_fm}点基準 · 上限 {mv}"),
-                                            }),
+                                            .child(hdr),
                                     )
                                 }),
                         )
@@ -3432,13 +3956,13 @@ impl TunerApp {
                 )
                 .children(tiers.into_iter().enumerate().map(|(idx, (fm, lbl))| {
                     let (v_num, m_num, is_capped) = if engine_mode {
-                        let tr = trace_attr(&self.config, id, fm);
+                        let tr = trace_attr_in_state(&self.config, id, fm, self.match_state);
                         (tr.v_out as f64, tr.m_out as f64, tr.engine_capped)
                     } else {
                         (
                             fm as f64,
                             self.config.eval_feel_fm(id, fm as f64),
-                            self.config.is_engine_capped_fm(id, fm as f64),
+                            id != 41 && self.config.is_engine_capped_fm(id, fm as f64),
                         )
                     };
                     let d = m_num - v_num;
@@ -3710,8 +4234,16 @@ impl TunerApp {
         } else {
             self.t("12 分錨點", "12 分锚点", "12-Point Anchor", "12점 기준점", "12点アンカー")
         };
-        let ch_capped_top = self.config.is_engine_capped_fm(id, 20.0)
-            || self.config.is_engine_capped_fm(id, 18.0);
+        let ch_capped_top = id != 41
+            && (self.config.is_engine_capped_fm(id, 20.0)
+                || self.config.is_engine_capped_fm(id, 18.0));
+        let headroom_supported = supports_headroom_127(id);
+        let cur_hi = ch_rule.remap.map(|r| r.hi).unwrap_or(ENGINE_MAX_RAW);
+        let cap_100_active = cur_hi <= ENGINE_MAX_RAW;
+        let cap_127_active = cur_hi == 127;
+        let fm20_raw = self.config.eval_channel_curve(id, 100.0);
+        let guard_note =
+            attr_controls_guard_note(id, ch_rule.remap, fm20_raw, ch_capped_top, self.lang);
         let gap_plain = if (a - 1.0).abs() < 0.002 {
             if has_non_default_remap {
                 self.t(
@@ -3743,10 +4275,10 @@ impl TunerApp {
                 Lang::Ja => format!("優位を原版の{pct:.0}%に抑制。"),
             }
         };
-        let t18 = trace_attr(&self.config, id, 18);
-        let t8 = trace_attr(&self.config, id, 8);
-        let f18 = engine_effective_raw(id, self.config.eval_channel_curve(id, 90.0)) as f64 / 5.0;
-        let f8 = engine_effective_raw(id, self.config.eval_channel_curve(id, 40.0)) as f64 / 5.0;
+        let t18 = trace_attr_in_state(&self.config, id, 18, self.match_state);
+        let t8 = trace_attr_in_state(&self.config, id, 8, self.match_state);
+        let f18 = feel_effective_raw(id, self.config.eval_channel_curve(id, 90.0)) as f64 / 5.0;
+        let f8 = feel_effective_raw(id, self.config.eval_channel_curve(id, 40.0)) as f64 / 5.0;
         let extreme_val = if is_speed_attr(id) { g_lo } else { g_hi };
 
         let mixes = self.config.channel(id).mixes;
@@ -3874,6 +4406,96 @@ impl TunerApp {
                         cx,
                     )),
             )
+            .when(headroom_supported, |box_d| {
+                let cap127_lbl = if id == 41 {
+                    self.t(
+                        "上限 127 · 滿血突破",
+                        "上限 127 · 满血突破",
+                        "Cap 127 · Fresh Boost",
+                        "상한 127 · 돌파",
+                        "上限 127 · 万全突破",
+                    )
+                } else {
+                    self.t(
+                        "上限 127 · 護盾",
+                        "上限 127 · 护盾",
+                        "Cap 127 · Shield",
+                        "상한 127 · 완충",
+                        "上限 127 · 緩衝枠",
+                    )
+                };
+                let cap127_ink = if id == 41 { tok::PRIMARY } else { tok::NERF_INK };
+                box_d.child(
+                    div()
+                        .mt(u(2.))
+                        .p(u(2.))
+                        .rounded(u(7.))
+                        .bg(c(tok::FILL))
+                        .flex()
+                        .items_center()
+                        .gap(u(2.))
+                        .child(
+                            div()
+                                .id("cap-toggle-100")
+                                .flex_1()
+                                .h(u(24.))
+                                .px(u(6.))
+                                .rounded(u(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(u(11.))
+                                .whitespace_nowrap()
+                                .cursor(CursorStyle::PointingHand)
+                                .when(cap_100_active, |d| {
+                                    d.bg(c(tok::SURFACE))
+                                        .text_color(c(tok::PRIMARY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .when(!cap_100_active, |d| {
+                                    d.text_color(c(tok::MUTED))
+                                        .hover(|s| s.text_color(c(tok::INK)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.action_toggle_headroom_127(id, false, cx);
+                                }))
+                                .child(self.t(
+                                    "上限 100 · 標準",
+                                    "上限 100 · 标准",
+                                    "Cap 100 · Standard",
+                                    "상한 100 · 표준",
+                                    "上限 100 · 標準",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("cap-toggle-127")
+                                .flex_1()
+                                .h(u(24.))
+                                .px(u(6.))
+                                .rounded(u(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(u(11.))
+                                .whitespace_nowrap()
+                                .cursor(CursorStyle::PointingHand)
+                                .when(cap_127_active, |d| {
+                                    d.bg(c(tok::SURFACE))
+                                        .text_color(c(cap127_ink))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .when(!cap_127_active, |d| {
+                                    d.text_color(c(tok::MUTED))
+                                        .hover(|s| s.text_color(c(tok::INK)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.action_toggle_headroom_127(id, true, cx);
+                                }))
+                                .child(cap127_lbl),
+                        ),
+                )
+            })
             .child(
                 div()
                     .mt(u(2.))
@@ -3891,25 +4513,20 @@ impl TunerApp {
                         Lang::Ja => format!("18点と8点のエンジン差：{}（原版{}）／体感差：{:.1}（原版10.0）。", t18.m_out - t8.m_out, t18.v_out - t8.v_out, f18 - f8),
                     }),
             )
-            .when(ch_capped_top, |box_d| {
+            .when_some(guard_note, |box_d, (tone, msg)| {
+                let (bg, border, fg) = Self::badge_colors(tone);
                 box_d.child(
                     div()
                         .px(u(8.))
                         .py(u(6.))
                         .rounded(u(7.))
-                        .bg(c(tok::BOOST_SOFT))
+                        .bg(c(bg))
                         .border_1()
-                        .border_color(c(tok::BOOST))
+                        .border_color(c(border))
                         .text_size(u(11.))
                         .line_height(u(15.5))
-                        .text_color(c(tok::BOOST_INK))
-                        .child(self.t(
-                            "FM 27.2.0 比賽引擎會將健康狀態下超過 100（20.0）的非雙腳屬性截斷至 100；超出部分僅在疲勞或非慣用位置扣分時緩衝。",
-                            "FM 27.2.0 比赛引擎会将健康状态下超过 100（20.0）的非双脚属性截断至 100；超出部分仅在疲劳或非惯用位置扣分时缓冲。",
-                            "FM 27.2.0 caps fresh non-foot outputs above 100 (20.0) down to 100 before match curves; excess only buffers fatigue or out-of-position penalties.",
-                            "FM 27.2.0 매치 엔진은 정상 상태에서 양발 외 능력치 100 (20.0) 초과분을 100으로 제한합니다 (초과분은 피로/비주포지션 페널티 완충에만 작용).",
-                            "FM 27.2.0 の試合エンジンは両足以外で100（20.0）超の出力を換算前に100へ制限します（超過分は疲労・適正外ペナルティの緩衝のみ）。",
-                        )),
+                        .text_color(c(fg))
+                        .child(msg),
                 )
             });
 
@@ -4025,11 +4642,11 @@ impl TunerApp {
             let help = self.config.help_share(id);
             let help_pct = if sum > 1e-6 { help / sum * 100.0 } else { 0.0 };
             let help_frac = (help / 0.80).clamp(0.0, 1.0) as f32;
-            let off_sum = (sum - 1.0).abs() > 0.002;
+            let off_sum = mix_sum_is_off_unit(sum);
             let unblended_12 =
-                engine_effective_raw(id, self.config.eval_channel_curve(id, 60.0)) as f64 / 5.0;
+                feel_effective_raw(id, self.config.eval_channel_curve(id, 60.0)) as f64 / 5.0;
             let ex_raw = self.config.help_example_12_18(id);
-            let ex_val = if !is_foot_attr(id) {
+            let ex_val = if !is_foot_attr(id) && id != 41 {
                 ex_raw.min(20.0)
             } else {
                 ex_raw
@@ -4164,18 +4781,18 @@ impl TunerApp {
                                 .text_color(c(if off_sum { tok::BOOST_INK } else { tok::MUTED }))
                                 .when(off_sum, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .child(if off_sum {
-                                    let spct = sum * 100.0;
+                                    let spct_str = format_off_sum_pct(sum);
                                     match (self.lang, sum > 1.0) {
-                                        (Lang::ZhTw, true) => format!("合計 {spct:.1}%，手感會虛高"),
-                                        (Lang::ZhTw, false) => format!("合計 {spct:.1}%，手感會偏低"),
-                                        (Lang::ZhCn, true) => format!("合计 {spct:.1}%，手感会虚高"),
-                                        (Lang::ZhCn, false) => format!("合计 {spct:.1}%，手感会偏低"),
-                                        (Lang::En, true) => format!("Sum {spct:.1}% (inflated)"),
-                                        (Lang::En, false) => format!("Sum {spct:.1}% (reduced)"),
-                                        (Lang::Ko, true) => format!("합계 {spct:.1}% (과대 평가)"),
-                                        (Lang::Ko, false) => format!("합계 {spct:.1}% (과소 평가)"),
-                                        (Lang::Ja, true) => format!("合計 {spct:.1}%（高め）"),
-                                        (Lang::Ja, false) => format!("合計 {spct:.1}%（低め）"),
+                                        (Lang::ZhTw, true) => format!("合計 {spct_str}%，手感會虛高"),
+                                        (Lang::ZhTw, false) => format!("合計 {spct_str}%，手感會偏低"),
+                                        (Lang::ZhCn, true) => format!("合计 {spct_str}%，手感会虚高"),
+                                        (Lang::ZhCn, false) => format!("合计 {spct_str}%，手感会偏低"),
+                                        (Lang::En, true) => format!("Sum {spct_str}% (inflated)"),
+                                        (Lang::En, false) => format!("Sum {spct_str}% (reduced)"),
+                                        (Lang::Ko, true) => format!("합계 {spct_str}% (과대 평가)"),
+                                        (Lang::Ko, false) => format!("합계 {spct_str}% (과소 평가)"),
+                                        (Lang::Ja, true) => format!("合計 {spct_str}%（高め）"),
+                                        (Lang::Ja, false) => format!("合計 {spct_str}%（低め）"),
                                     }
                                 } else {
                                     match self.lang {
@@ -4747,6 +5364,137 @@ impl Render for TunerApp {
     }
 }
 
+fn mix_sum_is_off_unit(sum: f64) -> bool {
+    (sum - 1.0).abs() > 1e-4
+}
+
+pub(crate) fn rail_mix_pill_label(lang: Lang) -> &'static str {
+    pick(lang, "融合", "融合", "Mix", "연계", "連動")
+}
+
+pub(crate) fn channel_has_active_mix(cfg: &LeverConfig, id: i32) -> bool {
+    let ch = cfg.channel(id);
+    cfg.help_share(id) > 0.005
+        || (!ch.mixes.is_empty() && mix_sum_is_off_unit(ch.mix_weight_sum()))
+}
+
+pub(crate) fn rail_show_mix_pill(cfg: &LeverConfig, id: i32) -> bool {
+    if !channel_has_active_mix(cfg, id) {
+        return false;
+    }
+    let ch = cfg.channel(id);
+    let a = ch.remap.map(|r| r.a).unwrap_or(1.0);
+    let has_non_default_remap = ch
+        .remap
+        .map(|r| !r.is_approx_eq(&RemapRule::default()))
+        .unwrap_or(false);
+    (a - 1.0).abs() > 0.005 || has_non_default_remap
+}
+
+pub(crate) fn channel_mult_badge(cfg: &LeverConfig, id: i32, lang: Lang) -> (String, u32) {
+    let ch = cfg.channel(id);
+    let a = ch.remap.map(|r| r.a).unwrap_or(1.0);
+    let has_non_default_remap = ch
+        .remap
+        .map(|r| !r.is_approx_eq(&RemapRule::default()))
+        .unwrap_or(false);
+    if (a - 1.0).abs() > 0.005 {
+        let col = if a > 1.0 { tok::BOOST_INK } else { tok::NERF_INK };
+        (format!("×{a:.2}"), col)
+    } else if has_non_default_remap {
+        (
+            pick(lang, "微調", "微调", "Custom", "조정", "調整").to_string(),
+            tok::PRIMARY,
+        )
+    } else if channel_has_active_mix(cfg, id) {
+        (rail_mix_pill_label(lang).to_string(), tok::PRIMARY)
+    } else {
+        (
+            pick(lang, "原版", "原版", "Base", "원판", "原版").to_string(),
+            tok::SUBTLE,
+        )
+    }
+}
+
+pub(crate) fn workbench_mult_sub(cfg: &LeverConfig, id: i32, lang: Lang) -> &'static str {
+    let ch = cfg.channel(id);
+    let a = ch.remap.map(|r| r.a).unwrap_or(1.0);
+    let has_non_default_remap = ch
+        .remap
+        .map(|r| !r.is_approx_eq(&RemapRule::default()))
+        .unwrap_or(false);
+    let has_mix = channel_has_active_mix(cfg, id);
+    if a > 1.005 {
+        if has_mix {
+            pick(
+                lang,
+                "強弱差距放大 · 含融合",
+                "强弱差距放大 · 含融合",
+                "Gap Amplified · Mix",
+                "격차 확대 · 연계",
+                "実力差拡大・連動あり",
+            )
+        } else {
+            pick(lang, "強弱差距放大", "强弱差距放大", "Gap Amplified", "격차 확대", "実力差拡大")
+        }
+    } else if a < 0.995 {
+        if has_mix {
+            pick(
+                lang,
+                "優勢收斂 · 含融合",
+                "优势收敛 · 含融合",
+                "Gap Tightened · Mix",
+                "격차 완화 · 연계",
+                "優位抑制・連動あり",
+            )
+        } else {
+            pick(lang, "優勢收斂", "优势收敛", "Gap Tightened", "격차 완화", "優位抑制")
+        }
+    } else if has_non_default_remap {
+        if has_mix {
+            pick(
+                lang,
+                "進階位移/範圍 · 含融合",
+                "高级位移/范围 · 含融合",
+                "Offset / Bounds · Mix",
+                "오프셋/범위 · 연계",
+                "オフセット/範囲・連動",
+            )
+        } else {
+            pick(
+                lang,
+                "進階位移/範圍",
+                "高级位移/范围",
+                "Offset / Bounds",
+                "오프셋/범위 조정",
+                "オフセット/範囲調整",
+            )
+        }
+    } else if has_mix {
+        pick(lang, "只融合，不放大", "只融合，不放大", "Blended Only", "연계만 적용", "連動のみ")
+    } else if !cfg.feeds_channels(id).is_empty() {
+        pick(
+            lang,
+            "本身原版 · 支援融合",
+            "本身原版 · 支持融合",
+            "Vanilla · Feeds Others",
+            "원판 · 타 항목 연계",
+            "原版・他能力へ連動",
+        )
+    } else {
+        pick(lang, "與原版相同", "与原版相同", "Vanilla FM27", "순정 원판", "バニラ同等")
+    }
+}
+
+fn format_off_sum_pct(sum: f64) -> String {
+    let spct = sum * 100.0;
+    if (spct - 100.0).abs() < 0.05 {
+        format!("{spct:.2}")
+    } else {
+        format!("{spct:.1}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5017,5 +5765,726 @@ mod tests {
             advance_scroll_zoom_accum(&mut accum, ScrollDelta::Lines(point(0.0, -0.4)), 1.0),
             ScrollZoomStep::Out
         );
+    }
+
+    #[test]
+    fn headroom_toggle_allows_upgrading_and_downgrading_intermediate_imported_caps() {
+        // M6: imported intermediate cap 101..=126 must allow BOTH Cap 127 (upgrade) and Cap 100 (downgrade)
+        assert!(!TunerApp::headroom_toggle_should_noop(110, true));
+        assert!(!TunerApp::headroom_toggle_should_noop(110, false));
+        assert!(TunerApp::headroom_toggle_should_noop(127, true));
+        assert!(!TunerApp::headroom_toggle_should_noop(127, false));
+        assert!(!TunerApp::headroom_toggle_should_noop(100, true));
+        assert!(TunerApp::headroom_toggle_should_noop(100, false));
+
+        let mut cfg = LeverConfig::parse_strict("remap 41 1.675 -40.5 -27 110\n").unwrap();
+        assert!(cfg.set_headroom_127(41, true));
+        assert_eq!(cfg.channel(41).remap.unwrap().hi, 127);
+
+        let mut cfg2 = LeverConfig::parse_strict("remap 41 1.675 -40.5 -27 110\n").unwrap();
+        assert!(cfg2.set_headroom_127(41, false));
+        assert_eq!(cfg2.channel(41).remap.unwrap().hi, 100);
+
+        // M9: #41 Flair Cap 127 feel gap matches Comparator Feel mode (22.0 - 5.2 = 16.8)
+        let f18 = feel_effective_raw(41, cfg.eval_channel_curve(41, 90.0)) as f64 / 5.0;
+        let f8 = feel_effective_raw(41, cfg.eval_channel_curve(41, 40.0)) as f64 / 5.0;
+        assert!((f18 - 22.0).abs() < 1e-6);
+        assert!((f8 - 5.2).abs() < 1e-6);
+        assert!(((f18 - f8) - 16.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn validation_warning_summary_matches_topbar_diffs_labels() {
+        let warns = vec!["w1".to_string(), "w2".to_string()];
+        let en = TunerApp::validation_warning_summary(Lang::En, &warns);
+        assert_eq!(en, "w1 (+1 more; see Diffs / Apply to FM27)");
+
+        let ja = TunerApp::validation_warning_summary(Lang::Ja, &warns);
+        assert_eq!(ja, "w1（他 1 件・変更一覧／「FM27へ反映」画面を参照）");
+
+        let tw = TunerApp::validation_warning_summary(Lang::ZhTw, &warns);
+        assert!(tw.contains("修改摘要"), "ZH-TW toast: {tw}");
+        let cn = TunerApp::validation_warning_summary(Lang::ZhCn, &warns);
+        assert!(cn.contains("修改摘要") && !cn.contains('「') && !cn.contains('」'), "ZH-CN toast: {cn}");
+        let ko = TunerApp::validation_warning_summary(Lang::Ko, &warns);
+        assert!(ko.contains("변경 요약"), "KO toast: {ko}");
+    }
+
+    #[test]
+    fn linked_attr_off_sum_threshold_and_precision_match_non_unit_detection() {
+        assert!(!mix_sum_is_off_unit(1.0));
+        assert!(!mix_sum_is_off_unit(1.00005));
+        assert!(mix_sum_is_off_unit(1.001));
+        assert!(mix_sum_is_off_unit(1.0003));
+        assert!(mix_sum_is_off_unit(0.9997));
+
+        assert_eq!(format_off_sum_pct(1.001), "100.1");
+        assert_eq!(format_off_sum_pct(0.999), "99.9");
+        assert_eq!(format_off_sum_pct(1.0003), "100.03");
+        assert_eq!(format_off_sum_pct(0.9997), "99.97");
+        assert_eq!(format_off_sum_pct(1.0002), "100.02");
+        assert_ne!(format_off_sum_pct(1.0002), "100.0");
+    }
+
+    #[test]
+    fn option_c_action_skips_undo_when_empty_and_is_idempotent() {
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = Vec::new();
+
+        // VanillaOff: banner never shown, action is a strict no-op with 0 undo entries
+        let off = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        assert!(off.preview_option_c_optimization().is_empty());
+        let mut off_state = UndoSnapshot {
+            config: off.clone(),
+            baseline_config: off.clone(),
+            active_preset: Some(BuiltinPreset::VanillaOff),
+            baseline_preset: Some(BuiltinPreset::VanillaOff),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let off_rep = apply_option_c_with_undo(&mut off_state, &mut undo_stack, &mut redo_stack);
+        assert!(off_rep.is_empty());
+        assert!(undo_stack.is_empty());
+        assert_eq!(off_state.active_preset, Some(BuiltinPreset::VanillaOff));
+
+        // Balanced: enables 10 safe-127 slots, pushes 1 undo snapshot, then becomes idempotent
+        let bal = LeverConfig::balanced();
+        let mut state = UndoSnapshot {
+            config: bal.clone(),
+            baseline_config: bal.clone(),
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let preview = state.config.preview_option_c_optimization();
+        assert_eq!(preview.upgraded_to_127, 10);
+        assert_eq!(preview.capped_to_100, 0);
+        assert_eq!(preview.normalized_mixes, 0);
+
+        let applied = apply_option_c_with_undo(&mut state, &mut undo_stack, &mut redo_stack);
+        assert_eq!(applied, preview);
+        assert_eq!(undo_stack.len(), 1);
+        assert!(state.active_preset.is_none());
+        assert!(state.config.preview_option_c_optimization().is_empty());
+
+        // Second click is a complete no-op (no duplicate undo entry)
+        let second = apply_option_c_with_undo(&mut state, &mut undo_stack, &mut redo_stack);
+        assert!(second.is_empty());
+        assert_eq!(undo_stack.len(), 1);
+
+        // Ctrl+Z restores exact Balanced config & preset
+        let restored = undo_stack.pop().unwrap();
+        assert!(restored.config.has_same_config(&bal));
+        assert_eq!(restored.active_preset, Some(BuiltinPreset::Balanced));
+    }
+
+    #[test]
+    fn external_import_auto_optimizes_with_two_step_undo_and_preserves_mixes() {
+        let before_cfg = LeverConfig::balanced();
+        let mut state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg.clone(),
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = vec![state.clone()];
+
+        // Legacy external levers.cfg with non-127 hi=127 (#38, #53), non-unit mix sum (0.82 + 0.19 = 1.01),
+        // flat #41 Flair, custom scope & Star Boost mode.
+        let raw_text = "\
+scope watched_only
+star_flair_mode vanilla_cap
+mix 38 38 0.82
+mix 38 41 0.19
+remap 38 2.25 -75.0 -55 127
+remap 53 1.5 -30.0 1 127
+remap 41 1.0 0.0 1 110
+";
+        let raw_imported = LeverConfig::parse_strict(raw_text).unwrap();
+        assert!(!raw_imported.preview_option_c_optimization().is_empty());
+
+        let report = commit_external_import_with_undo(
+            &mut state,
+            &mut undo_stack,
+            &mut redo_stack,
+            &raw_imported,
+            "LegacyExternal",
+        );
+
+        // Auto-optimized cleanly across all 3 dimensions
+        assert!(report.upgraded_to_127 >= 10, "{report:?}");
+        assert_eq!(report.capped_to_100, 2, "{report:?}");
+        assert_eq!(report.normalized_mixes, 1, "{report:?}");
+        assert!(state.config.preview_option_c_optimization().is_empty());
+        assert!(redo_stack.is_empty());
+
+        // Preserves custom mixes (normalized to 1.000), scope, and star_flair
+        let ch38 = state.config.channel(38);
+        assert_eq!(ch38.mixes.len(), 2);
+        assert_eq!(ch38.mixes[0].src, 38);
+        assert_eq!(ch38.mixes[1].src, 41);
+        assert!((ch38.mix_weight_sum() - 1.0).abs() <= 1e-4);
+        assert_eq!(ch38.remap.unwrap().hi, 100);
+        assert_eq!(state.config.channel(53).remap.unwrap().hi, 100);
+        assert_eq!(state.config.channel(41).remap.unwrap().hi, 127);
+        assert_eq!(state.config.scope, MatchScope::WatchedOnly);
+        assert_eq!(state.config.star_flair.mode, crate::model::StarFlairMode::VanillaCap);
+
+        // 2-step undo invariant:
+        // Ctrl+Z #1 -> exact untouched raw imported file (including original unnormalized mixes & hi=127)
+        assert_eq!(undo_stack.len(), 2);
+        let undo_1 = undo_stack.pop().unwrap();
+        assert!(undo_1.config.has_same_config(&raw_imported));
+        assert_eq!(undo_1.config.channel(38).remap.unwrap().hi, 127);
+        assert!((undo_1.config.channel(38).mix_weight_sum() - 1.01).abs() < 1e-6);
+        assert_eq!(undo_1.active_profile_name.as_deref(), Some("LegacyExternal"));
+        assert!(undo_1.active_profile_id.is_none());
+
+        // Ctrl+Z #2 -> exact pre-import Balanced workbench state
+        let undo_2 = undo_stack.pop().unwrap();
+        assert!(undo_2.config.has_same_config(&before_cfg));
+        assert_eq!(undo_2.active_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(undo_2.baseline_preset, Some(BuiltinPreset::Balanced));
+    }
+
+    #[test]
+    fn external_import_apply_and_save_ctrl_z_preserves_saved_profile_linkage_and_diff_count() {
+        let before_cfg = LeverConfig::balanced();
+        let mut state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg.clone(),
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = Vec::new();
+
+        let raw_text = "\
+mix 38 38 0.82
+mix 38 41 0.19
+remap 38 2.25 -75.0 -55 127
+remap 53 1.5 -30.0 1 127
+remap 41 1.0 0.0 1 110
+";
+        let raw_imported = LeverConfig::parse_strict(raw_text).unwrap();
+        assert!(!raw_imported.preview_option_c_optimization().is_empty());
+
+        let opt_report = commit_external_import_with_undo(
+            &mut state,
+            &mut undo_stack,
+            &mut redo_stack,
+            &raw_imported,
+            "SuggestedRF",
+        );
+        assert!(!opt_report.is_empty());
+        let opt_cfg = state.config.clone();
+
+        // Simulate Apply & Save with custom import_save_name = "CustomRF"
+        let mut profiles: Vec<SavedProfile> = Vec::new();
+        let (saved, _) = upsert_profile_lang(&mut profiles, "CustomRF", "", &state.config, Lang::En);
+        link_saved_profile_after_external_import(&mut state, &mut undo_stack, opt_report, &saved);
+
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert_eq!(state.active_profile_name.as_deref(), Some("CustomRF"));
+        assert!(state.baseline_config.has_same_config(&opt_cfg));
+        assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
+        assert_eq!(undo_stack.len(), 2);
+
+        // Ctrl+Z #1 -> reverts to untouched raw_imported while keeping saved profile linkage & non-zero diffs
+        let prev1 = undo_stack.pop().unwrap();
+        redo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(prev1, &profiles, &before_cfg);
+
+        assert!(state.config.has_same_config(&raw_imported));
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert_eq!(state.active_profile_name.as_deref(), Some("CustomRF"));
+        assert!(state.baseline_preset.is_none());
+        assert!(state.baseline_config.has_same_config(&opt_cfg));
+        let diff_count = state.config.modified_channel_count(&state.baseline_config);
+        assert!(diff_count > 0, "Ctrl+Z #1 must show nonzero diffs vs saved optimized profile");
+        let prof_edited = state.active_profile_id.is_some()
+            && (diff_count > 0 || state.config.setting_diff_count(&state.baseline_config) > 0);
+        assert!(prof_edited, "prof_edited must be true after Ctrl+Z #1");
+
+        // Ctrl+Z #2 -> restores exact before_import state (Balanced) untouched
+        let prev2 = undo_stack.pop().unwrap();
+        redo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
+
+        assert!(state.config.has_same_config(&before_cfg));
+        assert_eq!(state.active_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert!(state.active_profile_id.is_none());
+        assert!(state.active_profile_name.is_none());
+
+        // Redo #1 -> back to raw_imported (still linked to CustomRF with nonzero diffs)
+        let next1 = redo_stack.pop().unwrap();
+        undo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(next1, &profiles, &before_cfg);
+        assert!(state.config.has_same_config(&raw_imported));
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert!(state.config.modified_channel_count(&state.baseline_config) > 0);
+
+        // Redo #2 -> restores opt_cfg with modified_channel_count == 0
+        let next2 = redo_stack.pop().unwrap();
+        undo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(next2, &profiles, &before_cfg);
+        assert!(state.config.has_same_config(&opt_cfg));
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert_eq!(state.active_profile_name.as_deref(), Some("CustomRF"));
+        assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
+
+        // Already-aligned Apply & Save must NOT touch before_import (undo_stack[0])
+        let mut aligned_state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg.clone(),
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut aligned_undo = Vec::new();
+        let mut aligned_redo = Vec::new();
+        let aligned_rep = commit_external_import_with_undo(
+            &mut aligned_state,
+            &mut aligned_undo,
+            &mut aligned_redo,
+            &opt_cfg,
+            "AlreadyAligned",
+        );
+        assert!(aligned_rep.is_empty());
+        assert_eq!(aligned_undo.len(), 1);
+        link_saved_profile_after_external_import(
+            &mut aligned_state,
+            &mut aligned_undo,
+            aligned_rep,
+            &saved,
+        );
+        assert_eq!(aligned_state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert!(aligned_undo[0].active_profile_id.is_none());
+        assert_eq!(aligned_undo[0].active_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(aligned_undo[0].baseline_preset, Some(BuiltinPreset::Balanced));
+    }
+
+    #[test]
+    fn external_import_already_aligned_or_vanilla_off_pushes_single_undo() {
+        let before_cfg = LeverConfig::balanced();
+        let mut aligned = LeverConfig::balanced();
+        let _ = aligned.apply_option_c_recommended();
+        assert!(aligned.preview_option_c_optimization().is_empty());
+
+        for (label, imported) in [
+            ("AlreadyAligned", aligned),
+            ("VanillaOff", LeverConfig::from_preset(BuiltinPreset::VanillaOff)),
+        ] {
+            let mut state = UndoSnapshot {
+                config: before_cfg.clone(),
+                baseline_config: before_cfg.clone(),
+                active_preset: Some(BuiltinPreset::Balanced),
+                baseline_preset: Some(BuiltinPreset::Balanced),
+                active_profile_id: None,
+                active_profile_name: None,
+            };
+            let mut undo_stack = Vec::new();
+            let mut redo_stack = Vec::new();
+
+            let rep = commit_external_import_with_undo(
+                &mut state,
+                &mut undo_stack,
+                &mut redo_stack,
+                &imported,
+                label,
+            );
+            assert!(rep.is_empty(), "{label}: {rep:?}");
+            assert_eq!(undo_stack.len(), 1, "{label} should push only 1 undo step");
+            assert!(state.config.has_same_config(&imported));
+            let restored = undo_stack.pop().unwrap();
+            assert!(restored.config.has_same_config(&before_cfg));
+            assert_eq!(restored.active_preset, Some(BuiltinPreset::Balanced));
+        }
+    }
+
+    #[test]
+    fn apply_saved_profile_auto_optimizes_legacy_warning_profile_with_two_step_undo() {
+        // Construct an "AirMetro"-like 22-channel / 41+-mix legacy saved profile containing
+        // 9 FlatTop hi=127 rules + 2 non-unit 1.001 mix sums.
+        let mut raw_saved = LeverConfig::balanced();
+        for flat_id in [15, 16, 17, 18, 19, 22, 24, 37, 38] {
+            raw_saved.ensure_channel(flat_id).remap = Some(RemapRule {
+                a: 2.25,
+                b: -75.0,
+                lo: -55,
+                hi: 127,
+            });
+        }
+        raw_saved.ensure_channel(15).mixes[0].weight = 0.801; // 1.001 sum
+        raw_saved.ensure_channel(25).mixes[0].weight = 0.551; // 1.001 sum
+        assert_eq!(raw_saved.active_channel_count(), 22);
+        let raw_mix_count: usize = raw_saved.channels.values().map(|c| c.mixes.len()).sum();
+        assert!(raw_mix_count >= 41, "expected 41+ mixes, got {raw_mix_count}");
+        assert_eq!(raw_saved.validate_lang(Lang::ZhTw).warnings.len(), 9);
+        assert_eq!(raw_saved.non_unit_mix_channels().len(), 2);
+
+        let mut profiles: Vec<SavedProfile> = Vec::new();
+        let (saved, _) =
+            upsert_profile_lang(&mut profiles, "AirMetro", "legacy", &raw_saved, Lang::ZhTw);
+
+        let before_cfg = LeverConfig::balanced();
+        let mut state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg.clone(),
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = vec![state.clone()];
+
+        let parsed_saved = LeverConfig::parse(&saved.cfg_text);
+        let opt_report = apply_saved_profile_with_undo(
+            &mut state,
+            &mut undo_stack,
+            &mut redo_stack,
+            &saved.id,
+            &saved.name,
+            &parsed_saved,
+            Lang::ZhTw,
+        );
+
+        assert!(opt_report.total() > 0, "{opt_report:?}");
+        assert_eq!(opt_report.capped_to_100, 9, "{opt_report:?}");
+        assert_eq!(opt_report.normalized_mixes, 2, "{opt_report:?}");
+        assert_eq!(opt_report.upgraded_to_127, 10, "{opt_report:?}");
+        assert!(state.config.validate_lang(Lang::ZhTw).warnings.is_empty());
+        assert!(state.config.non_unit_mix_channels().is_empty());
+        assert!(state.config.preview_option_c_optimization().is_empty());
+        assert!(redo_stack.is_empty());
+
+        // All mixes preserved with normalized 1.000 sums
+        let post_mix_count: usize = state.config.channels.values().map(|c| c.mixes.len()).sum();
+        assert_eq!(post_mix_count, raw_mix_count);
+        assert!((state.config.channel(15).mix_weight_sum() - 1.0).abs() <= 1e-4);
+        assert!((state.config.channel(25).mix_weight_sum() - 1.0).abs() <= 1e-4);
+
+        // Baseline stays at the raw saved profile on disk so Diffs marks it Edited -> Update works
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert_eq!(state.active_profile_name.as_deref(), Some("AirMetro"));
+        assert!(state.active_preset.is_none());
+        assert!(state.baseline_preset.is_none());
+        assert!(state.baseline_config.has_same_config(&parsed_saved));
+        assert!(state.config.modified_channel_count(&state.baseline_config) > 0);
+        assert_eq!(undo_stack.len(), 2);
+
+        // Ctrl+Z #1 -> restores exact raw saved profile with active_profile_id & 0 diffs vs profile
+        let prev1 = undo_stack.pop().unwrap();
+        redo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(prev1, &profiles, &before_cfg);
+        assert!(state.config.has_same_config(&parsed_saved));
+        assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
+        assert_eq!(state.active_profile_name.as_deref(), Some("AirMetro"));
+        assert!(state.baseline_preset.is_none());
+        assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
+        assert_eq!(state.config.channel(38).remap.unwrap().hi, 127);
+        assert!((state.config.channel(15).mix_weight_sum() - 1.001).abs() < 1e-6);
+
+        // Ctrl+Z #2 -> restores exact pre-apply Balanced state
+        let prev2 = undo_stack.pop().unwrap();
+        redo_stack.push(state.clone());
+        state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
+        assert!(state.config.has_same_config(&before_cfg));
+        assert_eq!(state.active_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert!(state.active_profile_id.is_none());
+        assert!(state.active_profile_name.is_none());
+    }
+
+    #[test]
+    fn apply_saved_profile_preserves_clean_custom_profile_without_forced_127() {
+        // Clean user-customized profile: 0 warnings, 0 non-unit mixes, intentionally leaves #25 at hi=100
+        let mut custom = LeverConfig::balanced();
+        let _ = custom.apply_option_c_recommended();
+        assert!(custom.set_headroom_127(25, false));
+        assert_eq!(custom.channel(25).remap.unwrap().hi, 100);
+        assert!(custom.validate_lang(Lang::En).warnings.is_empty());
+        assert!(custom.non_unit_mix_channels().is_empty());
+        assert_eq!(custom.preview_option_c_optimization().upgraded_to_127, 1);
+
+        let before_cfg = LeverConfig::from_preset(BuiltinPreset::Gentle50);
+        let mut state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg.clone(),
+            active_preset: Some(BuiltinPreset::Gentle50),
+            baseline_preset: Some(BuiltinPreset::Gentle50),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = Vec::new();
+
+        let report = apply_saved_profile_with_undo(
+            &mut state,
+            &mut undo_stack,
+            &mut redo_stack,
+            "p-clean",
+            "MyCustom100",
+            &custom,
+            Lang::En,
+        );
+
+        assert!(report.is_empty(), "clean custom profile must not auto-optimize: {report:?}");
+        assert_eq!(undo_stack.len(), 1, "clean custom profile pushes only 1 undo step");
+        assert_eq!(state.config.channel(25).remap.unwrap().hi, 100);
+        assert!(state.config.has_same_config(&custom));
+        assert_eq!(state.active_profile_id.as_deref(), Some("p-clean"));
+        assert_eq!(state.active_profile_name.as_deref(), Some("MyCustom100"));
+        assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
+
+        let restored = undo_stack.pop().unwrap();
+        assert!(restored.config.has_same_config(&before_cfg));
+        assert_eq!(restored.active_preset, Some(BuiltinPreset::Gentle50));
+
+        // Even if the user also enabled Star Boost PMRO (which emits a Star Boost warning while
+        // all attribute caps & mixes are clean), do not overwrite their deliberate #25 hi=100.
+        let mut custom_pmro = custom.clone();
+        custom_pmro.star_flair.mode = crate::model::StarFlairMode::VanillaCap;
+        custom_pmro.star_flair.t1.ppm_mask |= fm27_tuner_core::PPM_BIT_PMRO;
+        assert!(!custom_pmro.validate_lang(Lang::En).warnings.is_empty());
+        let mut undo_pmro = Vec::new();
+        let mut redo_pmro = Vec::new();
+        let pmro_report = apply_saved_profile_with_undo(
+            &mut state,
+            &mut undo_pmro,
+            &mut redo_pmro,
+            "p-pmro",
+            "MyCustomPmro",
+            &custom_pmro,
+            Lang::En,
+        );
+        assert!(pmro_report.is_empty(), "{pmro_report:?}");
+        assert_eq!(undo_pmro.len(), 1);
+        assert_eq!(state.config.channel(25).remap.unwrap().hi, 100);
+    }
+
+    #[test]
+    fn apply_saved_profile_with_residual_zero_mix_keeps_warning_after_auto_opt() {
+        let raw = LeverConfig::parse_strict(
+            "mix 41 41 0.0\nremap 38 2.25 -75.0 -55 127\n",
+        )
+        .unwrap();
+        let before_cfg = LeverConfig::balanced();
+        let mut state = UndoSnapshot {
+            config: before_cfg.clone(),
+            baseline_config: before_cfg,
+            active_preset: Some(BuiltinPreset::Balanced),
+            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_profile_id: None,
+            active_profile_name: None,
+        };
+        let mut undo_stack = Vec::new();
+        let mut redo_stack = Vec::new();
+
+        let rep = apply_saved_profile_with_undo(
+            &mut state,
+            &mut undo_stack,
+            &mut redo_stack,
+            "p-zm",
+            "LegacyZeroMix",
+            &raw,
+            Lang::En,
+        );
+        assert_eq!(rep.capped_to_100, 1);
+        assert_eq!(state.config.channel(38).remap.unwrap().hi, 100);
+        assert_eq!(undo_stack.len(), 2);
+        // Zero-mix 0.000 cannot be normalized -> post-apply warnings remain non-empty (Warning toast)
+        assert!(!state.config.validate_lang(Lang::En).warnings.is_empty());
+    }
+
+    #[test]
+    fn comparator_anchor_header_merges_past_065_and_preserves_engine_anchor_value() {
+        // #38 Technique in Engine mode: anchor=38, max=50 -> frac=0.76 > 0.65 -> merges cleanly
+        let tech_frac = 38.0_f32 / 50.0_f32;
+        for lang in Lang::ALL {
+            let hdr = comparator_anchor_header_merged(tech_frac, true, 12, 38, 50, lang)
+                .expect("0.76 must merge to avoid overlapping Max 50");
+            assert!(
+                hdr.contains("12") && hdr.contains("38") && hdr.contains("50"),
+                "{lang:?} merged engine header missing pivot/anchor/max: {hdr}"
+            );
+            // Feel mode standard 12/20 = 0.60 <= 0.65 stays separate
+            assert!(
+                comparator_anchor_header_merged(12.0 / 20.0, false, 12, 12, 20, lang).is_none(),
+                "{lang:?} 0.60 should stay separate"
+            );
+            // Exact threshold 0.65 stays separate; 0.66 merges
+            assert!(
+                comparator_anchor_header_merged(0.65, true, 12, 32, 50, lang).is_none()
+            );
+            assert!(
+                comparator_anchor_header_merged(0.66, true, 12, 33, 50, lang).is_some()
+            );
+            // Feel mode anchor at 20/20 = 1.0 merges without repeating engine score
+            let feel_hdr = comparator_anchor_header_merged(1.0, false, 20, 20, 20, lang)
+                .expect("1.0 must merge");
+            assert!(feel_hdr.contains("20"), "{lang:?} feel merged header: {feel_hdr}");
+        }
+        assert_eq!(
+            comparator_anchor_header_merged(tech_frac, true, 12, 38, 50, Lang::ZhTw).as_deref(),
+            Some("12 分錨點 38 · 上限 50")
+        );
+        assert_eq!(
+            comparator_anchor_header_merged(tech_frac, true, 12, 38, 50, Lang::En).as_deref(),
+            Some("Anchor 12 → 38 · Max 50")
+        );
+    }
+
+    #[test]
+    fn rail_mix_pill_and_workbench_mult_sub_show_mix_without_duplication_across_five_langs() {
+        use fm27_tuner_core::vocab;
+
+        let has_cjk_or_fullwidth = |s: &str| {
+            s.chars().any(|c| {
+                ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                    || ('\u{3400}'..='\u{4DBF}').contains(&c)
+                    || ('\u{3040}'..='\u{30FF}').contains(&c)
+                    || ('\u{3000}'..='\u{303F}').contains(&c)
+                    || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+            })
+        };
+        let check_hygiene = |lang: Lang, tag: &str, s: &str| {
+            assert!(!s.trim().is_empty(), "{lang:?} {tag} empty");
+            assert!(!s.contains("0x"), "{lang:?} {tag} hex leaked: {s}");
+            if matches!(lang, Lang::En | Lang::Ko) {
+                assert!(!has_cjk_or_fullwidth(s), "{lang:?} {tag} CJK/fullwidth leaked: {s}");
+            }
+            if lang == Lang::ZhTw {
+                for form in vocab::ZH_TW_FORBIDDEN_SIMPLIFIED {
+                    assert!(!s.contains(form), "zh-TW {tag} simplified {form}: {s}");
+                }
+            }
+            if lang == Lang::ZhCn {
+                assert!(
+                    !s.contains('「') && !s.contains('」') && !s.contains("模组"),
+                    "zh-CN {tag} hygiene violation: {s}"
+                );
+            }
+            if lang == Lang::Ja {
+                assert!(
+                    !s.contains('〜') && !s.contains("フォルダー") && !s.contains("リスト"),
+                    "ja {tag} hygiene violation: {s}"
+                );
+            }
+        };
+
+        // Combined test fixture covering all badge/subtitle states:
+        // - #49: nerfed remap + mix (0.772 #49 + 0.228 #21, remap 0.819)
+        // - #21: amplified remap + mix (0.80 #21 + 0.20 #15, remap 1.45)
+        // - #30: custom offset/bounds (a=1.0) + mix
+        // - #52: mix only (0.75 #52 + 0.25 #44, no remap)
+        // - #44: vanilla, feeds #52
+        // - #16: amplified remap only (no mix)
+        // - #17: nerfed remap only (no mix)
+        // - #18: custom offset/bounds only (a=1.0, no mix)
+        // - #41: off-unit scaled mix only (1.001, catches 1e-4 threshold vs old 0.005)
+        // - #42: self-only unit mix (1.000, inactive)
+        // - #43: pure vanilla
+        let cfg = LeverConfig::parse_strict(
+            "\
+mix 49 49 0.772
+mix 49 21 0.228
+remap 49 0.819 10.89 1 100
+mix 21 21 0.80
+mix 21 15 0.20
+remap 21 1.45 -27.0 1 100
+mix 30 30 0.80
+mix 30 15 0.20
+remap 30 1.0 0.0 -10 100
+mix 52 52 0.75
+mix 52 44 0.25
+remap 16 1.50 -30.0 1 100
+remap 17 0.80 12.0 1 100
+remap 18 1.0 0.0 -10 100
+mix 41 41 1.001
+mix 42 42 1.000
+",
+        )
+        .unwrap();
+
+        // #49: mix + nerfed remap -> pill shown, badge is ×0.82, subtitle indicates mix
+        assert!(channel_has_active_mix(&cfg, 49));
+        assert!(rail_show_mix_pill(&cfg, 49));
+        assert_eq!(channel_mult_badge(&cfg, 49, Lang::ZhTw).0, "×0.82");
+        assert_eq!(channel_mult_badge(&cfg, 49, Lang::En).0, "×0.82");
+
+        // #21: mix + amplified remap -> pill shown, badge is ×1.45
+        assert!(channel_has_active_mix(&cfg, 21));
+        assert!(rail_show_mix_pill(&cfg, 21));
+        assert_eq!(channel_mult_badge(&cfg, 21, Lang::En).0, "×1.45");
+
+        // #30: mix + non-default remap (a=1.0) -> pill shown, badge is Custom/微調
+        assert!(channel_has_active_mix(&cfg, 30));
+        assert!(rail_show_mix_pill(&cfg, 30));
+
+        // #52: mix only -> NO duplicate pill, badge is 融合 / Mix
+        assert!(channel_has_active_mix(&cfg, 52));
+        assert!(!rail_show_mix_pill(&cfg, 52));
+        assert_eq!(channel_mult_badge(&cfg, 52, Lang::ZhTw).0, "融合");
+        assert_eq!(channel_mult_badge(&cfg, 52, Lang::En).0, "Mix");
+
+        // #16, #17, #18: remap only -> NO mix pill
+        for id in [16, 17, 18] {
+            assert!(!channel_has_active_mix(&cfg, id), "id={id}");
+            assert!(!rail_show_mix_pill(&cfg, id), "id={id}");
+        }
+
+        // #41: 1.001 scaled mix (> 1e-4, previously missed by 0.005) -> active mix, mix-only badge
+        assert!(channel_has_active_mix(&cfg, 41));
+        assert!(!rail_show_mix_pill(&cfg, 41));
+        assert_eq!(channel_mult_badge(&cfg, 41, Lang::En).0, "Mix");
+
+        // #42: self-only unit mix (1.000) -> inactive
+        assert!(!channel_has_active_mix(&cfg, 42));
+        assert!(!rail_show_mix_pill(&cfg, 42));
+
+        // #44 (feeds #52) & #43 (pure vanilla) -> inactive
+        assert!(!channel_has_active_mix(&cfg, 44));
+        assert!(!rail_show_mix_pill(&cfg, 44));
+        assert!(!channel_has_active_mix(&cfg, 43));
+        assert!(!rail_show_mix_pill(&cfg, 43));
+
+        // Verify all 5 languages + hygiene + mix-indicator presence across every branch
+        let all_ids = [49, 21, 30, 52, 44, 16, 17, 18, 41, 42, 43];
+        for lang in Lang::ALL {
+            let pill = rail_mix_pill_label(lang);
+            check_hygiene(lang, "rail_mix_pill", pill);
+
+            // Mix-only #52 badge matches pill text, and pill itself is suppressed (zero duplication)
+            assert_eq!(channel_mult_badge(&cfg, 52, lang).0, pill);
+
+            // Mixed + remapped channels (#49, #21, #30) include mix indicator in workbench_mult_sub
+            // and differ from their non-mixed counterparts (#17, #16, #18)
+            for (mixed_id, plain_id) in [(49, 17), (21, 16), (30, 18)] {
+                let sub_mix = workbench_mult_sub(&cfg, mixed_id, lang);
+                let sub_plain = workbench_mult_sub(&cfg, plain_id, lang);
+                assert_ne!(sub_mix, sub_plain, "{lang:?} #{mixed_id} vs #{plain_id}");
+                assert!(
+                    sub_mix.contains(pill),
+                    "{lang:?} #{mixed_id} workbench_mult_sub missing mix indicator {pill:?}: {sub_mix}"
+                );
+            }
+
+            for id in all_ids {
+                let (badge, _) = channel_mult_badge(&cfg, id, lang);
+                check_hygiene(lang, "mult_badge", &badge);
+                let sub = workbench_mult_sub(&cfg, id, lang);
+                check_hygiene(lang, "workbench_mult_sub", sub);
+            }
+        }
     }
 }

@@ -1,8 +1,8 @@
 use fm27_tuner_core::vocab::PlayerTrait;
 use fm27_tuner_core::{
-    HeroConfig, HeroPreviewMode, HeroSaltLockMode, LeverConfig, LiveFlairSkip, PlayerPreview,
-    PreviewInput, PreviewRejected, RemapPreview, STAR_ATTR_IDX_FLAIR, STAR_ATTR_IDX_TECHNIQUE,
-    StarFlairConfig, StarTier, preview_player, preview_star_stages,
+    ENGINE_MAX_RAW, HeroConfig, HeroPreviewMode, HeroSaltLockMode, LeverConfig, LiveFlairSkip,
+    PlayerPreview, PreviewInput, PreviewRejected, RemapPreview, STAR_ATTR_IDX_FLAIR,
+    STAR_ATTR_IDX_TECHNIQUE, StarFlairConfig, StarTier, preview_player, preview_star_stages,
 };
 
 /// A named player trait with its source and availability in the comparison.
@@ -57,6 +57,19 @@ pub struct CompareRow {
     pub before: CompareValue,
     pub after: CompareValue,
     pub source: RowSource,
+}
+
+impl CompareRow {
+    /// Returns `true` ONLY when FM 27.2.0 caps `Technique` (`#38`) above raw `100` on a fresh
+    /// player. `BaseFlair` (`#41`) is intentionally excluded because `#41`'s inline formula
+    /// (`raw/2 + 2.5*CF`, clamped `<= 100`) delivers a real fresh boost up to `127` whenever
+    /// tactical creative freedom `CF <= 15`.
+    pub fn is_fresh_engine_capped(&self) -> bool {
+        matches!(
+            (self.kind, &self.after),
+            (CompareRowKind::Technique, CompareValue::Num(v)) if *v > ENGINE_MAX_RAW
+        )
+    }
 }
 
 /// A projection, a rejected vanilla block or a paused preview due to invalid settings.
@@ -471,5 +484,42 @@ mod tests {
                 max: 100
             }
         );
+    }
+
+    #[test]
+    fn fresh_engine_cap_flags_only_technique_over_100_and_never_base_flair() {
+        let cfg = LeverConfig::parse_strict(
+            "remap 38 1.675 -40.5 -27 127\nremap 41 1.675 -40.5 -27 127\n",
+        )
+        .unwrap();
+        let mut input = sample(SampleId::ThreeStar);
+        input.raw_attrs[38] = 95;
+        input.raw_attrs[41] = 95;
+        let result = compare(&input, &cfg, None, false);
+        let tech = row(&result, Technique);
+        let flair = row(&result, BaseFlair);
+        assert_eq!(tech.after, V::Num(119));
+        assert_eq!(flair.after, V::Num(119));
+        assert!(tech.is_fresh_engine_capped(), "Technique #38 > 100 must flag fresh cap");
+        assert!(
+            !flair.is_fresh_engine_capped(),
+            "BaseFlair #41 > 100 must NOT flag fresh cap (CF <= 15 delivers real fresh boost)"
+        );
+
+        let tech_100 = CompareRow {
+            kind: Technique,
+            before: V::Num(100),
+            after: V::Num(100),
+            source: RowSource::Unchanged,
+        };
+        assert!(!tech_100.is_fresh_engine_capped());
+
+        let live_105 = CompareRow {
+            kind: LiveTarget,
+            before: V::Off,
+            after: V::Num(105),
+            source: RowSource::Star,
+        };
+        assert!(!live_105.is_fresh_engine_capped());
     }
 }

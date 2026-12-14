@@ -17,6 +17,7 @@ pub mod match_cache;
 pub mod panel_api;
 pub mod panel_codec;
 pub mod panel_json;
+pub mod role_isolation;
 pub mod rtti;
 pub mod star_gate;
 pub mod win32;
@@ -210,15 +211,36 @@ pub unsafe extern "C" fn fm27_hook_hero_boosts() -> u64 {
 fn worker_main() {
     #[cfg(windows)]
     {
+        // Point 1: Early coexistence guard before polling for `game_plugin.dll` or touching memory.
+        if win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W) {
+            hook::set_disabled(true);
+            logger::error(
+                "Coexistence guard (startup): conflicting module 'realfootball_native.dll' is already loaded — disabling FM27 Engine Tuner cleanly without patching any vtable. Remove either realfootball_native.dll or FM27EngineTuner.",
+            );
+            logger::drain_async();
+            return;
+        }
+
         let target = match rtti::wait_and_locate_vtable20() {
             Ok(t) => t,
             Err(diag) => {
                 logger::error(&format!(
                     "RTTI discovery failed — exiting cleanly without modifying memory: {diag}"
                 ));
+                logger::drain_async();
                 return;
             }
         };
+
+        // Point 2: Pre-patch coexistence re-check after the up-to-5-minute `game_plugin.dll` wait.
+        if win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W) {
+            hook::set_disabled(true);
+            logger::error(
+                "Coexistence guard (pre-patch): conflicting module 'realfootball_native.dll' loaded while waiting for game_plugin.dll — disabling FM27 Engine Tuner cleanly without patching any vtable. Remove either realfootball_native.dll or FM27EngineTuner.",
+            );
+            logger::drain_async();
+            return;
+        }
 
         logger::info(&format!(
             "Located GAME_MATCH_BUILDER RTTI (td_rva={:#x}, col_rva={:#x}, vtable={:#x}, slot20={:#x}, orig_rva={:#x}, data_sections={}, exec_sections={})",
@@ -243,9 +265,15 @@ fn worker_main() {
                 hook::set_vtable1_getter(Some(fn_addr), Some(flag_offset));
             }
             _ => {
-                logger::warn(
-                    "GAME_MATCH_BUILDER vtable[1] prologue did not match expected watched-flag getter — 'scope watched_only' will fail safe by skipping levers.cfg remaps in every match ('scope all' remains unaffected)",
-                );
+                if let Some(ref ext_diag) = target.vtable1_external_hook {
+                    logger::warn(&format!(
+                        "GAME_MATCH_BUILDER vtable[1] appears externally hooked ({ext_diag}) — 'scope watched_only' will fail safe by skipping levers.cfg remaps in every match ('scope all' remains unaffected)"
+                    ));
+                } else {
+                    logger::warn(
+                        "GAME_MATCH_BUILDER vtable[1] prologue did not match expected watched-flag getter — 'scope watched_only' will fail safe by skipping levers.cfg remaps in every match ('scope all' remains unaffected)",
+                    );
+                }
                 hook::set_vtable1_getter(None, None);
             }
         }
@@ -262,8 +290,14 @@ fn worker_main() {
                 logger::error(&format!(
                     "Failed to install vtable[20] hook — exiting cleanly: {e}"
                 ));
+                logger::drain_async();
                 return;
             }
+        }
+
+        if hook::is_disabled() {
+            logger::drain_async();
+            return;
         }
 
         match unsafe {
@@ -286,6 +320,11 @@ fn worker_main() {
                     "Optional in-match pressing RTTI not located (pre-match unaffected): {diag}"
                 ));
             }
+        }
+
+        if hook::is_disabled() {
+            logger::drain_async();
+            return;
         }
 
         match unsafe {
@@ -314,6 +353,80 @@ fn worker_main() {
             }
         }
 
+        if hook::is_disabled() {
+            logger::drain_async();
+            return;
+        }
+
+        // Option C: Engine-level AI role suitability isolation (non-fatal optional hook).
+        match (
+            unsafe {
+                rtti::locate_base_playing_data_vtables_in_image(
+                    target.module_base,
+                    win32::is_address_executable,
+                )
+            },
+            unsafe {
+                rtti::locate_match_playing_data_vtables_in_image(
+                    target.module_base,
+                    win32::is_address_executable,
+                )
+            },
+        ) {
+            (Ok(base_vt), Ok(match_vt)) => {
+                let (res_ip, res_oop) =
+                    unsafe { role_isolation::install_role_isolation_hooks(&base_vt, &match_vt) };
+                if hook::is_disabled() {
+                    logger::drain_async();
+                    return;
+                }
+                match (res_ip, res_oop) {
+                    (Ok(()), Ok(())) => logger::info(&format!(
+                        "Option C AI role isolation hooks installed on MATCH_PLAYING_DATA::vt[1]/[2] (vtable={:#x}, vt1_rva={:#x}, vt2_rva={:#x}; read-only BASE_PLAYING_DATA vtable={:#x}, vt1_rva={:#x}, vt2_rva={:#x})",
+                        match_vt.vtable_addr,
+                        match_vt.vt1_fn_rva,
+                        match_vt.vt2_fn_rva,
+                        base_vt.vtable_addr,
+                        base_vt.vt1_fn_rva,
+                        base_vt.vt2_fn_rva
+                    )),
+                    (res_ip, res_oop) => {
+                        if let Err(e) = res_ip {
+                            logger::warn(&format!(
+                                "Optional Option C AI role isolation IP vt[1] patch failed (core hooks unaffected): {e}"
+                            ));
+                        }
+                        if let Err(e) = res_oop {
+                            logger::warn(&format!(
+                                "Optional Option C AI role isolation OOP vt[2] patch failed (core hooks unaffected): {e}"
+                            ));
+                        }
+                        let (ip_ok, oop_ok) = role_isolation::role_isolation_hooks_installed();
+                        if ip_ok || oop_ok {
+                            logger::info(&format!(
+                                "Option C AI role isolation partially installed (ip_vt1={ip_ok}, oop_vt2={oop_ok})"
+                            ));
+                        }
+                    }
+                }
+            }
+            (Err(diag), _) => {
+                logger::warn(&format!(
+                    "Optional Option C BASE_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
+                ));
+            }
+            (_, Err(diag)) => {
+                logger::warn(&format!(
+                    "Optional Option C MATCH_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
+                ));
+            }
+        }
+
+        if hook::is_disabled() {
+            logger::drain_async();
+            return;
+        }
+
         run_background_maintenance_loop();
     }
 
@@ -333,6 +446,15 @@ fn run_background_maintenance_loop() {
         logger::drain_async();
         tick = tick.wrapping_add(1);
         if tick % 4 == 0 {
+            // Point 3: Runtime coexistence guard for late-loaded `realfootball_native.dll`.
+            if !hook::is_disabled()
+                && win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W)
+                && hook::latch_disabled()
+            {
+                logger::error(
+                    "Coexistence guard (runtime): conflicting module 'realfootball_native.dll' was late-loaded — auto-disabling FM27 Engine Tuner into pure passthrough (active Hero Mode snapshots restore automatically on the next match tick). Remove either realfootball_native.dll or FM27EngineTuner.",
+                );
+            }
             hook::poll_configs_once();
         }
     }

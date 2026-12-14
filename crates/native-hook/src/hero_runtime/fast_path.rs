@@ -160,9 +160,18 @@ unsafe fn read_live_samples(
     (ctx, count, out)
 }
 
-unsafe fn write_plan_if_changed(p: *mut u8, s: &LiveHeroSample, plan: &HeroUpdatePlan) {
+unsafe fn write_plan_if_changed(
+    p: *mut u8,
+    s: &LiveHeroSample,
+    plan: &HeroUpdatePlan,
+    first_raw_write: bool,
+    orig_raw_flair: i8,
+) {
     unsafe {
         if plan.new_raw_flair != s.cur_raw_flair {
+            if first_raw_write {
+                super::ensure_role_isolation_snapshot_before_raw_write(p, s.cand.uid, orig_raw_flair);
+            }
             *(p.add(MP_FLAIR_SIGNED_OFFSET) as *mut i8) = plan.new_raw_flair;
         }
         if plan.new_ppm != s.cur_ppm {
@@ -292,6 +301,7 @@ unsafe fn apply_one_fast_candidate(
             salt_modified: false,
         },
     );
+    let first_raw_write = snapshot.last_raw_flair.is_none();
     let my_goals = pass.ctx.team_goals[s.cand.team_idx as usize];
     let opp_goals = pass.ctx.team_goals[1 - s.cand.team_idx as usize];
     if let Some(plan) = eval_hero_update(
@@ -317,7 +327,15 @@ unsafe fn apply_one_fast_candidate(
         },
         snapshot,
     ) {
-        unsafe { write_plan_if_changed(s.cand.player_ptr as *mut u8, s, &plan) };
+        unsafe {
+            write_plan_if_changed(
+                s.cand.player_ptr as *mut u8,
+                s,
+                &plan,
+                first_raw_write,
+                snapshot.orig_raw_flair,
+            );
+        }
         if plan.any_field_changed {
             out.1.first_write.get_or_insert((s.cand.uid, resolved.preset, plan, s.on_ball));
             if pass.is_new_tick {

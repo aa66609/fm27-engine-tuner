@@ -1,12 +1,12 @@
 use std::fs;
+#[cfg(windows)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use fm27_tuner_core::{
-    HeroConfig, HeroMode, HeroPlayerEntry, HeroPresetKind, LeverConfig, PPM_BIT_PMTT,
-    StarFlairConfig, StarFlairMode,
-};
+#[cfg(windows)]
+use fm27_tuner_core::{HeroConfig, HeroPlayerEntry, HeroPresetKind, LeverConfig};
+use fm27_tuner_core::{HeroMode, PPM_BIT_PMTT, StarFlairConfig, StarFlairMode};
 
 use super::layout::{
     MATCH_AWAY_TEAM_OFFSET, MATCH_CLOCK_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET,
@@ -16,9 +16,13 @@ use super::layout::{
     MP_PA_OFFSET, MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, MP_UID_OFFSET,
     TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET, MatchTickSource,
 };
-use super::{MbiCache, evict_match};
+use super::MbiCache;
+use super::evict_match;
+use super::mbi::MbiRegion;
 use crate::flair_boost::apply_live_flair_to_match_cached;
+#[cfg(windows)]
 use crate::hero_runtime;
+#[cfg(windows)]
 use crate::hook::apply_in_match_post_call_with_gen;
 use crate::hot_reload::{HotConfig, HotHeroConfig};
 use crate::logger::Logger;
@@ -300,4 +304,53 @@ fn assert_readonly_reuse_safe(star_only: bool) {
 fn mbi_cache_and_hero_fast_path_respect_readonly_page_on_buffer_reuse() {
     assert_readonly_reuse_safe(false);
     assert_readonly_reuse_safe(true);
+}
+
+#[test]
+fn mbi_cache_record_replaces_overlapping_split_region() {
+    let mut cache = MbiCache::new();
+
+    // Record a 4-page RW super-region [0x10000, 0x14000).
+    cache.record(MbiRegion {
+        base: 0x10000,
+        end: 0x14000,
+        writable: true,
+    });
+    assert_eq!(cache.cached_len(), 1);
+    assert_eq!(cache.find_cached(0x12500, true), Some(0x14000));
+
+    // Split page range: recording an overlapping interior RO sub-region [0x11000, 0x12000)
+    // (different base!) MUST evict the stale super-region so it never shadows the split.
+    cache.record(MbiRegion {
+        base: 0x11000,
+        end: 0x12000,
+        writable: false,
+    });
+    assert_eq!(cache.cached_len(), 1);
+    assert_eq!(cache.find_cached(0x10500, false), None);
+    assert_eq!(cache.find_cached(0x12500, false), None);
+    assert_eq!(cache.find_cached(0x11500, true), None);
+    assert_eq!(cache.find_cached(0x11500, false), Some(0x12000));
+
+    // Recording two disjoint regions then a coalesced super-region collapses both into 1 entry.
+    cache.record(MbiRegion {
+        base: 0x20000,
+        end: 0x21000,
+        writable: false,
+    });
+    cache.record(MbiRegion {
+        base: 0x21000,
+        end: 0x22000,
+        writable: true,
+    });
+    assert_eq!(cache.cached_len(), 3);
+    cache.record(MbiRegion {
+        base: 0x20000,
+        end: 0x22000,
+        writable: true,
+    });
+    assert_eq!(cache.cached_len(), 2);
+    assert_eq!(cache.find_cached(0x20500, true), Some(0x22000));
+    assert_eq!(cache.find_cached(0x21500, true), Some(0x22000));
+    assert_eq!(cache.find_cached(0x11500, false), Some(0x12000));
 }

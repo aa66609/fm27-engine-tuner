@@ -51,20 +51,20 @@ impl HandledHeroes {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Default)]
-struct MbiRegion {
-    base: usize,
-    end: usize,
-    writable: bool,
+pub(crate) struct MbiRegion {
+    pub(crate) base: usize,
+    pub(crate) end: usize,
+    pub(crate) writable: bool,
 }
 
 pub struct MbiCache {
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     entries: [MbiRegion; 8],
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     len: u8,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     next: u8,
 }
 
@@ -78,15 +78,15 @@ impl MbiCache {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             entries: [MbiRegion {
                 base: 0,
                 end: 0,
                 writable: false,
             }; 8],
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             len: 0,
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             next: 0,
         }
     }
@@ -154,9 +154,9 @@ impl MbiCache {
         true
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     #[inline]
-    fn find_cached(&self, addr: usize, need_write: bool) -> Option<usize> {
+    pub(crate) fn find_cached(&self, addr: usize, need_write: bool) -> Option<usize> {
         let count = self.len as usize;
         for i in 0..count {
             let r = self.entries[i];
@@ -170,24 +170,47 @@ impl MbiCache {
         None
     }
 
-    #[cfg(windows)]
+    /// Records a freshly queried memory region, evicting/replacing every existing cached entry
+    /// overlapping `[region.base, region.end)` so split sub-regions are never shadowed by stale
+    /// super-regions.
+    #[cfg(any(windows, test))]
     #[inline]
-    fn record(&mut self, region: MbiRegion) {
-        let count = self.len as usize;
-        for i in 0..count {
-            if self.entries[i].base == region.base {
-                self.entries[i] = region;
-                return;
+    pub(crate) fn record(&mut self, region: MbiRegion) {
+        let mut count = self.len as usize;
+        let mut i = 0;
+        let mut replaced = false;
+        while i < count {
+            let e = self.entries[i];
+            if e.base < region.end && region.base < e.end {
+                if !replaced {
+                    self.entries[i] = region;
+                    replaced = true;
+                    i += 1;
+                } else {
+                    count -= 1;
+                    self.entries[i] = self.entries[count];
+                }
+            } else {
+                i += 1;
             }
+        }
+        self.len = count as u8;
+        if replaced {
+            return;
         }
         if count < self.entries.len() {
             self.entries[count] = region;
-            self.len += 1;
+            self.len = (count + 1) as u8;
         } else {
             let idx = (self.next as usize) % self.entries.len();
             self.entries[idx] = region;
             self.next = self.next.wrapping_add(1);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_len(&self) -> usize {
+        self.len as usize
     }
 }
 

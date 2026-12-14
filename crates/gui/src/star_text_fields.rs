@@ -36,6 +36,7 @@ pub enum FieldText {
     PreviewRemapApplied,
     PreviewRemapSkipped,
     PreviewAllZero,
+    PreviewFreshCap,
     FlairFloor,
     LiveTarget,
     PreviewBaseFlair,
@@ -53,7 +54,7 @@ pub enum FieldText {
 
 /// All labels and templates in declaration order.
 #[cfg(test)]
-pub const ALL: [FieldText; 41] = [
+pub const ALL: [FieldText; 42] = [
     FieldText::MinCa,
     FieldText::MinRep,
     FieldText::CaRepRule,
@@ -82,6 +83,7 @@ pub const ALL: [FieldText; 41] = [
     FieldText::PreviewRemapApplied,
     FieldText::PreviewRemapSkipped,
     FieldText::PreviewAllZero,
+    FieldText::PreviewFreshCap,
     FieldText::FlairFloor,
     FieldText::LiveTarget,
     FieldText::PreviewBaseFlair,
@@ -97,7 +99,7 @@ pub const ALL: [FieldText; 41] = [
     FieldText::StarTierThree,
 ];
 
-const TABLE: [[&str; 5]; 28] = [
+const TABLE: [[&str; 5]; 29] = [
     [
         "最低當前能力",
         "最低当前能力",
@@ -233,6 +235,13 @@ const TABLE: [[&str; 5]; 28] = [
         "All values are zero. The Match Plugin skips this player.",
         "모든 값이 0이라 매치 플러그인이 이 선수를 건너뜁니다.",
         "すべての値が0のため試合プラグインの処理対象外です。",
+    ],
+    [
+        "滿血時引擎會截斷在 100（超出僅在疲勞時緩衝）",
+        "满血时引擎会截断在 100（超出部分仅作疲劳缓冲）",
+        "Capped at 100 when fresh (excess only buffers fatigue)",
+        "최상 컨디션에서는 100으로 제한됨 (초과분은 피로 완충용)",
+        "万全時は100で頭打ち（超過分は疲労時の緩衝用）",
     ],
 ];
 
