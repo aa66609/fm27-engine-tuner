@@ -33,6 +33,7 @@ anim_strings! {
     GenderFemale => ["女足", "女足", "Female", "여자", "女子"],
     OnlyHidden => ["僅封存", "仅封存", "Archived", "봉인만", "封印のみ"],
     UnlockableTag => ["可解封", "可解封", "Unlockable", "해금 가능", "解除可"],
+    UnlockedDiskTag => ["已解封", "已解封", "Unlocked", "해금됨", "解放済"],
     PrevClip => ["上一個", "上一个", "Prev", "이전", "前へ"],
     NextClip => ["下一個", "下一个", "Next", "다음", "次へ"],
     NoMatches => [
@@ -85,6 +86,7 @@ anim_strings! {
     CamCloseup => ["特寫", "特写", "Close-up", "클로즈업", "近接"],
     CamTopDown => ["俯視", "俯视", "Top-Down", "탑뷰", "俯瞰"],
     BallNodePrefix => ["觸球節點", "触球节点", "Ball node", "터치 노드", "接触ノード"],
+    EstimatedBallChip => ["推估參考球", "推估参考球", "Estimated Ref Ball", "추정 참고 공", "推定参考ボール"],
     StateOn => ["開", "开", "On", "켜짐", "ON"],
     StateOff => ["關", "关", "Off", "꺼짐", "OFF"],
     DossierMetaTitle => ["動作技術檔案", "动作技术档案", "Clip Profile", "동작 상세 정보", "動作テクニカル情報"],

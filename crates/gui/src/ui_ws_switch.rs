@@ -5,12 +5,21 @@ use crate::ws::Workspace;
 use fm27_tuner_core::HeroMode;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*};
 
+pub(crate) fn workspace_stage3d_slots(ws: Workspace) -> &'static [&'static str] {
+    match ws {
+        Workspace::Sandbox => &["sbx-pod-vanilla", "sbx-pod-tuned"],
+        Workspace::AnimLib => &["anim-solo-stage"],
+        Workspace::Attr | Workspace::Star | Workspace::Hero => &[],
+    }
+}
+
 impl TunerApp {
     pub(crate) fn render_workspace_columns(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 3] {
+        self.ws.stage3d.borrow_mut().retain_only_slots(workspace_stage3d_slots(self.ws.active), window);
         match self.ws.active {
             Workspace::Attr => [
                 self.render_left_rail(cx),
@@ -178,5 +187,18 @@ mod tests {
         assert_eq!(side_width_for_logical_w(1359.9), (420.0, 340.0));
         assert_eq!(side_width_for_logical_w(1360.0), (444.0, 360.0));
         assert_eq!(side_width_for_logical_w(1920.0), (444.0, 360.0));
+        assert_eq!(workspace_stage3d_slots(Workspace::Sandbox), &["sbx-pod-vanilla", "sbx-pod-tuned"]);
+        assert_eq!(workspace_stage3d_slots(Workspace::AnimLib), &["anim-solo-stage"]);
+        assert!(workspace_stage3d_slots(Workspace::Attr).is_empty());
+    }
+
+    #[test]
+    fn solo_ball_spin_math_preserves_stationary_identity_and_reverses_mirrored_side_spin() {
+        let id = [0.0, 0.0, 0.0, 1.0];
+        let q_stay = fm27_sandbox::pose::step_ball_spin_quat(id, [0.5, 0.1112, 1.0], [0.5, 0.1112, 1.0], 1.0 / 60.0, 0.0);
+        assert_eq!(q_stay, id, "stationary zero-spin ball must stay at identity");
+        let q_pos = fm27_sandbox::pose::step_ball_spin_quat(id, [0.0, 0.1112, 0.0], [0.0, 0.1112, 0.0], 1.0 / 60.0, 11.0);
+        let q_neg = fm27_sandbox::pose::step_ball_spin_quat(id, [0.0, 0.1112, 0.0], [0.0, 0.1112, 0.0], 1.0 / 60.0, -11.0);
+        assert!(q_pos[1] * q_neg[1] < 0.0, "mirrored out_side_spin must reverse Y spin");
     }
 }

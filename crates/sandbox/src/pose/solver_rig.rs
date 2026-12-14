@@ -111,7 +111,8 @@ pub(crate) fn swap_bone_side_name(bone_name: &str) -> String {
     }
 }
 
-pub(crate) fn mirror_contact_node_name(name: &str) -> String {
+/// Maps a `slot[88]` contact bone/node name to its left/right mirror counterpart.
+pub fn mirror_contact_node_name(name: &str) -> String {
     match name {
         "" => return String::new(),
         "left_hand" => return "right_hand_temp".to_string(),

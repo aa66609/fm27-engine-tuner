@@ -2,21 +2,23 @@
 
 use super::actor::{
     KIT_VANILLA, StageActorView, StageBallView, StageChip, paint_ground_layer,
-    paint_sorted_entities,
+    paint_sorted_entities, paint_stacked_actor_chips,
 };
 use super::camera::{CameraPreset, PaintCtx, StageCamera, synthetic_skeleton};
 use super::pitch::{
     PathBudget, TacticalOverlayView, paint_pitch, paint_tactical_overlays, stroke_polyline_3d,
 };
+use crate::stage3d_host::{Stage3dHost, clamp_stage3d_dimensions};
 use crate::tokens::{FONT_MONO, c, ca, rem_scale, spx, tok, u};
 use fm27_sandbox::sim::DangerZone;
+use fm27_stage3d::StageRenderRequest;
 use fm27_tuner_core::Lang;
 use gpui::{
-    AnyElement, App, BoxShadow, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
+    AnyElement, App, BoxShadow, Corners, CursorStyle, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, point,
     prelude::*, px,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Interactive camera events emitted by 2.5D stage canvases on orbit drag, wheel zoom, or double-click.
@@ -49,6 +51,7 @@ pub struct PodStageView {
     pub anim_time_sec: f32,
     pub path_budget_limit: usize,
     pub lang: Lang,
+    pub stage3d: Option<(Rc<RefCell<Stage3dHost>>, StageRenderRequest)>,
 }
 
 /// Immutable view-model for the Animation Library solo 2.5D mannequin stage.
@@ -64,6 +67,34 @@ pub struct SoloStageView {
     pub contact_chip: Option<String>,
     pub anim_time_sec: f32,
     pub lang: Lang,
+    pub stage3d: Option<(Rc<RefCell<Stage3dHost>>, StageRenderRequest)>,
+}
+
+fn try_paint_stage3d(
+    window: &mut Window,
+    cx: &mut App,
+    pctx: PaintCtx<'_>,
+    slot_id: &str,
+    stage3d: Option<(Rc<RefCell<Stage3dHost>>, StageRenderRequest)>,
+    actors: &[StageActorView],
+    font_family: &'static str,
+) -> bool {
+    let Some((host, mut req)) = stage3d else { return false; };
+    if !host.borrow().is_ready() {
+        host.borrow_mut().drop_slot_image(slot_id, window);
+        return false;
+    }
+    let sf = window.scale_factor();
+    let (w, h) = clamp_stage3d_dimensions(f32::from(pctx.bounds.size.width) * sf, f32::from(pctx.bounds.size.height) * sf);
+    (req.width, req.height) = (w, h);
+    let painted = host.borrow_mut().render_slot_image(slot_id, &req, window)
+        .is_some_and(|img| window.paint_image(pctx.bounds, Corners::all(px(0.)), img, 0, false).is_ok());
+    if !painted {
+        host.borrow_mut().drop_slot_image(slot_id, window);
+        return false;
+    }
+    paint_stacked_actor_chips(window, cx, pctx, actors, font_family);
+    true
 }
 
 fn attach_stage_input(
@@ -141,11 +172,15 @@ pub fn render_pod_canvas(
     let (highlight, id) = (view.highlight_divergent, view.id.clone());
     let (badge_l, badge_r, footer) = (view.badge_left.clone(), view.badge_right.clone(), view.footer_chip.clone());
 
+    let slot_id = id.clone();
     let stage_canvas = canvas(
         |bounds, _, _| bounds,
         move |_, bounds, window, cx| {
             let basis = view.camera.basis();
             let pctx = PaintCtx { basis: &basis, bounds, s: rem_scale(window) };
+            if try_paint_stage3d(window, cx, pctx, slot_id.as_ref(), view.stage3d, &view.actors, view.lang.font()) {
+                return;
+            }
             let mut budget = PathBudget::new(view.path_budget_limit.clamp(60, 450));
             let target_xz = [view.camera.target[0], view.camera.target[2]];
             paint_pitch(window, pctx, target_xz, view.danger_zone, &mut budget);
@@ -201,11 +236,16 @@ pub fn render_solo_stage_canvas(
     on_interact: Rc<dyn Fn(StageInteraction, &mut Window, &mut App)>,
 ) -> AnyElement {
     let (id, telemetry, contact) = (view.id.clone(), view.telemetry_top_left.clone(), view.contact_chip.clone());
+    let slot_id = id.clone();
     let stage_canvas = canvas(
         |bounds, _, _| bounds,
         move |_, bounds, window, cx| {
             let basis = view.camera.basis();
             let pctx = PaintCtx { basis: &basis, bounds, s: rem_scale(window) };
+            let actors = [view.actor];
+            if try_paint_stage3d(window, cx, pctx, slot_id.as_ref(), view.stage3d, &actors, view.lang.font()) {
+                return;
+            }
             let mut budget = PathBudget::new(450);
             paint_pitch(window, pctx, [view.camera.target[0], view.camera.target[2]], DangerZone::Open, &mut budget);
             if view.show_root_trail && view.root_trail_xz.len() >= 2 {
@@ -213,7 +253,6 @@ pub fn render_solo_stage_canvas(
                 let dash = [px(5.0 * pctx.s), px(4.0 * pctx.s)];
                 stroke_polyline_3d(window, pctx, &trail3, 2.0 * pctx.s, Some(&dash), c(tok::GOLD), &mut budget);
             }
-            let actors = [view.actor.clone()];
             paint_ground_layer(window, pctx, &actors, view.ball.as_ref(), view.anim_time_sec, &mut budget);
             paint_sorted_entities(window, cx, pctx, &actors, view.ball.as_ref(), view.lang.font(), &mut budget);
         },

@@ -314,14 +314,22 @@ pub fn build_divergence_gate_chain(
             gate_index: 1, title: gate_title(1, lang).into(), status: status_for(1, g1_diff),
             vanilla_value: format!("eff {} / r{}", van_p.eff_flair, van.flair_rolled),
             tuned_value: format!("eff {} / r{}", tun_p.eff_flair, tun.flair_rolled),
-            detail: format!("Dribbling {}→{}, Technique {}→{}", van_p.eff_drib, tun_p.eff_drib, van_p.eff_tech, tun_p.eff_tech),
+            detail: format!(
+                "{} {}→{}, {} {}→{}",
+                fm27_tuner_core::attrs::attr_name(16, lang), van_p.eff_drib, tun_p.eff_drib,
+                fm27_tuner_core::attrs::attr_name(38, lang), van_p.eff_tech, tun_p.eff_tech,
+            ),
             rva: "0x1800351b0 / 0x184755770".into(),
         },
         DuelGate {
             gate_index: 2, title: gate_title(2, lang).into(), status: status_for(2, g2_diff),
             vanilla_value: format!("{:.2}", van.dribble_score),
             tuned_value: format!("{:.2}", tun.dribble_score),
-            detail: format!("Pass bias {:.2}→{:.2}", van.pass_bias, tun.pass_bias),
+            detail: format!(
+                "{} {:.2}→{:.2}",
+                pick_lang(lang, "傳球傾向", "传球倾向", "Pass bias", "패스 성향", "パス傾向"),
+                van.pass_bias, tun.pass_bias,
+            ),
             rva: "0x1847ca480 / 0x1847ede50 / 0x184782dd0".into(),
         },
         DuelGate {

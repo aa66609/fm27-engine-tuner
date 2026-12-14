@@ -12,12 +12,14 @@ pub mod types;
 
 pub use ik::{IkInput, IkResult, solve_2bone_ik};
 pub use math3d::{
-    BALL_RADIUS, BOUNCE_RESTITUTION, GRAVITY, Quat, TURF_DECEL, Vec3, basis8c0, q_conj,
-    q_from_axis_angle, q_from_euler_zyx, q_from_mat_cols, q_from_to, q_mul, q_norm, q_rot,
-    q_to_cols, si_pos_to_gltf, si_quat_to_gltf, v_add, v_cross, v_dot, v_len, v_norm, v_scale,
-    v_sub, wrap_angle_pi,
+    BALL_RADIUS, BOUNCE_RESTITUTION, BallSpinStep, GRAVITY, Quat, TURF_DECEL, Vec3, basis8c0,
+    compute_ball_spin_step, q_conj, q_from_axis_angle, q_from_euler_zyx, q_from_mat_cols,
+    q_from_to, q_mul, q_norm, q_rot, q_slerp, q_to_cols, sample_ball_spin_table,
+    sample_ball_spin_table_f32, sample_quat_table_f32, si_pos_to_gltf, si_quat_to_gltf,
+    step_ball_spin_quat, v_add, v_cross, v_dot, v_len, v_norm, v_scale, v_sub, wrap_angle_pi,
 };
 pub use solver::SianimPoseSolver;
+pub use solver_rig::mirror_contact_node_name;
 pub use spline::{
     eval_damped_bounce, eval_spline, eval_spline_scalar, eval_spline_vec2, eval_spline_vec3,
     native_vel_si, smoothstep,
@@ -124,5 +126,98 @@ mod tests {
         assert!(v_len(v_sub(loco_res.root_offset_gltf, [-0.601691, 0.0, -8.012148])) < 1e-4);
         let rf = solver.evaluate_render_frame(&loco_clip, 120.0, AnimPlaybackOptions::default());
         assert!(rf.pelvis_height > 0.4 && rf.pelvis_height < 1.4);
+
+        let c5267 = cat.decode_clip_by_key("pack:5267").expect("decode pack:5267");
+        let opts = AnimPlaybackOptions { mirror: false, root_motion: true };
+        let q_seek = solver.sample_solo_ball_spin(&c5267, 12.0, opts);
+        let _ = solver.sample_solo_ball_spin(&c5267, 120.0, opts);
+        let q_again = solver.sample_solo_ball_spin(&c5267, 12.0, opts);
+        assert_eq!(q_seek, [0.0, 0.0, 0.0, 1.0], "stationary F0..F12 ball must stay at identity");
+        assert_eq!(q_seek, q_again, "solo ball spin must be scrub-history invariant");
+        assert_eq!(solver.sample_solo_ball_spin(&loco_clip, 60.0, AnimPlaybackOptions::default()), [0.0, 0.0, 0.0, 1.0]);
+
+        let c5098 = cat.decode_clip_by_key("pack:5098").expect("decode pack:5098");
+        let q_mov = solver.sample_solo_ball_spin(&c5098, 60.0, opts);
+        let _ = solver.sample_solo_ball_spin(&c5098, 5.0, opts);
+        let q_mov_again = solver.sample_solo_ball_spin(&c5098, 60.0, opts);
+        assert!((1.0 - q_mov[3].abs()) > 0.1, "moving ball clip must accumulate non-identity spin");
+        assert_eq!(q_mov, q_mov_again, "moving ball spin must be scrub-history invariant");
+
+        let c1701 = cat.decode_clip_by_key("pack:1701").expect("decode pack:1701");
+        let f131 = solver.evaluate(&c1701, 131.0, opts).ball_pos_gltf.expect("b131");
+        let f132 = solver.evaluate(&c1701, 132.0, opts).ball_pos_gltf.expect("b132");
+        let (dx, dz) = (f132[0] - f131[0], f132[2] - f131[2]);
+        let horiz = dx.hypot(dz);
+        let half_ang = (horiz / BALL_RADIUS) * 0.72 * 0.5;
+        let q131 = solver.sample_solo_ball_spin(&c1701, 131.0, opts);
+        let q131_5 = solver.sample_solo_ball_spin(&c1701, 131.5, opts);
+        let exp = q_norm(q_mul(
+            q_from_axis_angle([dz / horiz, 0.0, -dx / horiz], half_ang),
+            [f64::from(q131[0]), f64::from(q131[1]), f64::from(q131[2]), f64::from(q131[3])],
+        ));
+        let dot = (f64::from(q131_5[0]) * exp[0] + f64::from(q131_5[1]) * exp[1] + f64::from(q131_5[2]) * exp[2] + f64::from(q131_5[3]) * exp[3]).abs();
+        assert!(dot > 0.999, "fast kick half-frame spin must not reverse (dot={dot:.4})");
+
+        let c3973 = cat.decode_clip_by_key("pack:3973").expect("decode pack:3973");
+        let c_frame = c3973.genuine_contacts().next().expect("contact").frame as f64;
+        let r0 = solver.evaluate_render_frame(&c3973, c_frame, opts).contact_world_xz.expect("r0");
+        let r12 = solver.evaluate_render_frame(&c3973, c_frame + 12.0, opts).contact_world_xz.expect("r12");
+        assert!((r0[0] - r12[0]).hypot(r0[1] - r12[1]) < 1e-4, "solo ripple XZ must stay pinned at impact");
+
+        for id in [2578, 4450, 1769, 1785, 2771, 3900, 3537, 5481, 2981, 3162, 5364, 3054, 3507, 3550, 5272, 5280] {
+            let clip = cat.decode_clip_by_key(&format!("pack:{id}")).expect("decode clip");
+            let sol = if clip.rig_gender == AnimGender::Female {
+                SianimPoseSolver::new(cat.skeleton(AnimGender::Female).expect("f skel").clone())
+            } else {
+                SianimPoseSolver::new(cat.skeleton(AnimGender::Male).expect("m skel").clone())
+            };
+            assert!(sol.evaluate(&clip, 20.0, opts).ball_pos_gltf.is_some(), "pack:{id} must render ball");
+        }
+        for id in [2404, 5733, 5781, 855, 856, 857] {
+            let m = cat.clip_meta(&format!("pack:{id}")).expect("meta");
+            assert_eq!(m.category, crate::sianim::AnimCategoryId::Other, "pack:{id} must be Other");
+            assert!(!m.is_hidden, "pack:{id} must not be Hidden");
+        }
+        let f_solver = SianimPoseSolver::new(cat.skeleton(AnimGender::Female).expect("f skel").clone());
+        let c1726 = cat.decode_clip_by_key("pack:1726").expect("pack:1726");
+        assert_eq!(f_solver.sample_solo_ball_spin(&c1726, 61.5, opts), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(f_solver.sample_solo_ball_spin(&c1726, 62.0, opts), [0.0, 0.0, 0.0, 1.0]);
+        assert!((1.0 - f_solver.sample_solo_ball_spin(&c1726, 63.0, opts)[3].abs()) > 1e-4);
+
+        let c4716 = cat.decode_clip_by_key("pack:4716").expect("pack:4716");
+        let rm_off = AnimPlaybackOptions { mirror: false, root_motion: false };
+        let r160 = solver.evaluate_render_frame(&c4716, 160.0, rm_off).contact_world_xz.expect("r160");
+        let r170 = solver.evaluate_render_frame(&c4716, 170.0, rm_off).contact_world_xz.expect("r170");
+        assert!((r160[0] - r170[0]).hypot(r160[1] - r170[1]) < 1e-4, "root_motion=false ripple drifted");
+
+        for id in [3162, 2981, 2515] {
+            let clip = cat.decode_clip_by_key(&format!("pack:{id}")).expect("hand hold clip");
+            let sol = if clip.rig_gender == AnimGender::Female { &f_solver } else { &solver };
+            let mut prev: Option<[f64; 3]> = None;
+            for f in 0..=clip.total_frames {
+                let bp = sol.evaluate(&clip, f64::from(f), opts).ball_pos_gltf.expect("ball");
+                if let Some(p) = prev {
+                    assert!(v_len(v_sub(bp, p)) < 0.25, "pack:{id} F{f} teleported");
+                }
+                prev = Some(bp);
+            }
+        }
+        let c3552 = cat.decode_clip_by_key("pack:3552").expect("pack:3552");
+        assert!(solver.evaluate(&c3552, 20.0, opts).ball_pos_gltf.is_none(), "off-ball pack:3552 must have no ball");
+
+        for id in [5750, 5751] {
+            let m = cat.clip_meta(&format!("pack:{id}")).expect("ref meta");
+            assert!(m.label_en.contains("Referee Signal"), "pack:{id} label={}", m.label_en);
+        }
+        for id in [737, 738, 479, 480, 878] {
+            let m = cat.clip_meta(&format!("pack:{id}")).expect("non-signal meta");
+            assert!(!m.label_en.contains("Referee Signal"), "pack:{id} mislabeled={}", m.label_en);
+        }
+        for id in [417, 2412] {
+            assert!(!cat.clip_meta(&format!("pack:{id}")).unwrap().label_en.contains("Hold Up"));
+        }
+        for id in [186, 293] {
+            assert!(!cat.clip_meta(&format!("pack:{id}")).unwrap().label_en.contains("Turn on Ball"));
+        }
     }
 }

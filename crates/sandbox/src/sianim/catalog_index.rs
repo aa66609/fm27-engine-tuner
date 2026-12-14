@@ -135,10 +135,17 @@ fn index_one_pack_clip(
         .map(|&id| action_enum_name(id))
         .collect();
 
+    let patch_spec = crate::patch::hidden_patch_spec(i as u32);
+    let is_unlockable_hidden = patch_spec.is_some();
     let id_str = i.to_string();
+    let (p_tw, p_cn, p_en, p_ko, p_ja, p_tag) = match patch_spec {
+        Some(s) => (s.labels.zh_tw, s.labels.zh_cn, s.labels.en, s.labels.ko, s.labels.ja, if cls.is_hidden { "隱藏 隐藏 封存 可解封 hidden unlockable 해금 가능 解除可" } else { "隱藏 隐藏 封存 已解封 hidden unlocked 해금됨 解放済" }),
+        None => ("", "", "", "", "", ""),
+    };
     let search_fold = build_search_fold(&[
         &labels.label_zh_tw, &labels.label_zh_cn, &labels.label_en, &labels.label_ko,
-        &labels.label_ja, &base_name, &rel_path, &cls.tier_label, &labels.extra_aliases, &id_str,
+        &labels.label_ja, p_tw, p_cn, p_en, p_ko, p_ja, p_tag,
+        &base_name, &rel_path, &cls.tier_label, &labels.extra_aliases, &id_str,
     ]);
     AnimClipMeta {
         key: format!("pack:{i}"),
@@ -164,6 +171,7 @@ fn index_one_pack_clip(
         tier: cls.tier,
         tier_label: cls.tier_label,
         is_hidden: cls.is_hidden,
+        is_unlockable_hidden,
         is_featured,
         contact_frames,
         contact_nodes,
@@ -191,7 +199,7 @@ pub(crate) fn index_pack_bank(
     for (i, &rec) in records.iter().enumerate() {
         let rel_path = names.get(i).cloned().unwrap_or_else(|| format!("clip_{i}"));
         let meta = index_one_pack_clip(&buf, i, rec, rel_path, hashes, &mut featured_claimed);
-        if meta.is_hidden {
+        if meta.is_hidden || meta.is_unlockable_hidden {
             hidden_count += 1;
         }
         clips.push(meta);
@@ -284,6 +292,7 @@ fn build_loco_meta(
         tier: AnimTier::Loco,
         tier_label: tier_label.to_string(),
         is_hidden: false,
+        is_unlockable_hidden: false,
         is_featured,
         contact_frames: Vec::new(),
         contact_nodes: Vec::new(),
@@ -353,7 +362,7 @@ pub(crate) fn summarize_categories(clips: &[AnimClipMeta]) -> Vec<AnimCategorySu
         }
         let entry = counts.entry(c.category).or_insert((0, 0));
         entry.0 += 1;
-        if c.is_hidden {
+        if c.is_hidden || c.is_unlockable_hidden {
             entry.1 += 1;
         }
     }

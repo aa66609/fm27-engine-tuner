@@ -269,6 +269,8 @@ pub struct AnimClipMeta {
     pub tier: AnimTier,
     pub tier_label: String,
     pub is_hidden: bool,
+    #[serde(default)]
+    pub is_unlockable_hidden: bool,
     pub is_featured: bool,
     pub contact_frames: Vec<u32>,
     pub contact_nodes: Vec<String>,
@@ -323,6 +325,16 @@ pub struct AnimClipData {
     pub tracks: BTreeMap<usize, DecodedTrack>,
     pub contacts: Vec<AnimContactEvent>,
     pub ball: BallKinematics,
+}
+
+impl AnimClipData {
+    /// Iterates only genuine ball-contact events matching `catalog_index` and the pose solver.
+    pub fn genuine_contacts(&self) -> impl Iterator<Item = &AnimContactEvent> {
+        let zero = self.ball.is_zero();
+        self.contacts.iter().filter(move |c| {
+            super::is_genuine_ball_contact(c.action_id, c.node_hash, &c.node_name, &self.path, zero)
+        })
+    }
 }
 
 /// Count summary for one category in an [`AnimCatalog`].

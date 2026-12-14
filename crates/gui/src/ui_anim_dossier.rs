@@ -7,6 +7,7 @@ use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{card, card_title, note, tier_badge};
 use crate::ui_ws_switch::{dossier_frame_w, side_width};
 use fm27_sandbox::patch::{HiddenPatchSpec, PassSkillTarget, SkillsLongMode, hidden_patch_spec};
+use fm27_sandbox::pose::mirror_contact_node_name;
 use fm27_sandbox::sianim::{AnimBankId, AnimClipData, AnimClipMeta, BallKinematics};
 use gpui::{
     AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, Window, div,
@@ -102,13 +103,15 @@ impl TunerApp {
         let total = meta.frames.max(1);
         let denom = total.saturating_sub(1).max(1) as f32;
         let cur_frac = (self.ws.anim.play.frame / denom).clamp(0.0, 1.0);
+        let mirrored = self.ws.anim.play.mirror;
+        let fmt_node = |raw: &str| if mirrored { mirror_contact_node_name(raw) } else { raw.to_owned() };
         let items: Vec<(u32, String)> = match clip {
-            Some(c) if !c.contacts.is_empty() => c.contacts.iter().map(|ev| {
-                let name = if ev.node_name.is_empty() { ev.action_name.clone() } else { ev.node_name.clone() };
-                (ev.frame, name)
+            Some(c) => c.genuine_contacts().map(|ev| {
+                let raw = if ev.node_name.is_empty() { ev.action_name.as_str() } else { ev.node_name.as_str() };
+                (ev.frame, fmt_node(raw))
             }).collect(),
-            _ => meta.contact_frames.iter().enumerate().map(|(i, &f)| {
-                let nm = meta.contact_nodes.get(i).cloned().unwrap_or_else(|| format!("F{f}"));
+            None => meta.contact_frames.iter().enumerate().map(|(i, &f)| {
+                let nm = meta.contact_nodes.get(i).map(|s| fmt_node(s)).unwrap_or_else(|| format!("F{f}"));
                 (f, nm)
             }).collect(),
         };

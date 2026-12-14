@@ -13,8 +13,10 @@ use crate::patch::{PassSkillTarget, SianimPatchConfig, detect_renorm_paradox, hi
 
 pub use super::monte_carlo_tables::{HeroArenaComparison, HeroArenaRow, TierComparisonRow};
 
+use super::choreography_pools::ChoreographyPools;
 use super::duel::{
     DecisionBranch, TrialEnv, TrialEvalResult, evaluate_trial_with_kick1, is_eval_pair_divergent,
+    paired_seed_rngs,
 };
 use super::monte_carlo_tables::{
     SharedSimEnv, build_scenario_note, ratio_mult, run_hero_arena, run_tier_ladder, trial_rngs,
@@ -182,8 +184,47 @@ impl BucketAcc {
     }
 }
 
+fn defender_5253_diverges(
+    pools: &ChoreographyPools,
+    res_v: &TrialEvalResult,
+    res_t: &TrialEvalResult,
+    def_plans: &[super::pod_layout::DefenderApproachPlan],
+    gender: super::player_eval::PlayerGender,
+    seed: u32,
+) -> bool {
+    let (_, _, mut vr_v) = paired_seed_rngs(seed);
+    let (_, _, mut vr_t) = paired_seed_rngs(seed);
+    if res_v.chosen_clip_key.is_empty()
+        || (res_v.final_action_id == 1 && !res_v.is_hidden_clip && pools.is_offstage_contact(&res_v.chosen_clip_key, res_v.chosen_contact_frame))
+    {
+        let _ = pools.pick_attacker_clip(res_v.chosen_branch, res_v.dispossessing_foul, gender, &mut vr_v);
+    }
+    if res_t.chosen_clip_key.is_empty()
+        || (res_t.final_action_id == 1 && !res_t.is_hidden_clip && pools.is_offstage_contact(&res_t.chosen_clip_key, res_t.chosen_contact_frame))
+    {
+        let _ = pools.pick_attacker_clip(res_t.chosen_branch, res_t.dispossessing_foul, gender, &mut vr_t);
+    }
+    for (i, plan) in def_plans.iter().enumerate() {
+        if let (Some(dv), Some(dt)) = (res_v.defender_outcomes.get(i), res_t.defender_outcomes.get(i)) {
+            let (kv, _) = pools.pick_defender_clip(dv.outcome, dv.foul_kind, gender, plan.spd, false, &mut vr_v);
+            let (kt, _) = pools.pick_defender_clip(dt.outcome, dt.foul_kind, gender, plan.spd, true, &mut vr_t);
+            if kv != kt { return true; }
+        }
+    }
+    false
+}
+
 /// Runs `rayon`-parallel paired Monte Carlo trials (`default 10,000`) plus 4-tier and Hero Arena tables.
 pub fn run_simulation(bank: &MotionMatcherBank, req: &SimRequest<'_>) -> SimResult {
+    run_simulation_with_pools(bank, None, req)
+}
+
+/// Runs paired Monte Carlo simulation including `#5253` defender-lunge split detection when `pools` is provided.
+pub fn run_simulation_with_pools(
+    bank: &MotionMatcherBank,
+    pools: Option<&ChoreographyPools>,
+    req: &SimRequest<'_>,
+) -> SimResult {
     let t0 = Instant::now();
     let trials = req.trials.clamp(200, 200_000);
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
@@ -199,6 +240,7 @@ pub fn run_simulation(bank: &MotionMatcherBank, req: &SimRequest<'_>) -> SimResu
     let tun_sets = bank.build_tuned_sets(req.patch_cfg);
     let scan_action1 = req.patch_cfg.is_hidden_enabled(4716)
         && req.patch_cfg.pass_skill_target == PassSkillTarget::Kick;
+    let allow_5253 = req.patch_cfg.is_hidden_enabled(5253);
     let env_v = TrialEnv { player: &van_p, scenario: req.scenario, defenders: &defenders, pressure: &pressure, pod_layout: &pod_layout, action_sets: van_sets, female_scale: bank.female_scale(), detailed: false, lang: req.lang };
     let env_t = TrialEnv { player: &tun_p, scenario: req.scenario, defenders: &defenders, pressure: &pressure, pod_layout: &pod_layout, action_sets: &tun_sets, female_scale: bank.female_scale(), detailed: false, lang: req.lang };
 
@@ -208,7 +250,22 @@ pub fn run_simulation(bank: &MotionMatcherBank, req: &SimRequest<'_>) -> SimResu
             let (mut rt, mut qt) = trial_rngs(t);
             let res_v = evaluate_trial_with_kick1(&env_v, &mut rv, &mut qv, t, scan_action1);
             let res_t = evaluate_trial_with_kick1(&env_t, &mut rt, &mut qt, t, scan_action1);
-            if is_eval_pair_divergent(&res_v, &res_t) { st.2 += 1; }
+            let mut div = is_eval_pair_divergent(&res_v, &res_t);
+            if !div && allow_5253 && res_t.had_tackle_lunge && let Some(p) = pools {
+                let need_k1 = !scan_action1
+                    && ((res_v.final_action_id == 1 && res_v.chosen_clip_key.is_empty())
+                        || (res_t.final_action_id == 1 && res_t.chosen_clip_key.is_empty()));
+                div = if need_k1 {
+                    let (mut rv2, mut qv2) = trial_rngs(t);
+                    let (mut rt2, mut qt2) = trial_rngs(t);
+                    let ev_v = evaluate_trial_with_kick1(&env_v, &mut rv2, &mut qv2, t, true);
+                    let ev_t = evaluate_trial_with_kick1(&env_t, &mut rt2, &mut qt2, t, true);
+                    defender_5253_diverges(p, &ev_v, &ev_t, &pod_layout.def_plans, req.profile.gender, t)
+                } else {
+                    defender_5253_diverges(p, &res_v, &res_t, &pod_layout.def_plans, req.profile.gender, t)
+                };
+            }
+            if div { st.2 += 1; }
             st.0.record(&res_v);
             st.1.record(&res_t);
             st
@@ -247,7 +304,7 @@ pub fn run_simulation(bank: &MotionMatcherBank, req: &SimRequest<'_>) -> SimResu
         tier_comparison, hero_arena_comparison, renorm_paradox_warning, vanilla, tuned, multipliers,
         single_duel_divergence_pct: div_pct, star_gate_effective_delta: tun_p.star_gate_effective_delta,
         no_op_reason: tun_p.no_op_reason.map(|r| r.describe(req.lang)),
-        scenario_divergence_note: build_scenario_note(&van_p, &tun_p, hero_mode, div_pct, req.lang),
+        scenario_divergence_note: build_scenario_note(&van_p, &tun_p, hero_mode, div_pct, req.patch_cfg.has_any_changes(), req.lang),
         rva_note_count: RVA_REFERENCE_NOTES.len(),
     }
 }

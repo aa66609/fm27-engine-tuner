@@ -2,10 +2,13 @@ use crate::anim_desk::AnimDesk;
 use crate::compare_desk::CompareDesk;
 use crate::hero_desk::HeroDesk;
 use crate::sandbox_desk::SandboxDesk;
+use crate::stage3d_host::Stage3dHost;
 use crate::star_desk::StarDesk;
 use crate::star_text::star_change_count;
 use fm27_sandbox::patch::{BackupStatus, SianimDiskStatus, SianimPatchConfig};
 use fm27_tuner_core::{Lang, LeverConfig};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Counts scope, mode and changed tiers for workbench, import and profile summaries.
 pub fn setting_change_count(a: &LeverConfig, b: &LeverConfig) -> usize {
@@ -66,6 +69,7 @@ pub struct Workspaces {
     pub compare: CompareDesk,
     pub sandbox: SandboxDesk,
     pub anim: AnimDesk,
+    pub stage3d: Rc<RefCell<Stage3dHost>>,
     pub sianim_patch: SianimPatchConfig,
     pub hold_gen: u64,
 }

@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, Font, FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window,
     point, px, quad,
 };
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 /// Mutable frame counter enforcing the `<= 450` GPUI `paint_path` LOD budget.
 #[derive(Debug, Clone, Copy)]
@@ -232,36 +232,28 @@ fn paint_danger_zone_lines(window: &mut Window, pctx: PaintCtx<'_>, target_xz: [
     let (lw, gw) = ((1.5 * pctx.s).max(1.0), (1.0 * pctx.s).max(1.0));
     let (line_col, grid_col, y) = (ca(tok::PITCH_LINE_A), ca(tok::PITCH_GRID_A), 0.005);
     match zone {
-        DangerZone::Open => paint_metric_grid(window, pctx, target_xz, (-15, 20), gw, grid_col, budget),
+        DangerZone::Open => {
+            paint_metric_grid(window, pctx, target_xz, (-15, 20), gw, grid_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-0.48, y, 0.0], [0.48, y, 0.0]], gw, None, line_col, budget);
+            stroke_polyline_3d(window, pctx, &[[0.0, y, -0.48], [0.0, y, 0.48]], gw, None, line_col, budget);
+        }
         DangerZone::TouchlineTrap => {
-            stroke_polyline_3d(window, pctx, &[[-7.0, y, -16.0], [-7.0, y, 22.0]], lw, None, line_col, budget);
+            let trap_col = ca(0xF43F_5E38);
+            paint_polygon_3d(window, pctx, &[[-2.525, 0.003, -2.9], [-1.675, 0.003, -2.9], [-1.675, 0.003, 2.9], [-2.525, 0.003, 2.9]], trap_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-2.55, y, -3.0], [-2.55, y, 3.0]], lw, None, line_col, budget);
             let dash = [px(6.0 * pctx.s), px(6.0 * pctx.s)];
-            stroke_polyline_3d(window, pctx, &[[-2.0, y, -16.0], [-2.0, y, 22.0]], lw, Some(&dash), line_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-1.68, y, -2.9], [-1.68, y, 2.9]], lw, Some(&dash), line_col, budget);
         }
         DangerZone::BoxEdgePocket => {
-            stroke_polyline_3d(window, pctx, &[[-20.16, y, 11.0], [20.16, y, 11.0]], lw, None, line_col, budget);
-            stroke_polyline_3d(window, pctx, &[[-20.16, y, 11.0], [-20.16, y, 27.5]], lw, None, line_col, budget);
-            stroke_polyline_3d(window, pctx, &[[20.16, y, 11.0], [20.16, y, 27.5]], lw, None, line_col, budget);
-            let (spot_z, half) = (16.5_f32, (5.5_f32 / 9.15_f32).acos());
-            let arc: Vec<[f32; 3]> = (0..=24)
-                .map(|i| {
-                    let a = -half + (i as f32 / 24.0) * (2.0 * half);
-                    [a.sin() * 9.15, y, spot_z - a.cos() * 9.15]
-                })
-                .collect();
-            stroke_polyline_3d(window, pctx, &arc, lw, None, line_col, budget);
-            paint_ground_ellipse(window, pctx, [0.0, y, spot_z], [0.16, 0.16], None, line_col, budget);
+            let pocket_col = ca(0x10B9_8124);
+            paint_polygon_3d(window, pctx, &[[-2.65, 0.003, 0.675], [2.65, 0.003, 0.675], [2.65, 0.003, 2.025], [-2.65, 0.003, 2.025]], pocket_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-2.7, y, 2.9], [-2.7, y, 2.05], [2.7, y, 2.05], [2.7, y, 2.9]], lw, None, line_col, budget);
         }
         DangerZone::CounterBreak => {
-            stroke_polyline_3d(window, pctx, &[[-22.0, y, -6.0], [22.0, y, -6.0]], lw, None, line_col, budget);
-            let arc: Vec<[f32; 3]> = (0..=24)
-                .map(|i| {
-                    let a = (i as f32 / 24.0) * PI;
-                    [a.cos() * 9.15, y, -6.0 + a.sin() * 9.15]
-                })
-                .collect();
-            stroke_polyline_3d(window, pctx, &arc, lw, None, line_col, budget);
-            paint_metric_grid(window, pctx, [target_xz[0], 0.0], (0, 25), gw, grid_col, budget);
+            paint_metric_grid(window, pctx, target_xz, (-15, 20), gw, grid_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-1.75, y, -2.9], [-1.75, y, 2.9]], lw, None, line_col, budget);
+            stroke_polyline_3d(window, pctx, &[[1.75, y, -2.9], [1.75, y, 2.9]], lw, None, line_col, budget);
+            stroke_polyline_3d(window, pctx, &[[-0.7, y, 1.15], [0.0, y, 1.85], [0.7, y, 1.15]], lw, None, line_col, budget);
         }
     }
 }

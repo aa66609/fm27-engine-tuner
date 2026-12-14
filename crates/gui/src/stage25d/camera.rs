@@ -3,7 +3,7 @@
 use fm27_sandbox::pose::{RENDER_JOINT_COUNT, RenderJoint, RenderSkeletonFrame};
 use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
 
-/// Named preset viewpoints matching `sandbox_visual_spec.md` section 4.2.
+/// Named preset viewpoints (`Broadcast`, `Closeup`, `TopDown`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CameraPreset {
     #[default]
@@ -20,7 +20,7 @@ impl CameraPreset {
     pub const fn defaults(self) -> (f32, f32, f32, f32) {
         match self {
             Self::Broadcast => (18.0, 30.0, 15.0, 38.0),
-            Self::Closeup => (28.0, 16.0, 8.0, 34.0),
+            Self::Closeup => (28.0, 16.0, 4.8, 34.0),
             Self::TopDown => (0.0, 84.0, 24.0, 30.0),
         }
     }
@@ -75,7 +75,7 @@ impl StageCamera {
     /// Maximum allowed vertical pitch in degrees.
     pub const PITCH_MAX_DEG: f32 = 86.0;
     /// Minimum zoom distance in meters.
-    pub const DIST_MIN_M: f32 = 6.0;
+    pub const DIST_MIN_M: f32 = 2.5;
     /// Maximum zoom distance in meters.
     pub const DIST_MAX_M: f32 = 32.0;
     /// Default vertical focus target centered on the player pelvis.
@@ -298,10 +298,21 @@ pub fn synthetic_skeleton(world_xz: [f32; 2], yaw_deg: f32, stride_phase: f32, l
         root_speed_ms: 0.0,
         head_forward_gltf: [0.0, 0.0, 1.0],
         ball_pos_gltf: None,
+        ball_is_estimated: false,
         contact_flash: 0.0,
         active_contact_node: None,
+        contact_world_xz: None,
     };
     transform_render_frame(&local, world_xz, yaw_deg)
+}
+
+/// Derives a deterministic 2.5D ball panel rotation angle from a 3D unit spin quaternion.
+pub fn spin_quat_to_25d_rad(q: [f32; 4]) -> f32 {
+    let (qx, qy, qz, qw) = (q[0], q[1], q[2], q[3]);
+    let ax = 2.0 * (qx * qy - qz * qw);
+    let ay = 1.0 - 2.0 * (qx * qx + qz * qz);
+    let az = 2.0 * (qy * qz + qx * qw);
+    (az + ax).atan2(ay) + 2.0 * qy.atan2(qw)
 }
 
 fn wrap_deg_180(deg: f32) -> f32 {

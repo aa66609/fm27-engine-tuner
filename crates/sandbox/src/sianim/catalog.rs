@@ -295,7 +295,7 @@ impl AnimCatalog {
                 cat_ok
                     && filter.gender.is_none_or(|g| c.gender == g)
                     && filter.bank.is_none_or(|b| c.bank == b)
-                    && (!filter.hidden_only || c.is_hidden)
+                    && (!filter.hidden_only || c.is_hidden || c.is_unlockable_hidden)
                     && matches_search_fold(&c.search_fold, &filter.query)
             })
             .collect()

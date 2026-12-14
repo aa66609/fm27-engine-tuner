@@ -217,3 +217,120 @@ pub fn si_pos_to_gltf(p: Vec3) -> Vec3 {
 pub fn si_quat_to_gltf(q: Quat) -> Quat {
     q_norm(q_mul(q_mul(Q_M, q), Q_M_INV))
 }
+
+/// Shortest-arc spherical linear interpolation between two unit quaternions `[x, y, z, w]`.
+pub fn q_slerp(a: Quat, b: Quat, alpha: f64) -> Quat {
+    let t = alpha.clamp(0.0, 1.0);
+    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    let mut b_eff = b;
+    if dot < 0.0 {
+        dot = -dot;
+        b_eff = [-b[0], -b[1], -b[2], -b[3]];
+    }
+    if dot > 0.9995 {
+        return q_norm([
+            a[0] + (b_eff[0] - a[0]) * t,
+            a[1] + (b_eff[1] - a[1]) * t,
+            a[2] + (b_eff[2] - a[2]) * t,
+            a[3] + (b_eff[3] - a[3]) * t,
+        ]);
+    }
+    let theta = dot.clamp(-1.0, 1.0).acos();
+    let sin_t = theta.sin();
+    let (w0, w1) = (((1.0 - t) * theta).sin() / sin_t, (t * theta).sin() / sin_t);
+    q_norm([
+        a[0] * w0 + b_eff[0] * w1,
+        a[1] * w0 + b_eff[1] * w1,
+        a[2] * w0 + b_eff[2] * w1,
+        a[3] * w0 + b_eff[3] * w1,
+    ])
+}
+
+/// Single baked frame step preserving signed roll and side-spin increments above `PI` rad/frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BallSpinStep {
+    pub q: Quat,
+    pub roll_axis: Vec3,
+    pub roll_angle: f64,
+    pub side_angle: f64,
+}
+
+impl Default for BallSpinStep {
+    fn default() -> Self {
+        Self { q: [0.0, 0.0, 0.0, 1.0], roll_axis: [0.0, 1.0, 0.0], roll_angle: 0.0, side_angle: 0.0 }
+    }
+}
+
+/// Computes the signed per-frame rolling and side-spin step plus the resulting next quaternion.
+pub fn compute_ball_spin_step(
+    prev_q: Quat,
+    prev_pos: Vec3,
+    cur_pos: Vec3,
+    dt: f64,
+    side_spin: f64,
+) -> (BallSpinStep, Quat) {
+    let mut q = prev_q;
+    let (dx, dz) = (cur_pos[0] - prev_pos[0], cur_pos[2] - prev_pos[2]);
+    let horiz = dx.hypot(dz);
+    let (roll_axis, roll_angle) = if horiz > 1e-5 {
+        let axis = [dz / horiz, 0.0, -dx / horiz];
+        let airborne_scale = if cur_pos[1] > BALL_RADIUS + 0.08 { 0.72 } else { 1.0 };
+        let angle = (horiz / BALL_RADIUS) * airborne_scale;
+        q = q_norm(q_mul(q_from_axis_angle(axis, angle), q));
+        (axis, angle)
+    } else {
+        ([0.0, 1.0, 0.0], 0.0)
+    };
+    let side_angle = if side_spin.abs() > 0.05 && dt.abs() > 1e-5 {
+        let a = side_spin * dt;
+        q = q_norm(q_mul(q_from_axis_angle([0.0, 1.0, 0.0], a), q));
+        a
+    } else {
+        0.0
+    };
+    (BallSpinStep { q: prev_q, roll_axis, roll_angle, side_angle }, q)
+}
+
+/// Integrates one deterministic rolling plus vertical side-spin quaternion step for a football.
+pub fn step_ball_spin_quat(prev_q: Quat, prev_pos: Vec3, cur_pos: Vec3, dt: f64, side_spin: f64) -> Quat {
+    compute_ball_spin_step(prev_q, prev_pos, cur_pos, dt, side_spin).1
+}
+
+/// Samples a signed [`BallSpinStep`] table at fractional frame `frame` without shortest-path reversal.
+pub fn sample_ball_spin_table(tbl: &[BallSpinStep], frame: f64) -> Quat {
+    if tbl.is_empty() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let f = frame.clamp(0.0, (tbl.len() - 1) as f64);
+    let i0 = f.floor() as usize;
+    let frac = f - i0 as f64;
+    let step = tbl[i0];
+    let mut q = step.q;
+    if frac > 1e-9 {
+        if step.roll_angle.abs() > 1e-9 {
+            q = q_norm(q_mul(q_from_axis_angle(step.roll_axis, step.roll_angle * frac), q));
+        }
+        if step.side_angle.abs() > 1e-9 {
+            q = q_norm(q_mul(q_from_axis_angle([0.0, 1.0, 0.0], step.side_angle * frac), q));
+        }
+    }
+    q
+}
+
+/// Samples a signed [`BallSpinStep`] table at fractional frame `frame` into `[f32; 4]`.
+pub fn sample_ball_spin_table_f32(tbl: &[BallSpinStep], frame: f64) -> [f32; 4] {
+    let q = sample_ball_spin_table(tbl, frame);
+    [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]
+}
+
+/// Samples a pre-baked quaternion table at fractional frame `frame` into `[f32; 4]`.
+pub fn sample_quat_table_f32(tbl: &[Quat], frame: f64) -> [f32; 4] {
+    if tbl.is_empty() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let f = frame.clamp(0.0, (tbl.len() - 1) as f64);
+    let i0 = f.floor() as usize;
+    let i1 = (i0 + 1).min(tbl.len() - 1);
+    let q = q_slerp(tbl[i0], tbl[i1], f - i0 as f64);
+    [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]
+}

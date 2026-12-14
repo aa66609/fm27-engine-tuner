@@ -1,7 +1,10 @@
 //! 3-phase native FM27 ballistic ball trajectory solver (pre-contact, inter-contact, post-contact).
 
 use super::math3d::{BALL_RADIUS, GRAVITY, TURF_DECEL, Vec3};
-use super::solver_cache::{CachedContactPoint, GkPuntDropPlan, resolve_held_ball_for_pose};
+use super::solver_cache::{
+    CachedContactPoint, EstimatedBallKind, EstimatedBallMeta, GkPuntDropPlan,
+    resolve_held_ball_for_pose,
+};
 use super::solver_rig::{SolvedPoseSi, SolverRig, mirror_contact_node_name};
 use super::spline::{eval_damped_bounce, eval_spline_vec2, native_vel_si, smoothstep};
 use crate::sianim::AnimClipData;
@@ -10,6 +13,7 @@ pub(crate) struct BallEvalOutput {
     pub active_contact_node: Option<String>,
     pub contact_flash: f64,
     pub ball_pos_si: Vec3,
+    pub ripple_pos_si: Option<Vec3>,
 }
 
 pub(crate) struct BallEvalContext<'a> {
@@ -158,7 +162,10 @@ pub(crate) fn evaluate_ball_trajectory(ctx: &BallEvalContext<'_>) -> BallEvalOut
     } else {
         [ball_clip_si[0] - root_delta[0], ball_clip_si[1] - root_delta[1], ball_clip_si[2]]
     };
-    BallEvalOutput { active_contact_node, contact_flash, ball_pos_si }
+    let ripple_pos_si = ctx.c_pts.iter().rev()
+        .find(|c| ctx.frame >= f64::from(c.frame) && ctx.frame - f64::from(c.frame) <= 18.0)
+        .map(|c| if ctx.root_motion { c.pos_si } else { [c.pos_si[0] - c.root_delta[0], c.pos_si[1] - c.root_delta[1], c.pos_si[2]] });
+    BallEvalOutput { active_contact_node, contact_flash, ball_pos_si, ripple_pos_si }
 }
 
 fn lerp_ball(a: Vec3, b: Vec3, w: f64) -> Vec3 {
@@ -315,4 +322,59 @@ fn eval_post_contact(st: &PhaseState<'_>, last: &CachedContactPoint) -> Vec3 {
         apply_torso_clearance(st, &mut xy, bz, env, false);
     }
     [xy[0], xy[1], bz]
+}
+
+pub(crate) fn evaluate_estimated_ball_si(
+    rig: &SolverRig,
+    pose: &SolvedPoseSi,
+    meta: EstimatedBallMeta,
+    frame: f64,
+    total_frames: u32,
+    mirror: bool,
+    root_motion: bool,
+) -> Vec3 {
+    let (sy, cy) = pose.root_yaw.sin_cos();
+    let (fwd_x, fwd_y, rgt_x, rgt_y) = (-sy, cy, cy, sy);
+    match meta.kind {
+        EstimatedBallKind::HandHold => {
+            let anchor = [pose.hips_pos[0] + fwd_x * 0.25, pose.hips_pos[1] + fwd_y * 0.25, pose.hips_pos[2] + 0.15];
+            return resolve_held_ball_for_pose(rig, pose, mirror, Some("right_hand_temp"), anchor, [0.0, 0.0]);
+        }
+        EstimatedBallKind::Header => {
+            let hd = pose.si_pos.get("Character_Head").copied().unwrap_or([pose.hips_pos[0], pose.hips_pos[1], 1.65]);
+            return [hd[0] + fwd_x * 0.24, hd[1] + fwd_y * 0.24, (hd[2] + 0.10).max(BALL_RADIUS)];
+        }
+        EstimatedBallKind::GkDive => {
+            let u = (frame / f64::from(total_frames.max(1))).clamp(0.0, 1.0);
+            let lh = pose.si_pos.get("Character_LeftHand").copied().unwrap_or(pose.hips_pos);
+            let rh = pose.si_pos.get("Character_RightHand").copied().unwrap_or(pose.hips_pos);
+            let hc = [(lh[0] + rh[0]) * 0.5, (lh[1] + rh[1]) * 0.5, ((lh[2] + rh[2]) * 0.5).max(0.55)];
+            let d = (0.48 - u) * 7.0;
+            return [hc[0] + fwd_x * d, hc[1] + fwd_y * d, (hc[2] + 0.18).max(BALL_RADIUS)];
+        }
+        EstimatedBallKind::FootDribble => {}
+    }
+    if !meta.is_moving {
+        if root_motion { return meta.stationary_anchor_si; }
+        return [meta.stationary_anchor_si[0] - (pose.rcx - pose.r0x), meta.stationary_anchor_si[1] - (pose.rcy - pose.r0y), BALL_RADIUS];
+    }
+    let mut bx = pose.hips_pos[0] + fwd_x * 0.44;
+    let mut by = pose.hips_pos[1] + fwd_y * 0.44;
+    if let (Some(&lt), Some(&rt)) = (pose.si_pos.get("Character_LeftToeBase"), pose.si_pos.get("Character_RightToeBase")) {
+        let l_fwd = (lt[0] - pose.hips_pos[0]) * fwd_x + (lt[1] - pose.hips_pos[1]) * fwd_y;
+        let r_fwd = (rt[0] - pose.hips_pos[0]) * fwd_x + (rt[1] - pose.hips_pos[1]) * fwd_y;
+        let w_r = smoothstep(-0.18, 0.18, r_fwd - l_fwd);
+        let (lx, ly) = (lt[0] + (rt[0] - lt[0]) * w_r, lt[1] + (rt[1] - lt[1]) * w_r);
+        let lat = ((lx - pose.hips_pos[0]) * rgt_x + (ly - pose.hips_pos[1]) * rgt_y).clamp(-0.22, 0.22);
+        let ext = (l_fwd.max(r_fwd) - 0.18).clamp(0.0, 0.16);
+        (bx, by) = (bx + rgt_x * (lat * 0.35) + fwd_x * (ext * 0.45), by + rgt_y * (lat * 0.35) + fwd_y * (ext * 0.45));
+        let min_r = BALL_RADIUS + 0.085;
+        for foot in [lt, rt] {
+            if foot[2] < 0.32 {
+                let d = (bx - foot[0]).hypot(by - foot[1]);
+                if d < min_r { let push = min_r - d; (bx, by) = (bx + fwd_x * push, by + fwd_y * push); }
+            }
+        }
+    }
+    [bx, by, BALL_RADIUS]
 }

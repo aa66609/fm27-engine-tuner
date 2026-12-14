@@ -180,7 +180,7 @@ impl TunerApp {
                 app.ws.anim.deploy.revert_busy = false;
                 app.ws.anim.deploy.opt_in = false;
                 let same_dir = app.fm27_info.as_ref().is_some_and(|i| i.path == target_dir);
-                match outcome {
+                let reloaded = match outcome {
                     Ok(_) => {
                         if same_dir {
                             app.ws.anim.deploy.disk_status = SianimDiskStatus::Vanilla2720;
@@ -188,10 +188,14 @@ impl TunerApp {
                             app.ws.anim.deploy.disk_modified_schemas = [false; 3];
                         }
                         app.set_toast(ToastKind::Success, anim_text::text(AnimText::RevertSuccessToast, app.lang), None, cx);
+                        same_dir
                     }
-                    Err(e) => app.set_toast(ToastKind::Error, format!("{e:#}"), None, cx),
-                }
-                app.refresh_sianim_disk_status(cx);
+                    Err(e) => {
+                        app.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
+                        false
+                    }
+                };
+                if reloaded { app.reload_anim_catalog(false, cx); } else { app.refresh_sianim_disk_status(cx); }
                 cx.notify();
             });
         }).detach();

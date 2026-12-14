@@ -140,6 +140,13 @@ fn decorate_summary(base: &str, divergent: bool, mode: DuelMode, scanned: u32, s
     }
 }
 
+/// Refreshes `duel.divergence_summary` after updating chunked `scanned_trials`.
+pub fn decorate_duel_summary(duel: &mut DuelPayload, lang: Lang) {
+    duel.divergence_summary = decorate_summary(
+        &duel.gate_chain.summary, duel.divergent, duel.mode, duel.scanned_trials, duel.seed, lang,
+    );
+}
+
 fn build_duel_for_seed(prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scanned_trials: u32) -> DuelPayload {
     let (mut van_res, mut tun_res) = eval_pair_on_seed(prep, seed, true);
     let (_, _, mut vr_v) = paired_seed_rngs(seed);
@@ -237,7 +244,15 @@ fn find_divergent_with_prep(prep: &PreparedDuel<'_>, base_seed: u32, max_trials:
         let cand_seed = base_seed.wrapping_add(k);
         let (van_res, tun_res) = eval_pair_on_seed(prep, cand_seed, false);
         let mut is_div = is_eval_pair_divergent(&van_res, &tun_res);
-        if !is_div && prep.allow_hidden_5253 && tun_res.had_tackle_lunge {
+        if (!is_div && prep.allow_hidden_5253 && tun_res.had_tackle_lunge)
+            || ((is_div || van_res.chosen_contact_frame != tun_res.chosen_contact_frame)
+                && van_res.final_action_id == 1
+                && tun_res.final_action_id == 1
+                && !van_res.is_hidden_clip
+                && !tun_res.is_hidden_clip
+                && van_res.chosen_branch == tun_res.chosen_branch
+                && van_res.demoted == tun_res.demoted)
+        {
             is_div = build_duel_for_seed(prep, cand_seed, DuelMode::Divergent, k + 1).divergent;
         }
         if is_div {
@@ -279,23 +294,15 @@ pub fn generate_divergent_reel(
     let mut duels = Vec::with_capacity(n);
     let mut union_keys = BTreeSet::new();
     let mut cursor = base_seed;
-    let mut exhausted = false;
 
     for i in 0..n {
-        let duel = if mode == DuelMode::Divergent && !exhausted {
+        let duel = if mode == DuelMode::Divergent {
             let d = find_divergent_with_prep(&prep, cursor, 512);
-            if !d.divergent { exhausted = true; }
             cursor = d.seed.wrapping_add(10_007);
             d
         } else {
-            let duel_seed = if mode == DuelMode::Divergent {
-                cursor
-            } else {
-                base_seed.wrapping_add((i as u32).wrapping_mul(10_007))
-            };
-            let scanned = if mode == DuelMode::Divergent { 512 } else { 1 };
-            cursor = duel_seed.wrapping_add(10_007);
-            build_duel_for_seed(&prep, duel_seed, mode, scanned)
+            let duel_seed = base_seed.wrapping_add((i as u32).wrapping_mul(10_007));
+            build_duel_for_seed(&prep, duel_seed, mode, 1)
         };
         for k in &duel.clip_keys_needed { union_keys.insert(k.clone()); }
         duels.push(duel);

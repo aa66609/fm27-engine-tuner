@@ -7,11 +7,12 @@ use fm27_sandbox::patch::{SianimPatchConfig, hidden_patch_spec};
 use fm27_sandbox::sianim::{AnimCatalog, AnimClipData};
 use fm27_sandbox::sim::{
     DangerZone, DefenderProfileKind, DefenderRole, DefenderSlot, DivergentReelPayload, DuelPayload,
-    SandboxEngine, SandboxHeroEvalTarget, SandboxPlayerProfile, SandboxScenarioConfig,
-    SandboxWhatIfOverrides, SimResult, player_preset_by_id, player_presets, scenario_preset_by_id,
+    PlayerGender, ResolvedDuelRuntime, SandboxEngine, SandboxHeroEvalTarget, SandboxPlayerProfile,
+    SandboxScenarioConfig, SandboxWhatIfOverrides, SimResult, player_preset_by_id, player_presets,
+    scenario_preset_by_id,
 };
 use fm27_tuner_core::{BuiltinPreset, HeroConfig, HeroMode, HeroPresetKind, Lang, LeverConfig};
-use gpui::{Bounds, Pixels};
+use gpui::{Bounds, Pixels, ScrollHandle, point, px};
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::{Duration, Instant}};
 
 /// Collapsible left-rail sections in display order.
@@ -240,7 +241,7 @@ pub struct SandboxPlaybackState {
     pub last_frame_at: Option<Instant>, pub flash_gate: Option<(u8, Instant)>,
     pub camera: StageCamera, pub stage_drag: StageDragState,
     pub scrubber_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub focus: StageFocus, pub show_overlays: bool,
+    pub focus: StageFocus, pub show_overlays: bool, pub scrubbing: bool,
     pub orbit_hint_hovers: u8, pub stage_hovered: bool,
 }
 
@@ -250,7 +251,7 @@ impl Default for SandboxPlaybackState {
             playing: false, playhead_sec: 0.0, speed: PlaybackSpeed::Normal, last_frame_at: None,
             flash_gate: None, camera: StageCamera::from_preset(CameraPreset::Broadcast),
             stage_drag: StageDragState::default(), scrubber_bounds: Rc::new(Cell::new(None)),
-            focus: StageFocus::Dual, show_overlays: true, orbit_hint_hovers: 0, stage_hovered: false,
+            focus: StageFocus::Dual, show_overlays: true, scrubbing: false, orbit_hint_hovers: 0, stage_hovered: false,
         }
     }
 }
@@ -282,14 +283,22 @@ impl SandboxPlaybackState {
     pub fn restart(&mut self) { self.playhead_sec = 0.0; self.playing = true; self.last_frame_at = Some(Instant::now()); }
 }
 
+/// Divergent reel payload bundled with its pre-baked off-thread per-step runtimes.
+pub struct BakedDivergentReel {
+    pub payload: DivergentReelPayload, pub runtimes: Vec<Arc<ResolvedDuelRuntime>>,
+    pub gender: PlayerGender, pub has_solver: bool,
+}
+
 /// Seed workflow, Divergent Reel, cached engine, and background worker generation state.
 pub struct SandboxRunState {
     pub seed: u32, pub seed_locked: bool, pub seed_input: String,
-    pub reel: Option<DivergentReelPayload>, pub reel_index: usize,
+    pub reel: Option<BakedDivergentReel>, pub reel_index: usize,
     pub scan_progress: Option<(u32, u32)>, pub catalog: Option<Arc<AnimCatalog>>,
     pub engine_epoch: u64, pub cached_engine_epoch: u64, pub cached_engine: Option<Arc<SandboxEngine>>,
     pub sim_result: Option<SimResult>, pub duel: Option<DuelPayload>,
     pub decoded_clips: Arc<HashMap<String, Arc<AnimClipData>>>,
+    pub duel_rev: u64, pub duel_runtime: Option<Arc<ResolvedDuelRuntime>>,
+    pub duel_runtime_sig: Option<(u64, PlayerGender, bool)>,
     pub sim_gen: u64, pub duel_gen: u64, pub sim_busy: bool, pub duel_busy: bool,
     pub initialized: bool, pub workbench_dirty: bool, pub debounce_gen: u64,
 }
@@ -300,8 +309,9 @@ impl Default for SandboxRunState {
             seed: INITIAL_SANDBOX_SEED, seed_locked: false, seed_input: format!("{INITIAL_SANDBOX_SEED:08X}"),
             reel: None, reel_index: 0, scan_progress: None, catalog: None, engine_epoch: 0,
             cached_engine_epoch: u64::MAX, cached_engine: None, sim_result: None, duel: None,
-            decoded_clips: Arc::new(HashMap::new()), sim_gen: 0, duel_gen: 0,
-            sim_busy: false, duel_busy: false, initialized: false, workbench_dirty: false, debounce_gen: 0,
+            decoded_clips: Arc::new(HashMap::new()), duel_rev: 0, duel_runtime: None, duel_runtime_sig: None,
+            sim_gen: 0, duel_gen: 0, sim_busy: false, duel_busy: false, initialized: false,
+            workbench_dirty: false, debounce_gen: 0,
         }
     }
 }
@@ -323,6 +333,7 @@ pub struct SandboxDesk {
     pub player: SandboxPlayerState, pub scenario: SandboxScenarioState,
     pub what_if: SandboxWhatIfState, pub playback: SandboxPlaybackState,
     pub run: SandboxRunState, pub open_sections: [bool; 4],
+    pub rail_scroll: ScrollHandle,
     pub dossier_tab: SandboxDossierTab, pub cost_mode: CostViewMode,
 }
 
@@ -332,6 +343,7 @@ impl Default for SandboxDesk {
             player: SandboxPlayerState::default(), scenario: SandboxScenarioState::default(),
             what_if: SandboxWhatIfState::default(), playback: SandboxPlaybackState::default(),
             run: SandboxRunState::default(), open_sections: [true, false, false, false],
+            rail_scroll: ScrollHandle::new(),
             dossier_tab: SandboxDossierTab::Stats, cost_mode: CostViewMode::Tuned,
         }
     }
@@ -350,10 +362,19 @@ impl SandboxDesk {
     pub fn is_computing(&self) -> bool { self.run.sim_busy || self.run.duel_busy }
     pub fn seed_input_text(&self) -> String { self.run.seed_input.clone() }
     pub fn select_reel_step(&mut self, index: usize) {
-        if let Some(item) = self.run.reel.as_ref().and_then(|r| r.duels.get(index)).cloned() {
-            self.run.reel_index = index; self.run.set_seed(item.seed);
-            self.run.duel = Some(item); self.playback.restart();
-        }
+        let Some((item, rt, gender, has_solver)) = self.run.reel.as_ref().and_then(|r| {
+            Some((r.payload.duels.get(index)?.clone(), r.runtimes.get(index).cloned(), r.gender, r.has_solver))
+        }) else { return; };
+        self.run.reel_index = index; self.run.set_seed(item.seed);
+        self.run.duel = Some(item); self.run.duel_rev = self.run.duel_rev.wrapping_add(1);
+        self.run.duel_runtime_sig = rt.is_some().then_some((self.run.duel_rev, gender, has_solver));
+        self.run.duel_runtime = rt;
+        self.playback.restart();
+    }
+    pub fn toggle_section(&mut self, sec: SandboxSection) {
+        let (idx, opening) = (sec as usize, !self.open_sections[sec as usize]);
+        self.open_sections = [false; 4];
+        if opening { self.open_sections[idx] = true; self.rail_scroll.set_offset(point(px(0.), px(0.))); }
     }
     pub fn prepare_hidden_clip_test(&mut self, clip_id: u32, patch: &mut SianimPatchConfig, lang: Lang) {
         if !patch.is_hidden_enabled(clip_id) && hidden_patch_spec(clip_id).is_some() { patch.toggle_hidden(clip_id); }
@@ -361,25 +382,21 @@ impl SandboxDesk {
         self.scenario.apply_preset(scen_id, lang);
         if self.player.profile.is_goalkeeper || self.player.profile.flair < 16 { self.player.apply_preset("superstar", lang); }
         self.open_sections = [false, false, false, true]; self.dossier_tab = SandboxDossierTab::Stats;
+        self.rail_scroll.set_offset(point(px(0.), px(0.)));
     }
 }
 
 /// Pure write-back sequencing plan separated from GPUI async dispatch for deterministic testing.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct HeroWriteBackPlan {
-    pub start_mode: Option<HeroMode>,
-    pub start_preset: Option<(u32, HeroPresetKind)>,
-    pub pending_preset: Option<(u32, HeroPresetKind)>,
-    pub hero_skipped: bool,
-    pub mutates_levers: bool,
+    pub start_mode: Option<HeroMode>, pub start_preset: Option<(u32, HeroPresetKind)>,
+    pub pending_preset: Option<(u32, HeroPresetKind)>, pub hero_skipped: bool, pub mutates_levers: bool,
 }
 
 /// Partitions Sandbox What-If overrides into applied vs. preserved Hero entries and queues mode/preset sequencing.
 pub(crate) fn plan_what_if_write_back(
-    overrides: &mut SandboxWhatIfOverrides,
-    target: &mut SandboxHeroEvalTarget,
-    hero_busy: bool,
-    hero_cfg: Option<&HeroConfig>,
+    overrides: &mut SandboxWhatIfOverrides, target: &mut SandboxHeroEvalTarget,
+    hero_busy: bool, hero_cfg: Option<&HeroConfig>,
 ) -> (SandboxWhatIfOverrides, HeroWriteBackPlan) {
     let (want_mode, raw_preset) = (overrides.hero_mode, overrides.hero_preset);
     let want_preset = raw_preset.zip(target.selected_uid);
@@ -394,9 +411,7 @@ pub(crate) fn plan_what_if_write_back(
     };
     if let Some(zone) = applied.hero_zone_preview { target.zone_preview_active = zone; }
     if wants_hero_io && !eligible {
-        overrides.hero_mode = applied.hero_mode.take();
-        overrides.hero_preset = applied.hero_preset.take();
-        plan.hero_skipped = true;
+        (overrides.hero_mode, overrides.hero_preset, plan.hero_skipped) = (applied.hero_mode.take(), applied.hero_preset.take(), true);
     } else {
         match (want_mode, want_preset) {
             (Some(mode), Some((preset, uid))) => { plan.start_mode = Some(mode); plan.pending_preset = Some((uid, preset)); }
@@ -411,13 +426,9 @@ pub(crate) fn plan_what_if_write_back(
 /// Resyncs workbench preset/profile identity, baseline config, and Star drafts after What-If write-back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_workbench_identity_after_what_if(
-    what_if: &SandboxWhatIfOverrides,
-    config: &LeverConfig,
-    baseline_config: &mut LeverConfig,
-    active_preset: &mut Option<BuiltinPreset>,
-    baseline_preset: &mut Option<BuiltinPreset>,
-    active_profile_id: &mut Option<String>,
-    active_profile_name: &mut Option<String>,
+    what_if: &SandboxWhatIfOverrides, config: &LeverConfig, baseline_config: &mut LeverConfig,
+    active_preset: &mut Option<BuiltinPreset>, baseline_preset: &mut Option<BuiltinPreset>,
+    active_profile_id: &mut Option<String>, active_profile_name: &mut Option<String>,
     star_desk: &mut crate::star_desk::StarDesk,
 ) {
     if what_if.star_mode.is_some() || what_if.star_flair_override.is_some() {
@@ -427,15 +438,10 @@ pub(crate) fn sync_workbench_identity_after_what_if(
     if let Some(preset) = what_if.curve_preset {
         *baseline_config = LeverConfig::from_preset(preset);
         *active_preset = (preset != BuiltinPreset::VanillaOff || config.is_empty()).then_some(preset);
-        *baseline_preset = Some(preset);
-        *active_profile_id = None;
-        *active_profile_name = None;
+        (*baseline_preset, *active_profile_id, *active_profile_name) = (Some(preset), None, None);
     } else if what_if.levers_override.is_some() {
         *baseline_config = config.clone();
-        *active_preset = None;
-        *baseline_preset = None;
-        *active_profile_id = None;
-        *active_profile_name = None;
+        (*active_preset, *baseline_preset, *active_profile_id, *active_profile_name) = (None, None, None, None);
     }
 }
 

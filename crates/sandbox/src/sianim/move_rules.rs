@@ -4,6 +4,7 @@
 #[derive(Debug, Clone, Copy)]
 pub enum RulePat {
     Any(&'static [&'static str]),
+    AnyExcluding(&'static [&'static str], &'static [&'static str]),
     SeqAny(&'static [(&'static str, &'static str)]),
     AnyOrSeq(&'static [&'static str], &'static [(&'static str, &'static str)]),
     WordOrAny(&'static str, &'static [&'static str]),
@@ -101,6 +102,9 @@ impl RulePat {
     pub fn matches(self, low: &str) -> bool {
         match self {
             Self::Any(list) => list.iter().any(|s| low.contains(s)),
+            Self::AnyExcluding(inc, exc) => {
+                inc.iter().any(|s| low.contains(s)) && !exc.iter().any(|s| low.contains(s))
+            }
             Self::SeqAny(pairs) => pairs.iter().any(|&(a, b)| contains_seq_no_space(low, a, b)),
             Self::AnyOrSeq(list, pairs) => {
                 list.iter().any(|s| low.contains(s))
@@ -174,8 +178,8 @@ pub const SKILL_NAME_RULES: &[MoveRule] = &[
     rule(RulePat::Any(&["nutmeg"]), "穿襠過人", "穿裆过人", "Nutmeg", "알까기 (넛메그)", "股抜き (ナツメグ)", "穿襠 穿褲襠 nutmeg"),
     rule(RulePat::Any(&["knock_on", "knockon", "flick_on"]), "趟球加速突破", "趟球加速突破", "Knock-On Sprint", "치고 달리기", "ノックオン突破", "趟球 加速 突破 knock on"),
     rule(RulePat::Any(&["stop_turn", "chop_turn"]), "急停扣球轉身", "急停扣球转身", "Stop & Cut Turn", "급정지 컷 턴", "急停止切り返し", "急停 扣球 轉身 stop turn chop"),
-    rule(RulePat::Any(&["turn_on_ball", "turn_"]), "控球轉身", "控球转身", "Turn on Ball", "볼 컨트롤 턴", "ターン・切り返し", "轉身 變向 控球 turn"),
-    rule(RulePat::Any(&["hold_up", "shield"]), "背身護球倚靠", "背身护球倚靠", "Hold Up / Shield Ball", "등지고 볼 키핑", "ポストプレー・キープ", "護球 背身 倚靠 hold up shield"),
+    rule(RulePat::AnyExcluding(&["turn_on_ball", "turn_"], &["cutscene", "warm_up", "warmup", "lap_of_honor", "turn_over"]), "控球轉身", "控球转身", "Turn on Ball", "볼 컨트롤 턴", "ターン・切り返し", "轉身 變向 控球 turn"),
+    rule(RulePat::AnyExcluding(&["hold_up", "shield"], &["cutscene", "warm_up", "warmup"]), "背身護球倚靠", "背身护球倚靠", "Hold Up / Shield Ball", "등지고 볼 키핑", "ポストプレー・キープ", "護球 背身 倚靠 hold up shield"),
     rule(RulePat::Any(&["skills_long"]), "連續多觸長花式盤帶", "连续多触长花式盘带", "Extended Skill Sequence", "연속 드리블 개인기", "連続ドリブルスキル", "長花式 連招 隱藏 skills long"),
     rule(RulePat::Any(&["pass_skill"]), "花式控球直塞傳球", "花式控球直塞传球", "Flair Skill Pass", "화려한 스킬 패스", "華麗スキルパス", "花式傳球 隱藏 pass skill"),
     rule(RulePat::Any(&["dribbl"]), "盤帶推進", "盘带推进", "Forward Dribble", "드리블 전진", "ドリブル前進", "盤帶 帶球 運球 dribble"),
@@ -207,6 +211,10 @@ pub const SKILL_NAME_RULES: &[MoveRule] = &[
     rule(RulePat::TokenSiuOr(&["jump_spin"]), "起跳轉身霸氣慶祝", "起跳转身霸气庆祝", "Jump-Spin Celebration", "점프 회전 세리머니", "ジャンプ回転セレブレーション", "起跳 霸氣 慶祝 jump siu"),
     rule(RulePat::Any(&["fist_pump", "fistpump"]), "揮拳怒吼慶祝", "挥拳怒吼庆祝", "Fist Pump Celebration", "주먹 불끈 세리머니", "ガッツポーズ・セレブレーション", "揮拳 怒吼 慶祝 fist pump"),
     rule(RulePat::Any(&["celebrat"]), "進球慶祝", "进球庆祝", "Goal Celebration", "골 세리머니", "ゴールセレブレーション", "進球 慶祝 celebration"),
+    rule(RulePat::Any(&["referee_give_card", "referee_show_card", "award_card", "show_card"]), "裁判出示紅黃牌", "裁判出示红黄牌", "Referee Card Shown", "심판 카드 제시", "審判カード提示", "裁判 紅牌 黃牌 掏牌 referee card"),
+    rule(RulePat::AnyOrSeq(&["_var_", "/var/"], &[("referee", "var")]), "裁判 VAR 電視手勢", "裁判 VAR 电视手势", "Referee VAR Signal", "심판 VAR 시그널", "審判VARジェスチャー", "裁判 VAR 視訊 輔助 var"),
+    rule(RulePat::Any(&["linesman", "flag"]), "邊裁舉旗手勢", "边裁举旗手势", "Assistant Referee Signal", "부심 기 시그널", "副審フラッグシグナル", "邊裁 線審 越位 舉旗 linesman flag"),
+    rule(RulePat::Any(&["/ref/", "referee_signal", "/gestures/referee_"]), "裁判判罰手勢", "裁判判罚手势", "Referee Signal", "심판 판정 시그널", "審判ジェスチャー", "裁判 手勢 吹罰 referee signal"),
     rule(RulePat::Any(&["throw_in", "throwin"]), "邊線界外球", "边线界外球", "Throw-In", "스로인", "スローイン", "界外球 邊線球 手榴彈 throw in"),
     rule(RulePat::SeqAny(&[("/kick/", "penalty")]), "十二碼點球", "十二码点球", "Penalty Kick", "페널티킥", "ペナルティーキック", "點球 罰球 penalty"),
     rule(RulePat::Any(&["free_kick", "freekick"]), "直接任意球", "直接任意球", "Free Kick", "프리킥", "フリーキック", "任意球 自由球 free kick"),
@@ -214,9 +222,6 @@ pub const SKILL_NAME_RULES: &[MoveRule] = &[
     rule(RulePat::Any(&["kick_off", "kickoff"]), "中圈開球", "中圈开球", "Kick-Off", "킥오프", "キックオフ", "開球 中圈 kick off"),
     rule(RulePat::Any(&["manager", "coach", "dugout"]), "主教練場邊指揮", "主教练场边指挥", "Touchline Manager", "감독 터치라인 지시", "監督ベンチ指示", "教練 主帥 指揮 場邊 manager"),
     rule(RulePat::Any(&["appeal_for_card"]), "向裁判申訴要牌", "向裁判申诉要牌", "Appeal for Card", "카드 항의", "カード要求アピール", "申訴 抗議 裁判 黃牌 紅牌 appeal card"),
-    rule(RulePat::Any(&["referee_give_card", "referee_show_card", "award_card", "show_card"]), "裁判出示紅黃牌", "裁判出示红黄牌", "Referee Card Shown", "심판 카드 제시", "審判カード提示", "裁判 紅牌 黃牌 掏牌 referee card"),
-    rule(RulePat::AnyOrSeq(&["_var_", "/var/"], &[("referee", "var")]), "裁判 VAR 電視手勢", "裁判 VAR 电视手势", "Referee VAR Signal", "심판 VAR 시그널", "審判VARジェスチャー", "裁判 VAR 視訊 輔助 var"),
-    rule(RulePat::Any(&["linesman", "flag"]), "邊裁舉旗越位手勢", "边裁举旗越位手势", "Assistant Referee Flag", "부심 오프사이드 깃발", "副審オフサイドフラッグ", "邊裁 線審 越位 舉旗 linesman flag"),
     rule(RulePat::Any(&["picking_up_ball", "pick_up_ball"]), "拾起足球", "拾起足球", "Pick Up Ball", "볼 줍기", "ボール拾い上げ", "撿球 拾球 pick up"),
     rule(RulePat::Any(&["place_ball", "drop_ball"]), "擺放 / 拋下足球", "摆放 / 抛下足球", "Place / Drop Ball", "볼 내려놓기", "ボール設置・ドロップ", "擺球 放球 place drop ball"),
     rule(RulePat::Any(&["get_up_on_back", "get_up_on_front", "get_up"]), "倒地快速起身", "倒地快速起身", "Get Up from Pitch", "빠르게 일어나기", "転倒から起き上がり", "起身 爬起 get up"),

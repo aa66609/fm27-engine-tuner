@@ -1958,7 +1958,11 @@ impl TunerApp {
                 {
                     self.schedule_toast_expire(gen_id, dur, cx);
                 }
-                self.refresh_sianim_disk_status(cx);
+                if outcome.sianim_applied.is_some() {
+                    self.reload_anim_catalog(false, cx);
+                } else {
+                    self.refresh_sianim_disk_status(cx);
+                }
             }
             Err(e) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));

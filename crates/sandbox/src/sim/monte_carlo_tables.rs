@@ -222,6 +222,7 @@ pub(crate) fn build_scenario_note(
     tun_p: &ResolvedPlayerState,
     hero_mode: HeroMode,
     div_pct: f64,
+    has_patch_override: bool,
     lang: Lang,
 ) -> Option<String> {
     if tun_p.hero_mode_applied {
@@ -253,7 +254,7 @@ pub(crate) fn build_scenario_note(
             Lang::Ja => format!("上限突破有効：eff_flair {} -> {}（Flair_rolled <=105）", van_p.eff_flair, tun_p.eff_flair),
         });
     }
-    if div_pct < 0.5 && !tun_p.levers_mutated_any && !tun_p.star_gate_applied {
+    if div_pct == 0.0 && !has_patch_override && !tun_p.levers_mutated_any && !tun_p.star_gate_applied {
         return Some(pick_lang(
             lang,
             "原版與調參設定目前完全同軌（0% 干擾對照）",

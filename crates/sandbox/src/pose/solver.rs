@@ -1,12 +1,14 @@
 //! Public `SianimPoseSolver` facade orchestrating 86-bone pose evaluation, ball caching, and 25-joint frames.
 
 use super::math3d::{
-    BALL_RADIUS, GRAVITY, Vec3, q_rot, si_pos_to_gltf, si_quat_to_gltf, v_add, v_len, v_norm, v_sub,
+    BALL_RADIUS, BallSpinStep, GRAVITY, Quat, Vec3, compute_ball_spin_step, q_mul, q_norm, q_rot,
+    sample_ball_spin_table_f32, si_pos_to_gltf, si_quat_to_gltf, v_add, v_len, v_norm, v_sub,
 };
-use super::solver_ball::{BallEvalContext, evaluate_ball_trajectory};
+use super::solver_ball::{BallEvalContext, evaluate_ball_trajectory, evaluate_estimated_ball_si};
 use super::solver_cache::{
-    CachedContactPoint, GkPuntDropPlan, PoseCaches, clip_cache_key, filter_valid_contacts,
-    resolve_held_ball_for_pose,
+    CachedContactPoint, EstimatedBallMeta, GkPuntDropPlan, PoseCaches, clip_cache_key,
+    clip_spin_cache_key, compute_estimated_ball_meta, filter_valid_contacts,
+    is_estimated_ball_clip_path, resolve_held_ball_for_pose,
 };
 use super::solver_pose::{solve_contact_pose_raw, solve_pose_si};
 use super::solver_rig::{SolvedPoseSi, SolverRig};
@@ -43,28 +45,8 @@ impl SianimPoseSolver {
     pub fn evaluate(&self, clip: &AnimClipData, frame: f64, opts: AnimPlaybackOptions) -> SolvedFrameResult {
         let f = frame.clamp(0.0, f64::from(clip.total_frames));
         let pose = solve_pose_si(&self.rig, clip, f, opts.mirror, opts.root_motion);
-
-        let mut bone_world_gltf = BTreeMap::new();
-        for (name, &p) in &pose.si_pos {
-            if let Some(&q) = pose.si_rot.get(name) {
-                bone_world_gltf.insert(name.clone(), SolvedBonePose { pos: si_pos_to_gltf(p), quat: si_quat_to_gltf(q) });
-            }
-        }
-        let (active_contact_node, contact_flash, ball_pos_gltf) = self.eval_ball_for_pose(clip, &pose, f, opts);
-        let root_offset_gltf = if opts.root_motion {
-            si_pos_to_gltf([pose.rcx - pose.r0x, pose.rcy - pose.r0y, 0.0])
-        } else {
-            [0.0, 0.0, 0.0]
-        };
-        SolvedFrameResult {
-            bone_world_gltf,
-            root_offset_gltf,
-            root_yaw_gltf: pose.root_yaw,
-            root_speed_ms: pose.root_speed_ms,
-            active_contact_node,
-            ball_pos_gltf,
-            contact_flash,
-        }
+        let ball = self.eval_ball_for_pose(clip, &pose, f, opts);
+        self.build_solved_result(&pose, opts.root_motion, ball)
     }
 
     /// Evaluates the 25-joint Y-up glTF [`RenderSkeletonFrame`] ready for 60fps 2.5D rendering.
@@ -76,8 +58,68 @@ impl SianimPoseSolver {
     ) -> RenderSkeletonFrame {
         let f = frame.clamp(0.0, f64::from(clip.total_frames));
         let pose = solve_pose_si(&self.rig, clip, f, opts.mirror, opts.root_motion);
-        let root = (pose.root_cur_si_pos, pose.root_cur_si_q);
+        let ball = self.eval_ball_for_pose(clip, &pose, f, opts);
+        self.build_render_frame(&pose, opts.root_motion, ball)
+    }
 
+    /// Evaluates BOTH full solved bone transforms and the 25-joint [`RenderSkeletonFrame`] in one `solve_pose_si` pass.
+    pub fn evaluate_full_and_render(
+        &self,
+        clip: &AnimClipData,
+        frame: f64,
+        opts: AnimPlaybackOptions,
+    ) -> (SolvedFrameResult, RenderSkeletonFrame) {
+        let f = frame.clamp(0.0, f64::from(clip.total_frames));
+        let pose = solve_pose_si(&self.rig, clip, f, opts.mirror, opts.root_motion);
+        let ball = self.eval_ball_for_pose(clip, &pose, f, opts);
+        let full = self.build_solved_result(&pose, opts.root_motion, ball.clone());
+        let render = self.build_render_frame(&pose, opts.root_motion, ball);
+        (full, render)
+    }
+
+    /// Resolves any rig bone position in glTF Y-up space from a solved bone pose map (including `_END` leaf joints).
+    pub fn resolve_bone_gltf_pos(&self, bone_name: &str, bones: &BTreeMap<String, SolvedBonePose>) -> Option<Vec3> {
+        self.resolve_bone_gltf_tr(bone_name, bones).map(|(p, _)| p)
+    }
+
+    fn resolve_bone_gltf_tr(&self, bone_name: &str, bones: &BTreeMap<String, SolvedBonePose>) -> Option<(Vec3, Quat)> {
+        if let Some(b) = bones.get(bone_name) {
+            return Some((b.pos, b.quat));
+        }
+        let local = self.rig.bone_bind_local.get(bone_name)?;
+        let parent_name = local.parent_name.as_deref()?;
+        let (pp, pq) = self.resolve_bone_gltf_tr(parent_name, bones)?;
+        let lp_gltf = si_pos_to_gltf(local.local_pos);
+        let lq_gltf = si_quat_to_gltf(local.local_rot);
+        Some((v_add(pp, q_rot(pq, lp_gltf)), q_norm(q_mul(pq, lq_gltf))))
+    }
+
+    fn build_solved_result(
+        &self,
+        pose: &SolvedPoseSi,
+        root_motion: bool,
+        ball: (Option<String>, f64, Option<Vec3>, bool, Option<[f32; 2]>),
+    ) -> SolvedFrameResult {
+        let mut bone_world_gltf = BTreeMap::new();
+        for (name, &p) in &pose.si_pos {
+            if let Some(&q) = pose.si_rot.get(name) {
+                bone_world_gltf.insert(name.clone(), SolvedBonePose { pos: si_pos_to_gltf(p), quat: si_quat_to_gltf(q) });
+            }
+        }
+        let root_offset_gltf = if root_motion { si_pos_to_gltf([pose.rcx - pose.r0x, pose.rcy - pose.r0y, 0.0]) } else { [0.0, 0.0, 0.0] };
+        SolvedFrameResult {
+            bone_world_gltf, root_offset_gltf, root_yaw_gltf: pose.root_yaw, root_speed_ms: pose.root_speed_ms,
+            active_contact_node: ball.0, contact_flash: ball.1, ball_pos_gltf: ball.2, ball_is_estimated: ball.3,
+        }
+    }
+
+    fn build_render_frame(
+        &self,
+        pose: &SolvedPoseSi,
+        root_motion: bool,
+        ball: (Option<String>, f64, Option<Vec3>, bool, Option<[f32; 2]>),
+    ) -> RenderSkeletonFrame {
+        let root = (pose.root_cur_si_pos, pose.root_cur_si_q);
         let mut joints = [[0.0f32; 3]; RENDER_JOINT_COUNT];
         for (idx, bone_name) in RenderJoint::BONE_NAMES.iter().enumerate() {
             if let Some((p_si, _)) = self.rig.resolve_bone_world_si(bone_name, &pose.si_pos, &pose.si_rot, root) {
@@ -85,28 +127,17 @@ impl SianimPoseSolver {
                 joints[idx] = [g[0] as f32, g[1] as f32, g[2] as f32];
             }
         }
-        let head_fwd_si = pose
-            .si_rot
-            .get("Character_Head")
-            .map(|&hq| v_norm(q_rot(hq, [0.0, 1.0, 0.0])))
-            .unwrap_or([0.0, 1.0, 0.0]);
+        let head_fwd_si = pose.si_rot.get("Character_Head").map(|&hq| v_norm(q_rot(hq, [0.0, 1.0, 0.0]))).unwrap_or([0.0, 1.0, 0.0]);
         let hf_g = si_pos_to_gltf(head_fwd_si);
-        let (active_contact_node, contact_flash, ball_pos_gltf) = self.eval_ball_for_pose(clip, &pose, f, opts);
-        let root_off = if opts.root_motion {
-            si_pos_to_gltf([pose.rcx - pose.r0x, pose.rcy - pose.r0y, 0.0])
-        } else {
-            [0.0, 0.0, 0.0]
-        };
+        let root_off = if root_motion { si_pos_to_gltf([pose.rcx - pose.r0x, pose.rcy - pose.r0y, 0.0]) } else { [0.0, 0.0, 0.0] };
         RenderSkeletonFrame {
-            joints,
-            pelvis_height: joints[RenderJoint::Pelvis as usize][1],
+            joints, pelvis_height: joints[RenderJoint::Pelvis as usize][1],
             root_offset_gltf: [root_off[0] as f32, root_off[1] as f32, root_off[2] as f32],
-            root_yaw_rad: pose.root_yaw as f32,
-            root_speed_ms: pose.root_speed_ms as f32,
+            root_yaw_rad: pose.root_yaw as f32, root_speed_ms: pose.root_speed_ms as f32,
             head_forward_gltf: [hf_g[0] as f32, hf_g[1] as f32, hf_g[2] as f32],
-            ball_pos_gltf: ball_pos_gltf.map(|b| [b[0] as f32, b[1] as f32, b[2] as f32]),
-            contact_flash: contact_flash as f32,
-            active_contact_node,
+            ball_pos_gltf: ball.2.map(|b| [b[0] as f32, b[1] as f32, b[2] as f32]),
+            contact_flash: ball.1 as f32, active_contact_node: ball.0, ball_is_estimated: ball.3,
+            contact_world_xz: ball.4,
         }
     }
 
@@ -183,33 +214,74 @@ impl SianimPoseSolver {
         pose: &SolvedPoseSi,
         frame: f64,
         opts: AnimPlaybackOptions,
-    ) -> (Option<String>, f64, Option<Vec3>) {
+    ) -> (Option<String>, f64, Option<Vec3>, bool, Option<[f32; 2]>) {
         let c_pts = self.get_cached_contacts(clip, opts.mirror);
         if c_pts.is_empty() {
-            return (None, 0.0, None);
+            if is_estimated_ball_clip_path(&clip.path) {
+                let meta = self.get_cached_estimated_ball(clip, opts.mirror);
+                let pos_si = evaluate_estimated_ball_si(&self.rig, pose, meta, frame, clip.total_frames, opts.mirror, opts.root_motion);
+                return (None, 0.0, Some(si_pos_to_gltf(pos_si)), true, None);
+            }
+            return (None, 0.0, None, false, None);
         }
-        let gk_plan = if c_pts[0].action_id == 7 {
-            Some(self.get_cached_gk_punt(clip, &c_pts[0], opts.mirror))
-        } else {
-            None
-        };
+        let gk_plan = if c_pts[0].action_id == 7 { Some(self.get_cached_gk_punt(clip, &c_pts[0], opts.mirror)) } else { None };
         let out = evaluate_ball_trajectory(&BallEvalContext {
             rig: &self.rig, clip, pose, c_pts: &c_pts, gk_plan: gk_plan.as_ref(),
             frame, mirror: opts.mirror, root_motion: opts.root_motion,
         });
-        (out.active_contact_node, out.contact_flash, Some(si_pos_to_gltf(out.ball_pos_si)))
+        let r_xz = out.ripple_pos_si.map(|p| { let g = si_pos_to_gltf(p); [g[0] as f32, g[2] as f32] });
+        (out.active_contact_node, out.contact_flash, Some(si_pos_to_gltf(out.ball_pos_si)), false, r_xz)
+    }
+
+    /// Samples a scrub-deterministic signed rolling and side-spin ball quaternion for solo preview playback.
+    pub fn sample_solo_ball_spin(&self, clip: &AnimClipData, frame: f64, opts: AnimPlaybackOptions) -> [f32; 4] {
+        if filter_valid_contacts(clip).is_empty() && !is_estimated_ball_clip_path(&clip.path) {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        let key = clip_spin_cache_key(clip, opts);
+        if let Ok(mut g) = self.caches.lock() && let Some(hit) = g.solo_spin.get(&key) {
+            return sample_ball_spin_table_f32(&hit, frame);
+        }
+        let n = clip.total_frames.max(1) as usize;
+        let dt = 1.0 / if clip.fps > 0 { f64::from(clip.fps) } else { 60.0 };
+        let last_f = self.get_cached_contacts(clip, opts.mirror).last().map_or(u32::MAX, |c| c.frame);
+        let out_side = clip.ball.out_side_spin * if opts.mirror { -1.0 } else { 1.0 };
+        let (mut tbl, mut cur_q, mut prev_pos) = (Vec::with_capacity(n + 1), [0.0, 0.0, 0.0, 1.0], None);
+        for f in 0..=n {
+            let pose = solve_pose_si(&self.rig, clip, f as f64, opts.mirror, opts.root_motion);
+            if let Some(bp) = self.eval_ball_for_pose(clip, &pose, f as f64, opts).2 {
+                if let Some(pp) = prev_pos {
+                    let side = if (f as u32) > last_f { out_side } else { 0.0 };
+                    let (step, next_q) = compute_ball_spin_step(cur_q, pp, bp, dt, side);
+                    if let Some(prev_slot) = tbl.last_mut() { *prev_slot = step; }
+                    cur_q = next_q;
+                }
+                prev_pos = Some(bp);
+            }
+            tbl.push(BallSpinStep { q: cur_q, ..BallSpinStep::default() });
+        }
+        let out = sample_ball_spin_table_f32(&tbl, frame);
+        if let Ok(mut g) = self.caches.lock() { g.solo_spin.insert(key, tbl); }
+        out
+    }
+
+    fn get_cached_estimated_ball(&self, clip: &AnimClipData, mirror: bool) -> EstimatedBallMeta {
+        let key = clip_cache_key(clip, mirror);
+        if let Ok(mut guard) = self.caches.lock() && let Some(hit) = guard.estimated_ball.get(&key) {
+            return hit;
+        }
+        let p0 = solve_pose_si(&self.rig, clip, 0.0, mirror, true);
+        let meta = compute_estimated_ball_meta(&self.rig, clip, &p0);
+        if let Ok(mut guard) = self.caches.lock() { guard.estimated_ball.insert(key, meta); }
+        meta
     }
 
     fn get_cached_contacts(&self, clip: &AnimClipData, mirror: bool) -> Vec<CachedContactPoint> {
         let valid = filter_valid_contacts(clip);
-        if valid.is_empty() {
-            return Vec::new();
-        }
+        if valid.is_empty() { return Vec::new(); }
         let key = clip_cache_key(clip, mirror);
-        if let Ok(mut guard) = self.caches.lock() {
-            if let Some(hit) = guard.get_contacts(&key) {
-                return hit;
-            }
+        if let Ok(mut guard) = self.caches.lock() && let Some(hit) = guard.contacts.get(&key) {
+            return hit;
         }
         let computed: Vec<CachedContactPoint> = valid
             .into_iter()
@@ -224,26 +296,21 @@ impl SianimPoseSolver {
                 CachedContactPoint {
                     frame: c.frame, t: f64::from(c.frame) / 60.0, action_id: c.action_id,
                     action_name: c.action_name.clone(), node_name: c.node_name.clone(), pos_si,
+                    root_delta: [p.rcx - p.r0x, p.rcy - p.r0y],
                 }
             })
             .collect();
-        if let Ok(mut guard) = self.caches.lock() {
-            guard.insert_contacts(key, computed.clone());
-        }
+        if let Ok(mut guard) = self.caches.lock() { guard.contacts.insert(key, computed.clone()); }
         computed
     }
 
     fn get_cached_gk_punt(&self, clip: &AnimClipData, first: &CachedContactPoint, mirror: bool) -> GkPuntDropPlan {
         let key = clip_cache_key(clip, mirror);
-        if let Ok(mut guard) = self.caches.lock() {
-            if let Some(hit) = guard.get_gk_punt(&key) {
-                return hit;
-            }
+        if let Ok(mut guard) = self.caches.lock() && let Some(hit) = guard.gk_punt.get(&key) {
+            return hit;
         }
         let plan = self.compute_gk_punt_drop_plan(clip, first, mirror);
-        if let Ok(mut guard) = self.caches.lock() {
-            guard.insert_gk_punt(key, plan.clone());
-        }
+        if let Ok(mut guard) = self.caches.lock() { guard.gk_punt.insert(key, plan.clone()); }
         plan
     }
 

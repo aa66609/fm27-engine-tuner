@@ -1,8 +1,9 @@
-//! Bounded LRU caches for contact points and GK punt drop plans plus held-ball palm cradle math.
+//! Bounded LRU caches for contact points, GK punt drop plans, estimated-ball anchors, and held-ball math.
 
-use super::math3d::{BALL_RADIUS, Vec3, v_len, v_sub};
+use super::math3d::{BALL_RADIUS, BallSpinStep, Vec3, v_len, v_sub};
 use super::solver_rig::{SolvedPoseSi, SolverRig};
-use super::spline::smoothstep;
+use super::spline::{eval_spline_vec2, smoothstep};
+use super::types::AnimPlaybackOptions;
 use crate::sianim::{AnimClipData, is_genuine_ball_contact};
 use std::collections::VecDeque;
 
@@ -16,6 +17,7 @@ pub(crate) struct CachedContactPoint {
     pub action_name: String,
     pub node_name: String,
     pub pos_si: Vec3,
+    pub root_delta: [f64; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -25,46 +27,62 @@ pub(crate) struct GkPuntDropPlan {
     pub p_drop_si: Vec3,
 }
 
-#[derive(Default)]
-pub(crate) struct PoseCaches {
-    contacts: VecDeque<(String, Vec<CachedContactPoint>)>,
-    gk_punt: VecDeque<(String, GkPuntDropPlan)>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EstimatedBallKind {
+    FootDribble,
+    HandHold,
+    Header,
+    GkDive,
 }
 
-impl PoseCaches {
-    pub fn get_contacts(&mut self, key: &str) -> Option<Vec<CachedContactPoint>> {
-        let pos = self.contacts.iter().position(|(k, _)| k == key)?;
-        let item = self.contacts.remove(pos)?;
-        let cloned = item.1.clone();
-        self.contacts.push_back(item);
-        Some(cloned)
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EstimatedBallMeta {
+    pub kind: EstimatedBallKind,
+    pub is_moving: bool,
+    pub stationary_anchor_si: Vec3,
+}
+
+pub(crate) struct BoundedLru<V> {
+    entries: VecDeque<(String, V)>,
+}
+
+impl<V> Default for BoundedLru<V> {
+    fn default() -> Self {
+        Self { entries: VecDeque::new() }
+    }
+}
+
+impl<V: Clone> BoundedLru<V> {
+    pub fn get(&mut self, key: &str) -> Option<V> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let item = self.entries.remove(pos)?;
+        let val = item.1.clone();
+        self.entries.push_back(item);
+        Some(val)
     }
 
-    pub fn insert_contacts(&mut self, key: String, val: Vec<CachedContactPoint>) {
-        if self.contacts.len() >= MAX_CACHE_ENTRIES {
-            self.contacts.pop_front();
+    pub fn insert(&mut self, key: String, val: V) {
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
+            self.entries.pop_front();
         }
-        self.contacts.push_back((key, val));
+        self.entries.push_back((key, val));
     }
+}
 
-    pub fn get_gk_punt(&mut self, key: &str) -> Option<GkPuntDropPlan> {
-        let pos = self.gk_punt.iter().position(|(k, _)| k == key)?;
-        let item = self.gk_punt.remove(pos)?;
-        let cloned = item.1.clone();
-        self.gk_punt.push_back(item);
-        Some(cloned)
-    }
-
-    pub fn insert_gk_punt(&mut self, key: String, val: GkPuntDropPlan) {
-        if self.gk_punt.len() >= MAX_CACHE_ENTRIES {
-            self.gk_punt.pop_front();
-        }
-        self.gk_punt.push_back((key, val));
-    }
+#[derive(Default)]
+pub(crate) struct PoseCaches {
+    pub contacts: BoundedLru<Vec<CachedContactPoint>>,
+    pub gk_punt: BoundedLru<GkPuntDropPlan>,
+    pub estimated_ball: BoundedLru<EstimatedBallMeta>,
+    pub solo_spin: BoundedLru<Vec<BallSpinStep>>,
 }
 
 pub(crate) fn clip_cache_key(clip: &AnimClipData, mirror: bool) -> String {
     format!("{}|{}:{}|{}", clip.key, clip.start_frame, clip.end_frame, u8::from(mirror))
+}
+
+pub(crate) fn clip_spin_cache_key(clip: &AnimClipData, opts: AnimPlaybackOptions) -> String {
+    format!("{}|{}", clip_cache_key(clip, opts.mirror), u8::from(opts.root_motion))
 }
 
 pub(crate) fn filter_valid_contacts(clip: &AnimClipData) -> Vec<usize> {
@@ -115,7 +133,14 @@ pub(crate) fn resolve_held_ball_for_pose(
     let primary = match preferred_hand {
         Some("left_hand") => l_clip,
         Some("right_hand_temp") => r_clip,
-        _ => if v_len(v_sub(l_clip, anchor_si)) <= v_len(v_sub(r_clip, anchor_si)) { l_clip } else { r_clip },
+        _ => {
+            let t = smoothstep(-0.08, 0.08, v_len(v_sub(l_clip, anchor_si)) - v_len(v_sub(r_clip, anchor_si)));
+            [
+                l_clip[0] + (r_clip[0] - l_clip[0]) * t,
+                l_clip[1] + (r_clip[1] - l_clip[1]) * t,
+                (l_clip[2] + (r_clip[2] - l_clip[2]) * t).max(BALL_RADIUS),
+            ]
+        }
     };
     let w = smoothstep(0.28, 0.42, d);
     [
@@ -123,4 +148,59 @@ pub(crate) fn resolve_held_ball_for_pose(
         mid[1] + (primary[1] - mid[1]) * w,
         (mid[2] + (primary[2] - mid[2]) * w).max(BALL_RADIUS),
     ]
+}
+
+pub(crate) fn classify_estimated_ball_kind(rel_path: &str) -> Option<EstimatedBallKind> {
+    let low = rel_path.to_ascii_lowercase();
+    if ["warm_up", "warmup", "cutscene", "off_ball", "/ref/", "referee", "linesman", "/gestures/", "celebrat"]
+        .iter()
+        .any(|kw| low.contains(kw))
+    {
+        return None;
+    }
+    if low.contains("hold_ball") || low.contains("catch_ball") || low.contains("save_catch") {
+        return Some(EstimatedBallKind::HandHold);
+    }
+    if low.contains("header_") || low.contains("_header") {
+        return Some(EstimatedBallKind::Header);
+    }
+    if low.contains("save_beaten") || low.contains("save_pulls_hands_back") {
+        return Some(EstimatedBallKind::GkDive);
+    }
+    if [
+        "dribbling/", "/skills/", "control_ball/", "/actions/kick/",
+        "tackle_high_foot", "tackle_two_footed_lunge",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+    {
+        return Some(EstimatedBallKind::FootDribble);
+    }
+    None
+}
+
+pub(crate) fn is_estimated_ball_clip_path(rel_path: &str) -> bool {
+    classify_estimated_ball_kind(rel_path).is_some()
+}
+
+pub(crate) fn compute_estimated_ball_meta(rig: &SolverRig, clip: &AnimClipData, p0: &SolvedPoseSi) -> EstimatedBallMeta {
+    let kind = classify_estimated_ball_kind(&clip.path).unwrap_or(EstimatedBallKind::FootDribble);
+    let total_f = f64::from(clip.total_frames.max(1));
+    let bk8 = rig.bk2(8);
+    let r0 = eval_spline_vec2(clip.tracks.get(&8), 0.0, bk8);
+    let mut max_disp = 0.0_f64;
+    for step in 1..=8 {
+        let f = total_f * (f64::from(step) / 8.0);
+        let rc = eval_spline_vec2(clip.tracks.get(&8), f, bk8);
+        max_disp = max_disp.max((rc[0] - r0[0]).hypot(rc[1] - r0[1]));
+    }
+    let lt = p0.si_pos.get("Character_LeftToeBase").copied().unwrap_or(p0.hips_pos);
+    let rt = p0.si_pos.get("Character_RightToeBase").copied().unwrap_or(p0.hips_pos);
+    let (sy0, cy0) = p0.root_yaw.sin_cos();
+    let stationary_anchor_si = [
+        0.5 * (lt[0] + rt[0]) - sy0 * 0.26,
+        0.5 * (lt[1] + rt[1]) + cy0 * 0.26,
+        BALL_RADIUS,
+    ];
+    EstimatedBallMeta { kind, is_moving: max_disp > 0.35, stationary_anchor_si }
 }

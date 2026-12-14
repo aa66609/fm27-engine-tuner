@@ -11,150 +11,13 @@ pub use super::choreography_types::{
 };
 pub use super::pod_layout::{DefenderApproachPlan, PodLayout, compute_pod_layout};
 
+use super::choreography_defenders::{DefSegCtx, build_defender_segments};
 use super::duel::{
-    DecisionBranch, DecisionTrace, DefenderOutcome, DefenderOutcomeKind, DivergenceGateChain,
-    FoulKind, TrialEvalResult,
+    DecisionBranch, DecisionTrace, DivergenceGateChain, FoulKind, TrialEvalResult,
 };
-use super::pcg32::{Pcg32, pick_lang, round_dec, wrap_angle_deg, wrap_pi};
+use super::pcg32::{Pcg32, pick_lang, round_dec, wrap_angle_deg};
 use super::player_eval::PlayerGender;
 use super::presets::scenario_presets;
-use super::pressure::DefenderEffective;
-
-struct DefSegCtx<'a> {
-    plan: &'a DefenderApproachPlan,
-    def: &'a DefenderEffective,
-    def_out: &'a DefenderOutcome,
-    att_kin: Option<&'a ClipKinematics>,
-    eff_approach: f64,
-    duel_sec: f64,
-    contact_offset: f64,
-    gender: PlayerGender,
-    is_dispossesser: bool,
-    disp_kind: Option<DispossessionKind>,
-}
-
-fn aim_defender_duel(pools: &ChoreographyPools, ctx: &DefSegCtx<'_>) -> (f64, f64, f64, f64) {
-    let (mut adj_x, mut adj_z) = (ctx.plan.contact_x, ctx.plan.contact_z);
-    let mut duel_yaw = ctx.plan.face_attacker_yaw;
-    let mut def_hit_sec = (ctx.duel_sec * 0.4).min(0.45);
-    if ctx.def_out.clip_key.starts_with("loco_") {
-        return (adj_x, adj_z, duel_yaw, def_hit_sec);
-    }
-
-    let def_kin = pools.kinematics_for(&ctx.def_out.clip_key, false);
-    let max_win = if ctx.def.is_rear { (ctx.duel_sec * 0.7).min(1.15) } else { (ctx.duel_sec * 0.55).min(0.42) };
-    def_hit_sec = def_kin.map(|k| k.peak_sec).unwrap_or(0.42).min(ctx.contact_offset + 0.15).clamp(0.18, max_win.max(0.18));
-    let att_hit = ctx.att_kin.map(|k| k.sample_pos_xz(def_hit_sec)).unwrap_or([0.0, 0.0]);
-    let (dx_r, dz_r) = (att_hit[0] - adj_x, att_hit[1] - adj_z);
-    let d_hit = dx_r.hypot(dz_r);
-    let (ux, uz) = if d_hit > 1e-4 {
-        (dx_r / d_hit, dz_r / d_hit)
-    } else {
-        (-adj_x / ctx.plan.contact_r.max(0.01), -adj_z / ctx.plan.contact_r.max(0.01))
-    };
-    let lat = if adj_x >= 0.0 { 1.0 } else { -1.0 };
-    let (lx, lz) = (-uz * lat, ux * lat);
-    let (mut tx, mut tz) = (att_hit[0], att_hit[1]);
-    if matches!(ctx.def_out.outcome, DefenderOutcomeKind::BeatenDummy | DefenderOutcomeKind::BeatenSlip) {
-        tx += lx * 0.68;
-        tz += lz * 0.68;
-    } else {
-        let so = if ctx.def_out.outcome == DefenderOutcomeKind::ShirtPull { 0.62 } else { 0.56 };
-        tx -= ux * so - lx * 0.36;
-        tz -= uz * so - lz * 0.36;
-        if let Some(dk) = def_kin {
-            if !ctx.def.is_rear && dk.peak_disp > (d_hit - 0.45).max(0.4) {
-                let over = (dk.peak_disp - (d_hit - 0.5).max(0.4)).min(0.85);
-                let cur_r = adj_x.hypot(adj_z).max(0.01);
-                let next_r = (cur_r + over).min(2.65_f64.min(ctx.plan.start_x.hypot(ctx.plan.start_z) - 0.35));
-                if next_r > cur_r + 0.02 {
-                    adj_x = (adj_x / cur_r) * next_r;
-                    adj_z = (adj_z / cur_r) * next_r;
-                }
-            }
-        }
-    }
-    let (adx, adz) = (tx - adj_x, tz - adj_z);
-    let face_rad = ctx.plan.face_attacker_yaw.to_radians();
-    let raw_aim = if adx.hypot(adz) > 0.08 { adx.atan2(adz) } else { face_rad };
-    let peak_dir = def_kin
-        .filter(|k| k.peak_disp > 0.18)
-        .map(|k| k.peak_local_xz[0].atan2(k.peak_local_xz[1]).clamp(-0.45, 0.45))
-        .unwrap_or(0.0);
-    let mut aim = wrap_pi(raw_aim - peak_dir);
-    if !ctx.def.is_rear {
-        aim = wrap_pi(face_rad + wrap_pi(aim - face_rad).clamp(-1.1, 1.1));
-    }
-    duel_yaw = round_dec(aim.to_degrees(), 1);
-    (adj_x, adj_z, duel_yaw, def_hit_sec)
-}
-
-fn build_defender_segments(pools: &ChoreographyPools, ctx: &DefSegCtx<'_>) -> (Vec<ActorSegment>, f64) {
-    let is_loco = ctx.def_out.clip_key.starts_with("loco_");
-    let (adj_x, adj_z, duel_yaw, def_hit_sec) = aim_defender_duel(pools, ctx);
-    let mut segs = Vec::new();
-
-    if ctx.eff_approach > 0.0 {
-        let (hold_dur, close_dur) = if ctx.plan.delay_sec >= 0.05 {
-            let h = round_dec(ctx.plan.delay_sec, 2);
-            (h, round_dec((ctx.eff_approach - h).max(0.1), 2))
-        } else {
-            (0.0, ctx.eff_approach)
-        };
-        let (vx, vz) = ((adj_x - ctx.plan.start_x) / close_dur, (adj_z - ctx.plan.start_z) / close_dur);
-        let spd = vx.hypot(vz);
-        let yaw = if spd > 0.05 { round_dec(vx.atan2(vz).to_degrees(), 1) } else { ctx.plan.move_yaw };
-        if hold_dur > 0.0 {
-            let idle = pools.pick_loco(ctx.gender, 0.0, true);
-            segs.push(ActorSegment {
-                clip_key: idle.key, start_sec: 0.0, duration_sec: hold_dur, mirror: false, root_motion: false,
-                start_pos: [round_dec(ctx.plan.start_x, 3), round_dec(ctx.plan.start_z, 3)], start_yaw_deg: yaw,
-                velocity_xz: Some([0.0, 0.0]), hide_ball: true, role_tag: "delay_hold".into(), playback_rate: 1.0,
-                clip_speed_mps: Some(round_dec(idle.speed, 3)), align_yaw: true, dynamic_track_attacker: false,
-                stop_radius_m: None, loop_crossfade_sec: Some(0.1),
-            });
-        }
-        let loco = pools.pick_loco(ctx.gender, spd, false);
-        segs.push(ActorSegment {
-            clip_key: loco.key, start_sec: hold_dur, duration_sec: close_dur, mirror: false, root_motion: false,
-            start_pos: [round_dec(ctx.plan.start_x, 3), round_dec(ctx.plan.start_z, 3)], start_yaw_deg: yaw,
-            velocity_xz: Some([round_dec(vx, 3), round_dec(vz, 3)]), hide_ball: true, role_tag: "approach".into(),
-            playback_rate: round_dec((spd / loco.speed.max(0.4)).clamp(0.65, 1.35), 3),
-            clip_speed_mps: Some(round_dec(loco.speed, 3)), align_yaw: true, dynamic_track_attacker: false,
-            stop_radius_m: None, loop_crossfade_sec: Some(0.1),
-        });
-    }
-
-    let mut dseg = ActorSegment {
-        clip_key: ctx.def_out.clip_key.clone(), start_sec: ctx.eff_approach, duration_sec: ctx.duel_sec,
-        mirror: false, root_motion: !is_loco, start_pos: [round_dec(adj_x, 3), round_dec(adj_z, 3)],
-        start_yaw_deg: duel_yaw, velocity_xz: None,
-        hide_ball: !ctx.is_dispossesser || ctx.disp_kind == Some(DispossessionKind::FoulLoose),
-        role_tag: format!("{:?}", ctx.def_out.outcome), playback_rate: 1.0, clip_speed_mps: None,
-        align_yaw: true, dynamic_track_attacker: false, stop_radius_m: None, loop_crossfade_sec: None,
-    };
-    if is_loco {
-        let j_spd = if ctx.def_out.outcome == DefenderOutcomeKind::BlockedLane {
-            (ctx.def.slot.closing_speed * 0.45).clamp(1.35, 2.2)
-        } else {
-            (ctx.def.slot.closing_speed * 0.62).clamp(1.8, 3.2)
-        };
-        let chase = pools.pick_loco(ctx.gender, j_spd, false);
-        let att_mid = ctx.att_kin.map(|k| k.sample_pos_xz(ctx.duel_sec.min(0.75))).unwrap_or([0.0, 0.6]);
-        let (cdx, cdz) = (att_mid[0] - adj_x, att_mid[1] - adj_z);
-        let cl = cdx.hypot(cdz).max(0.05);
-        dseg.clip_key = chase.key;
-        dseg.playback_rate = round_dec((j_spd / chase.speed.max(0.4)).clamp(0.65, 1.35), 3);
-        dseg.clip_speed_mps = Some(round_dec(chase.speed, 3));
-        dseg.loop_crossfade_sec = Some(0.1);
-        dseg.dynamic_track_attacker = true;
-        dseg.stop_radius_m = Some(if ctx.def_out.outcome == DefenderOutcomeKind::BlockedLane { 1.15 } else { 1.0 });
-        dseg.start_yaw_deg = round_dec(cdx.atan2(cdz).to_degrees(), 1);
-        dseg.velocity_xz = Some([round_dec((cdx / cl) * j_spd, 3), round_dec((cdz / cl) * j_spd, 3)]);
-    }
-    segs.push(dseg);
-    (segs, def_hit_sec)
-}
 
 /// Builds one side's choreography pod (`Vanilla` or `Tuned`) using `visual_rng`.
 pub fn build_pod_choreography(
@@ -164,12 +27,23 @@ pub fn build_pod_choreography(
     visual_rng: &mut Pcg32,
 ) -> DuelPod {
     let gender = inp.player_state.gender;
-    if eval.chosen_clip_key.is_empty() {
+    let had_matched_clip = !eval.chosen_clip_key.is_empty();
+    if !had_matched_clip
+        || (eval.final_action_id == 1
+            && !eval.is_hidden_clip
+            && pools.is_offstage_contact(&eval.chosen_clip_key, eval.chosen_contact_frame))
+    {
         let picked = pools.pick_attacker_clip(eval.chosen_branch, eval.dispossessing_foul, gender, visual_rng);
         eval.chosen_clip_key = picked.key;
         eval.chosen_clip_label = picked.labels.get(inp.lang).to_string();
         eval.chosen_clip_duration = picked.duration_sec;
         eval.chosen_contact_frame = picked.contact_frame;
+        eval.chosen_mirror = false;
+        if had_matched_clip {
+            eval.matched_clip_id = Some(picked.id);
+            eval.telemetry.matched_clip_id = Some(picked.id);
+            eval.telemetry.chosen_mirror = false;
+        }
     }
 
     let contact_off = f64::from(eval.chosen_contact_frame.max(1)) / 60.0;
@@ -223,16 +97,17 @@ pub fn build_pod_choreography(
             }
             let is_disper = eval.dispossessing_def_id.as_deref() == Some(def.slot.id.as_str());
             let dctx = DefSegCtx { plan, def, def_out, att_kin, eff_approach: eff_app, duel_sec, contact_offset: contact_off, gender, is_dispossesser: is_disper, disp_kind };
-            let (segs, hit_s) = build_defender_segments(pools, &dctx);
+            let (segs, hit_world_sec) = build_defender_segments(pools, &dctx);
             if is_disper {
                 tackler_slot = Some(slots[i]);
-                tackle_contact_sec = Some(round_dec(eff_app + hit_s, 3));
+                tackle_contact_sec = Some(hit_world_sec);
             }
             actors.push(DuelActorPlan { slot: slots[i], label: def.slot.label.clone(), badge: def_out.outcome_label.clone(), segments: segs });
         }
     }
 
-    let ball_plan = build_ball_trajectory_plan(inp.scenario, inp.pod_layout, eval, contact_sec, total_sec, tackler_slot, disp_kind);
+    let pod_contact_sec = if is_disp { tackle_contact_sec.unwrap_or(contact_sec) } else { contact_sec };
+    let ball_plan = build_ball_trajectory_plan(inp.scenario, inp.pod_layout, eval, pod_contact_sec, total_sec, tackler_slot, disp_kind);
     let trace = DecisionTrace {
         seed: inp.seed, phase: if inp.pod_layout.has_approach { "approach_to_duel".into() } else { "duel".into() },
         star_gate_applied: inp.player_state.star_gate_applied, matched_tier: inp.player_state.matched_tier_tag().into(),
@@ -253,10 +128,10 @@ pub fn build_pod_choreography(
     };
     let subtitle = format!("{}{} · {}", eval.chosen_branch.short_label(inp.lang), if eval.is_hidden_clip { " ★" } else { "" }, eval.chosen_clip_label);
     DuelPod {
-        variant: inp.variant, title, subtitle, total_sec, contact_sec, trace, actors,
+        variant: inp.variant, title, subtitle, total_sec, contact_sec: pod_contact_sec, trace, actors,
         use_aerial_cross_in: ball_plan.use_aerial_cross_in, ball_plan, is_dispossessed: is_disp,
         dispossession_kind: disp_kind, tackler_slot: is_disp.then(|| tackler_slot.unwrap_or(ActorSlot::Def1)),
-        tackle_contact_sec: is_disp.then(|| tackle_contact_sec.unwrap_or(contact_sec)),
+        tackle_contact_sec: is_disp.then(|| tackle_contact_sec.unwrap_or(pod_contact_sec)),
     }
 }
 
@@ -270,7 +145,7 @@ pub fn append_post_recovery_segments(pools: &ChoreographyPools, pod: &mut DuelPo
             continue;
         }
         let kin = pools.kinematics_for(&last.clip_key, last.mirror);
-        let nat_dur = kin.map(|k| k.duration_sec).unwrap_or(last.duration_sec);
+        let nat_dur = kin.map(|k| k.duration_sec).unwrap_or(last.duration_sec) / last.playback_rate.clamp(0.55, 1.45);
         let seg1_end = round_dec(last.start_sec + nat_dur, 3);
         let gap = round_dec(total_sec - seg1_end, 3);
         if gap > 0.15 {

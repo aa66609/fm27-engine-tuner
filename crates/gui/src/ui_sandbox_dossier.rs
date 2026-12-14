@@ -106,6 +106,15 @@ fn mc_row(label: &str, van: f64, tun: f64, mult: Option<f64>) -> Div {
         .child(div().w_full().h(u(4.)).rounded(u(999.)).bg(c(tok::TRACK)).overflow_hidden().child(div().h_full().w(gpui::relative(tw)).bg(c(tok::PRIMARY))))
 }
 
+/// Resolves the Tuned pod's primary contact timestamp shared by scrubber markers and Gate 4 jump.
+pub(crate) fn duel_primary_contact_sec(run: &crate::sandbox_desk::SandboxRunState) -> f64 {
+    run.duel_runtime
+        .as_deref()
+        .map(|r| r.primary_contact_sec(fm27_sandbox::sim::PodVariant::Tuned))
+        .or_else(|| run.duel.as_ref().map(|d| d.tuned.tackle_contact_sec.unwrap_or(d.tuned.contact_sec)))
+        .unwrap_or_else(|| run.duel_total_sec() * 0.45)
+}
+
 impl TunerApp {
     /// Renders the responsive Sandbox right dossier (`420px` or `444px`).
     pub(crate) fn render_sandbox_dossier(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -203,7 +212,7 @@ impl TunerApp {
                             .when(!is_first, |d| d.hover(|s| s.bg(c(tok::SURFACE_SUBTLE))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let total = this.ws.sandbox.run.duel_total_sec();
-                                let contact = this.ws.sandbox.run.duel.as_ref().map_or(total * 0.45, |d| d.tuned.contact_sec);
+                                let contact = duel_primary_contact_sec(&this.ws.sandbox.run);
                                 this.ws.sandbox.playback.jump_to_gate_frame(g_idx, contact, total);
                                 cx.spawn(async move |entity, cx| {
                                     cx.background_executor().timer(std::time::Duration::from_millis(1250)).await;

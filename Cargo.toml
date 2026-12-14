@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/native-hook",
     "crates/sandbox",
+    "crates/stage3d",
     "crates/gui",
 ]
 default-members = ["crates/gui"]

@@ -295,8 +295,19 @@ pub fn classify_pack_clip(rel_path: &str, action_ids: &[u32]) -> ClipClassificat
     let only_none = action_ids.is_empty() || action_ids.iter().all(|&id| id == 0);
     let has = |id: u32| action_ids.contains(&id);
 
+    let is_celebration = low.contains("celebrat") || has(41);
+    let is_official_or_cutscene = !is_celebration
+        && (low.starts_with("cutscene/")
+            || low.contains("/ref/")
+            || low.contains("referee")
+            || low.contains("linesman")
+            || low.contains("/gestures/"));
+
     let (category, tier, tier_label, is_hidden, ppm_hint_kind) =
-        if low.contains("/actions/skills/") || has(4) || has(5) || has(6) {
+        if is_official_or_cutscene {
+            let (tl, hint) = classify_other(&low, action_ids);
+            (AnimCategoryId::Other, AnimTier::Standard, tl, false, hint)
+        } else if low.contains("/actions/skills/") || has(4) || has(5) || has(6) {
             let (t, tl, h, hint) = classify_skills(action_ids, only_none);
             (AnimCategoryId::Skills, t, tl, h, hint)
         } else if is_special_kick_clip(&low, action_ids) {
@@ -312,6 +323,9 @@ pub fn classify_pack_clip(rel_path: &str, action_ids: &[u32]) -> ClipClassificat
             let tl = if has(41) { "跑動大慶祝" } else { "進球慶祝" };
             let hint = if has(41) { PpmHintKind::CelebrateMovingBig } else { PpmHintKind::CelebrateGoal };
             (AnimCategoryId::Celebrations, AnimTier::Celebrate, tl, false, hint)
+        } else if low.contains("warm_up") || low.contains("warmup") {
+            let (tl, hint) = classify_other(&low, action_ids);
+            (AnimCategoryId::Other, AnimTier::Standard, tl, false, hint)
         } else if low.contains("/dribbl") || low.contains("turn_on_ball") || low.contains("hold_up") || has(8) {
             if is_action_folder && only_none {
                 (AnimCategoryId::Dribbling, AnimTier::Hidden, "隱藏封存", true, PpmHintKind::DribbleHiddenNone)

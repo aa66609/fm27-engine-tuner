@@ -246,11 +246,17 @@ impl TunerApp {
                                     div().flex().items_center().justify_between().gap(u(4.))
                                         .child(div().font_family(FONT_MONO).text_size(u(10.)).text_color(c(tok::MUTED)).truncate().child(sub))
                                         .when(unlock_spec.is_some(), |d| {
-                                            let (bg, fg) = if unlocked { (tok::PRIMARY, tok::PRIMARY_INK) } else { (tok::ROLL_SOFT, tok::ROLL_INK) };
+                                            let (bg, fg, tag) = if !meta.is_hidden {
+                                                (tok::PRIMARY, tok::PRIMARY_INK, AnimText::UnlockedDiskTag)
+                                            } else if unlocked {
+                                                (tok::PRIMARY, tok::PRIMARY_INK, AnimText::UnlockableTag)
+                                            } else {
+                                                (tok::ROLL_SOFT, tok::ROLL_INK, AnimText::UnlockableTag)
+                                            };
                                             d.child(
                                                 div().flex_none().px(u(5.)).rounded(u(4.)).bg(c(bg)).text_size(u(9.5))
                                                     .font_weight(FontWeight::SEMIBOLD).text_color(c(fg))
-                                                    .child(anim_text::text(AnimText::UnlockableTag, lang)),
+                                                    .child(anim_text::text(tag, lang)),
                                             )
                                         }),
                                 ),

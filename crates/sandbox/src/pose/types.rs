@@ -99,6 +99,8 @@ pub struct SolvedFrameResult {
     pub active_contact_node: Option<String>,
     pub ball_pos_gltf: Option<Vec3>,
     pub contact_flash: f64,
+    #[serde(default)]
+    pub ball_is_estimated: bool,
 }
 
 /// Compact 25-joint Y-up glTF skeleton frame ready for 60fps 2.5D stage rendering.
@@ -113,6 +115,10 @@ pub struct RenderSkeletonFrame {
     pub ball_pos_gltf: Option<[f32; 3]>,
     pub contact_flash: f32,
     pub active_contact_node: Option<String>,
+    #[serde(default)]
+    pub ball_is_estimated: bool,
+    #[serde(default)]
+    pub contact_world_xz: Option<[f32; 2]>,
 }
 
 impl RenderSkeletonFrame {

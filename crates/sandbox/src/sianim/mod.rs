@@ -218,9 +218,28 @@ mod tests {
         }
         assert!(!cat.clip_meta("pack:5247").expect("pack:5247").is_featured);
         assert!(cat.clip_meta("pack:5267").expect("pack:5267").is_featured);
+        for q in ["unlocked", "已解封"] {
+            let hits = cat.search_and_filter(&AnimSearchFilter {
+                query: q.to_string(),
+                hidden_only: true,
+                ..Default::default()
+            });
+            for h in &hits {
+                assert!(!h.is_hidden, "query '{q}' must not match still-locked clip {}", h.key);
+            }
+        }
+        let all_hidden = cat.search_and_filter(&AnimSearchFilter { hidden_only: true, ..Default::default() });
+        for id in [5098usize, 5099, 5170, 5171, 5130, 4716, 5253] {
+            let key = format!("pack:{id}");
+            assert!(all_hidden.iter().any(|m| m.key == key), "unlockable {key} must stay in hidden_only");
+        }
         let clip = cat.decode_clip_by_key("pack:5091").expect("decode rainbow");
         assert!(clip.total_frames > 30);
         assert!(clip.tracks.contains_key(&8));
         assert!(clip.tracks.contains_key(&9));
+        let elbow = cat.decode_clip_by_key("pack:1166").expect("decode non-ball elbow clip");
+        assert_eq!(elbow.genuine_contacts().count(), 0, "pack:1166 ELBOW must not yield genuine ball contacts");
+        let blk = cat.decode_clip_by_key("pack:5267").expect("decode tackle_block_HEa");
+        assert!(blk.genuine_contacts().all(|c| c.action_id != 36), "pack:5267 GET_TACKLED_JUMP must be filtered");
     }
 }

@@ -269,7 +269,7 @@ impl TunerApp {
                         }, cx))
                     })
                     .when(cid == 4716, |d| {
-                        d.child(self.render_seg_control("sbx-pass-tgt", &[SharedString::from("Target 6"), SharedString::from("Target 1")], pass_idx, 24., |this, i, _, cx| {
+                        d.child(self.render_seg_control("sbx-pass-tgt", &[SharedString::from("6:RARE"), SharedString::from("1:KICK")], pass_idx, 24., |this, i, _, cx| {
                             this.ws.sianim_patch.pass_skill_target = if i == 0 { PassSkillTarget::KickSkillRare } else { PassSkillTarget::Kick };
                             this.persist_sianim_patch_config();
                             this.sandbox_refresh_all(cx);

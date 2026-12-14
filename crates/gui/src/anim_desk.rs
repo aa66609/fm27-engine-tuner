@@ -3,17 +3,15 @@
 use crate::stage25d::{CameraPreset, StageCamera, StageDragState, StageInteraction};
 use fm27_sandbox::patch::{SchemaTier, SianimDiskStatus};
 use fm27_sandbox::pose::{
-    AnimPlaybackOptions, RenderSkeletonFrame, SianimPoseSolver, eval_spline_vec2, si_pos_to_gltf,
+    AnimPlaybackOptions, RenderSkeletonFrame, SianimPoseSolver, SolvedFrameResult,
+    eval_spline_vec2, si_pos_to_gltf,
 };
 use fm27_sandbox::sianim::{
     AnimCatalog, AnimCategoryId, AnimClipData, AnimClipMeta, AnimContactEvent, AnimGender,
     AnimSearchFilter, CatalogLoadStatus,
 };
 use gpui::{Bounds, Pixels, ScrollStrategy, UniformListScrollHandle};
-use std::cell::Cell;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Instant;
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Instant};
 
 pub const CLIP_LRU_CAPACITY: usize = 24;
 pub const REVERT_ARM_SECS: u64 = 4;
@@ -27,14 +25,9 @@ pub enum CatalogLoadState { #[default] Idle, Scanning { gen_id: u64 }, Loaded, M
 /// Shared state for opt-in `sianim` deployment and 4-second two-stage vanilla revert.
 #[derive(Debug, Clone)]
 pub struct SianimDeployState {
-    pub opt_in: bool,
-    pub disk_status: SianimDiskStatus,
-    pub backup_corrupted: bool,
-    pub disk_modified_schemas: [bool; 3],
-    pub disk_status_loading: bool,
-    pub disk_status_gen: u64,
-    pub revert_armed_at: Option<Instant>,
-    pub revert_busy: bool,
+    pub opt_in: bool, pub disk_status: SianimDiskStatus, pub backup_corrupted: bool,
+    pub disk_modified_schemas: [bool; 3], pub disk_status_loading: bool, pub disk_status_gen: u64,
+    pub revert_armed_at: Option<Instant>, pub revert_busy: bool,
 }
 
 impl Default for SianimDeployState {
@@ -68,16 +61,9 @@ impl SianimDeployState {
 
 /// Cohesive playback clock, camera orbit, scrubber, and root-motion trail state for solo preview.
 pub struct AnimPlaybackState {
-    pub frame: f32,
-    pub playing: bool,
-    pub speed: f32,
-    pub mirror: bool,
-    pub root_motion: bool,
-    pub camera: StageCamera,
-    pub stage_drag: StageDragState,
-    pub anim_clock_sec: f32,
-    pub last_tick: Option<Instant>,
-    pub scrubbing: bool,
+    pub frame: f32, pub playing: bool, pub speed: f32, pub mirror: bool, pub root_motion: bool,
+    pub camera: StageCamera, pub stage_drag: StageDragState, pub anim_clock_sec: f32,
+    pub last_tick: Option<Instant>, pub scrubbing: bool,
     pub scrubber_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     trail_sig: Option<(String, bool, bool)>,
     trail_xz: Vec<[f32; 2]>,
@@ -87,7 +73,7 @@ impl Default for AnimPlaybackState {
     fn default() -> Self {
         Self {
             frame: 0.0, playing: true, speed: 1.0, mirror: false, root_motion: true,
-            camera: StageCamera::from_preset(CameraPreset::Broadcast), stage_drag: StageDragState::default(),
+            camera: StageCamera::from_preset(CameraPreset::Closeup), stage_drag: StageDragState::default(),
             anim_clock_sec: 0.0, last_tick: None, scrubbing: false,
             scrubber_bounds: Rc::new(Cell::new(None)), trail_sig: None, trail_xz: Vec::new(),
         }
@@ -95,7 +81,9 @@ impl Default for AnimPlaybackState {
 }
 
 impl AnimPlaybackState {
-    pub fn reset_for_clip(&mut self, auto_play: bool) { (self.frame, self.playing, self.last_tick) = (0.0, auto_play, None); }
+    pub fn reset_for_clip(&mut self, auto_play: bool) {
+        (self.frame, self.playing, self.last_tick) = (0.0, auto_play, None);
+    }
     pub fn clear_trail(&mut self) { self.trail_sig = None; self.trail_xz.clear(); }
     pub fn jump_to_frame_and_pause(&mut self, frame: f32, total_frames: u32) {
         (self.frame, self.playing, self.last_tick) = (frame.clamp(0.0, total_frames.saturating_sub(1) as f32), false, None);
@@ -128,45 +116,37 @@ impl AnimPlaybackState {
         self.last_tick = Some(now);
         true
     }
-    pub fn evaluate_clip(&mut self, clip: &AnimClipData, solver: &SianimPoseSolver) -> (RenderSkeletonFrame, Vec<[f32; 2]>) {
-        let render = solver.evaluate_render_frame(clip, f64::from(self.frame), AnimPlaybackOptions { mirror: self.mirror, root_motion: self.root_motion });
+    pub fn evaluate_clip(&mut self, clip: &AnimClipData, solver: &SianimPoseSolver) -> (SolvedFrameResult, RenderSkeletonFrame, Vec<[f32; 2]>, [f32; 4]) {
+        let opts = AnimPlaybackOptions { mirror: self.mirror, root_motion: self.root_motion };
+        let (solved, render) = solver.evaluate_full_and_render(clip, f64::from(self.frame), opts);
+        let spin_q = solver.sample_solo_ball_spin(clip, f64::from(self.frame), opts);
         let sig = (clip.key.clone(), self.mirror, self.root_motion);
         if self.trail_sig.as_ref() != Some(&sig) {
             self.trail_xz = sample_root_trail_xz(clip, self.mirror, self.root_motion);
             self.trail_sig = Some(sig);
         }
-        (render, self.trail_xz.clone())
+        (solved, render, self.trail_xz.clone(), spin_q)
     }
     pub fn active_contact_within<'a>(&self, clip: &'a AnimClipData, radius_frames: f32) -> Option<&'a AnimContactEvent> {
-        clip.contacts.iter().filter(|c| !c.node_name.is_empty())
+        clip.genuine_contacts()
             .filter_map(|c| { let d = (c.frame as f32 - self.frame).abs(); (d <= radius_frames).then_some((d, c)) })
             .min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, c)| c)
     }
     pub fn contact_ripple_age(&self, clip: &AnimClipData) -> Option<f32> {
-        clip.contacts.iter().filter_map(|c| { let age = self.frame - c.frame as f32; (0.0..=18.0).contains(&age).then_some(age) }).min_by(f32::total_cmp)
+        clip.genuine_contacts().filter_map(|c| { let age = self.frame - c.frame as f32; (0.0..=18.0).contains(&age).then_some(age) }).min_by(f32::total_cmp)
     }
 }
 
 /// Complete state of the Official Animation Library workspace (`Ctrl+5`).
 pub struct AnimDesk {
-    pub load_state: CatalogLoadState,
-    load_gen: u64,
-    catalog: Option<Arc<AnimCatalog>>,
-    male_solver: Option<Arc<SianimPoseSolver>>,
+    pub load_state: CatalogLoadState, load_gen: u64,
+    catalog: Option<Arc<AnimCatalog>>, male_solver: Option<Arc<SianimPoseSolver>>,
     female_solver: Option<Arc<SianimPoseSolver>>,
-    pub deploy: SianimDeployState,
-    pub play: AnimPlaybackState,
-    pub search_query: String,
-    applied_query: String,
-    search_gen: u64,
-    pub category: Option<AnimCategoryId>,
-    pub gender: Option<AnimGender>,
-    pub hidden_only: bool,
-    pub filtered_keys: Vec<String>,
-    pub selected_key: Option<String>,
-    pending_jump_key: Option<String>,
-    lru_cache: Vec<(String, Arc<AnimClipData>)>,
-    pub list_scroll: UniformListScrollHandle,
+    pub deploy: SianimDeployState, pub play: AnimPlaybackState,
+    pub search_query: String, applied_query: String, search_gen: u64,
+    pub category: Option<AnimCategoryId>, pub gender: Option<AnimGender>, pub hidden_only: bool,
+    pub filtered_keys: Vec<String>, pub selected_key: Option<String>, pending_jump_key: Option<String>,
+    lru_cache: Vec<(String, Arc<AnimClipData>)>, pub list_scroll: UniformListScrollHandle,
 }
 
 impl Default for AnimDesk {
@@ -235,7 +215,13 @@ impl AnimDesk {
     }
     pub fn set_category(&mut self, cat: Option<AnimCategoryId>) { self.category = cat; self.rebuild_filter(); }
     pub fn set_gender(&mut self, gender: Option<AnimGender>) { self.gender = gender; self.rebuild_filter(); }
-    pub fn toggle_hidden_only(&mut self) { self.hidden_only = !self.hidden_only; self.rebuild_filter(); }
+    pub fn toggle_hidden_only(&mut self) {
+        self.hidden_only = !self.hidden_only;
+        if self.hidden_only && self.category == Some(AnimCategoryId::Featured) {
+            self.category = None;
+        }
+        self.rebuild_filter();
+    }
     pub fn clear_filters(&mut self) {
         self.search_query.clear();
         self.applied_query.clear();
@@ -298,12 +284,12 @@ impl AnimDesk {
         if !self.filtered_keys.iter().any(|k| k == key) { self.clear_filters(); }
         self.select_clip_key(key, true)
     }
-    pub fn evaluate_current_frame(&mut self) -> Option<(Arc<AnimClipData>, RenderSkeletonFrame, Vec<[f32; 2]>)> {
+    pub fn evaluate_current_frame(&mut self) -> Option<(Arc<AnimClipData>, SolvedFrameResult, RenderSkeletonFrame, Vec<[f32; 2]>, [f32; 4])> {
         let key = self.selected_key.clone()?;
         let clip = self.decode_cached(&key)?;
         let solver = self.solver_for(clip.rig_gender)?;
-        let (render, trail) = self.play.evaluate_clip(&clip, &solver);
-        Some((clip, render, trail))
+        let (solved, render, trail, spin_q) = self.play.evaluate_clip(&clip, &solver);
+        Some((clip, solved, render, trail, spin_q))
     }
 }
 

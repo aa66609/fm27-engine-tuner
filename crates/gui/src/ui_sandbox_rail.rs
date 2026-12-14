@@ -1,5 +1,6 @@
 //! Sandbox (`Ctrl+4`) 268px left rail: sticky Live Sync / What-If card + 4 collapsible accordions.
 
+use crate::anim_text::{self, AnimText};
 use crate::app::TunerApp;
 use crate::i18n::{attr_name, preset_label};
 use crate::sandbox_desk::{SANDBOX_ATTR_IDS, SandboxSection};
@@ -10,7 +11,8 @@ use crate::ui_kit::{ArmedLabels, ArmedState, ArmedTone, accordion_head, armed_bu
 use crate::ui_radar_pad::{RadarEvent, RadarPadView, render_radar_pad};
 use crate::ui_ws_switch::rail_frame_w;
 use fm27_sandbox::sim::{
-    DangerZone, SANDBOX_PPM_DEFS, compute_multi_defender_pressure, player_presets, scenario_presets,
+    DangerZone, PlayerGender, SANDBOX_PPM_DEFS, compute_multi_defender_pressure, player_presets,
+    scenario_presets,
 };
 use fm27_tuner_core::vocab::{STAR_FLAIR_UI_MODES, hero_mode_name, hero_preset_name, star_flair_mode_name};
 use fm27_tuner_core::{BuiltinPreset, HeroMode, HeroPresetKind, StarFlairMode};
@@ -78,15 +80,17 @@ impl TunerApp {
         let hidden_n = self.ws.sianim_patch.resolved_hidden_clips().len();
         let def_n = self.ws.sandbox.scenario.config.defenders.len();
         let sec_row = |sec: SandboxSection, key: SandboxText, aside: Option<(SharedString, u32)>, cx: &mut Context<Self>| {
-            accordion_head(SharedString::from(format!("sbx-acc-{sec:?}")), open[sec as usize], text(key, lang), aside)
+            let is_open = open[sec as usize];
+            accordion_head(SharedString::from(format!("sbx-acc-{sec:?}")), is_open, text(key, lang), aside)
                 .px(u(10.)).border_t_1().border_color(c(tok::LINE))
-                .on_click(cx.listener(move |this, _, _, cx| { this.ws.sandbox.open_sections[sec as usize] = !this.ws.sandbox.open_sections[sec as usize]; cx.notify(); }))
+                .when(is_open, |d| d.bg(c(tok::PRIMARY_SOFT)).border_l_2().border_color(c(tok::PRIMARY)))
+                .on_click(cx.listener(move |this, _, _, cx| { this.ws.sandbox.toggle_section(sec); cx.notify(); }))
         };
 
         rail_frame_w(268.)
             .child(self.render_live_sync_card(cx))
             .child(
-                div().id("sbx-rail-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col()
+                div().id("sbx-rail-scroll").track_scroll(&self.ws.sandbox.rail_scroll).flex_1().min_h_0().overflow_y_scroll().flex().flex_col()
                     .child(sec_row(SandboxSection::Player, SandboxText::AccPlayer, Some((SharedString::from(format!("F{}", self.ws.sandbox.player.profile.flair)), tok::MUTED)), cx))
                     .when(open[0], |d| d.child(self.render_player_acc(cx)))
                     .child(sec_row(SandboxSection::Scenario, SandboxText::AccScenario, Some((SharedString::from(format!("1v{def_n}")), tok::MUTED)), cx))
@@ -300,9 +304,13 @@ impl TunerApp {
                 div().flex().flex_col().gap(u(3.))
                     .child(mini_step("sbx-ca".into(), text(SandboxText::CaLbl, lang).to_owned(), pl.profile.ca.to_string(), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(0, -5); this.sandbox_refresh_all(cx); }), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(0, 5); this.sandbox_refresh_all(cx); })))
                     .child(mini_step("sbx-rep".into(), text(SandboxText::RepLbl, lang).to_owned(), pl.profile.reputation.to_string(), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(1, -250); this.sandbox_refresh_all(cx); }), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(1, 250); this.sandbox_refresh_all(cx); })))
+                    .child(mini_step("sbx-cf".into(), text(SandboxText::CfLbl, lang).to_owned(), pl.profile.creative_freedom.to_string(), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(2, -1); this.sandbox_refresh_all(cx); }), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(2, 1); this.sandbox_refresh_all(cx); })))
                     .child(
                         div().flex().gap(u(4.)).items_center()
-                            .child(div().flex_1().child(mini_step("sbx-cf".into(), text(SandboxText::CfLbl, lang).to_owned(), pl.profile.creative_freedom.to_string(), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(2, -1); this.sandbox_refresh_all(cx); }), cx.listener(|this, _, _, cx| { this.ws.sandbox.player.step_meta(2, 1); this.sandbox_refresh_all(cx); }))))
+                            .child(div().flex_1().min_w_0().child(self.render_seg_control("sbx-gender-seg", &[SharedString::from(anim_text::text(AnimText::GenderMale, lang)), SharedString::from(anim_text::text(AnimText::GenderFemale, lang))], usize::from(pl.profile.gender == PlayerGender::Female), 22., |this, i, _, cx| {
+                                this.ws.sandbox.player.profile.gender = if i == 1 { PlayerGender::Female } else { PlayerGender::Male };
+                                this.sandbox_refresh_all(cx);
+                            }, cx)))
                             .child(pill_btn(SharedString::from("sbx-gk-flag"), text(SandboxText::GkFlag, lang), pl.profile.is_goalkeeper, cx.listener(|this, _, _, cx| {
                                 this.ws.sandbox.player.profile.is_goalkeeper = !this.ws.sandbox.player.profile.is_goalkeeper;
                                 this.sandbox_refresh_all(cx);

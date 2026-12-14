@@ -272,7 +272,7 @@ fn run_skill_motion_match(
         d.best_cost = m.start_cost; d.cost_threshold = m.start_threshold;
         if let Some(e) = m.entry {
             d.matched_clip_id = Some(e.clip_id); d.clip_key = format!("pack:{}", e.clip_id);
-            d.mirror = e.mirror; d.is_hidden = e.is_hidden_unlock;
+            d.mirror = e.mirror; d.is_hidden = e.is_hidden_unlock; d.contact_frame = e.frame;
         }
         m.entry.is_some()
     };

@@ -35,6 +35,7 @@ mod sandbox_text;
 mod sandbox_worker;
 mod settings;
 mod stage25d;
+mod stage3d_host;
 mod star_desk;
 mod star_text;
 mod star_text_fields;

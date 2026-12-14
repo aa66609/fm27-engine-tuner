@@ -98,6 +98,18 @@ fn set_non_empty(dst: &mut Vec<ClipRef>, src: Vec<ClipRef>) {
     if !src.is_empty() { *dst = src; }
 }
 
+fn prune_offstage_contacts(pool: &mut Vec<ClipRef>, kinematics: &BTreeMap<(u32, bool), ClipKinematics>) {
+    let kept: Vec<ClipRef> = pool.iter().filter(|c| {
+        kinematics.get(&(c.id, false)).map_or(true, |k| {
+            let p = k.sample_pos_xz(f64::from(c.contact_frame) / 60.0);
+            p[0].hypot(p[1]) <= 4.8
+        })
+    }).cloned().collect();
+    if !kept.is_empty() {
+        *pool = kept;
+    }
+}
+
 impl ChoreographyPools {
     /// Builds curated real clip pools from `catalog` or synthetic pools if absent.
     pub fn from_catalog(catalog: Option<&AnimCatalog>) -> Self {
@@ -170,8 +182,11 @@ impl ChoreographyPools {
             att_ids.insert(c.id);
         }
         for c in cat.clips() {
-            if c.bank == AnimBankId::Pack && (c.action_ids.iter().any(|a| matches!(a, 4..=6))
-                || matches!(c.id, 5098 | 5099 | 5170 | 5171 | 5130 | 4716))
+            if c.bank == AnimBankId::Pack && (c.action_ids.iter().any(|a| matches!(a, 2..=6))
+                || matches!(c.id, 5098 | 5099 | 5170 | 5171 | 5130 | 4716)
+                || (c.action_ids.contains(&1) && c.duration_sec <= 4.5
+                    && (c.path.contains("/dribbling/") || c.path.contains("/kick/pass/move/")
+                        || c.path.contains("outstep") || c.path.contains("_heel_"))))
             {
                 att_ids.insert(c.id as u32);
             }
@@ -182,6 +197,14 @@ impl ChoreographyPools {
                     pools.kinematics.insert((id, mirror), kin);
                 }
             }
+        }
+        for pool in [
+            &mut pools.rabona, &mut pools.overhead_m, &mut pools.overhead_f,
+            &mut pools.trivela_m, &mut pools.trivela_f, &mut pools.backheel_m,
+            &mut pools.hold_up, &mut pools.evasive_m, &mut pools.evasive_f,
+            &mut pools.pass_m, &mut pools.pass_f, &mut pools.dribble_m, &mut pools.dribble_f,
+        ] {
+            prune_offstage_contacts(pool, &pools.kinematics);
         }
         pools
     }
@@ -194,6 +217,14 @@ impl ChoreographyPools {
         let list = if gender == PlayerGender::Female && !self.loco_female.is_empty() { &self.loco_female } else { &self.loco_male };
         list.iter().min_by(|a, b| (a.speed - target_speed).abs().total_cmp(&(b.speed - target_speed).abs()))
             .cloned().unwrap_or_else(|| self.loco_male_idle.clone())
+    }
+
+    /// Returns `true` when the clip's contact frame falls past the stage visibility radius (`4.8 m`).
+    pub fn is_offstage_contact(&self, clip_key: &str, contact_frame: u32) -> bool {
+        self.kinematics_for(clip_key, false).is_some_and(|k| {
+            let p = k.sample_pos_xz(f64::from(contact_frame) / 60.0);
+            p[0].hypot(p[1]) > 4.8
+        })
     }
 
     /// Selects an attacker clip for non-skill or dispossessed branches.

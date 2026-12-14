@@ -3,25 +3,45 @@
 use crate::app::{EditState, EditTarget, ToastKind, TunerApp};
 use crate::hero_desk::HeroDesk;
 use crate::hero_feedback::HeroToast;
-use crate::sandbox_desk::{PendingHeroWrite, SandboxWhatIfState, plan_what_if_write_back, sync_workbench_identity_after_what_if};
+use crate::sandbox_desk::{
+    BakedDivergentReel, PendingHeroWrite, SandboxWhatIfState, plan_what_if_write_back,
+    sync_workbench_identity_after_what_if,
+};
 use crate::sandbox_text::{SandboxText, text};
 use crate::ws::Workspace;
 use fm27_sandbox::patch::SianimPatchConfig;
-use fm27_sandbox::sianim::{AnimCatalog, AnimClipData};
+use fm27_sandbox::pose::SianimPoseSolver;
+use fm27_sandbox::sianim::{AnimCatalog, AnimClipData, AnimGender};
 use fm27_sandbox::sim::{
-    DivergentReelPayload, DuelMode, DuelPayload, DuelRequest, Pcg32, SandboxEngine,
-    SandboxHeroEvalTarget, SandboxPlayerProfile, SandboxScenarioConfig, SimRequest, SimResult,
-    apply_what_if_to_workbench_for_target,
+    DivergentReelPayload, DuelMode, DuelPayload, DuelRequest, Pcg32, PlayerGender,
+    ResolvedDuelRuntime, SandboxEngine, SandboxHeroEvalTarget, SandboxPlayerProfile,
+    SandboxScenarioConfig, SimRequest, SimResult, apply_what_if_to_workbench_for_target,
+    decorate_duel_summary,
 };
 use fm27_tuner_core::{HeroConfig, HeroPresetKind, Lang, LeverConfig};
 use gpui::{Bounds, Context, KeyDownEvent, Pixels};
 use std::{cell::Cell, collections::HashMap, sync::Arc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
+const fn player_to_anim_gender(g: PlayerGender) -> AnimGender {
+    match g { PlayerGender::Male => AnimGender::Male, PlayerGender::Female => AnimGender::Female }
+}
+
 struct WorkerInput {
     profile: SandboxPlayerProfile, scenario: SandboxScenarioConfig,
     tuned_levers: LeverConfig, tuned_hero: HeroConfig, hero_target: SandboxHeroEvalTarget,
     patch_cfg: SianimPatchConfig, is_watched_match: bool, lang: Lang,
-    catalog: Option<Arc<AnimCatalog>>, engine_epoch: u64, cached_engine: Option<Arc<SandboxEngine>>,
+    catalog: Option<Arc<AnimCatalog>>, solver: Option<Arc<SianimPoseSolver>>,
+    engine_epoch: u64, cached_engine: Option<Arc<SandboxEngine>>,
+}
+
+struct DuelJobOutcome {
+    duel: DuelPayload, clips: Arc<HashMap<String, Arc<AnimClipData>>>,
+    runtime: Arc<ResolvedDuelRuntime>, gender: PlayerGender, has_solver: bool,
+}
+
+struct ReelJobOutcome {
+    reel: DivergentReelPayload, clips: Arc<HashMap<String, Arc<AnimClipData>>>,
+    runtimes: Vec<Arc<ResolvedDuelRuntime>>, gender: PlayerGender, has_solver: bool,
 }
 
 fn cache_run_engine(run: &mut crate::sandbox_desk::SandboxRunState, epoch: u64, eng: Arc<SandboxEngine>) {
@@ -50,17 +70,17 @@ fn build_duel_req<'a>(inp: &'a WorkerInput) -> DuelRequest<'a> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum HeroSettleAction {
-    StartNextPreset { uid: u32, preset: HeroPresetKind },
-    Toast(ToastKind, SandboxText),
+fn build_duel_outcome(inp: &WorkerInput, duel: DuelPayload) -> DuelJobOutcome {
+    let clips = decode_needed_clips(inp.catalog.as_deref(), &duel.clip_keys_needed);
+    let runtime = Arc::new(ResolvedDuelRuntime::build(&duel, &clips, inp.solver.as_deref()));
+    DuelJobOutcome { duel, clips, runtime, gender: inp.profile.gender, has_solver: inp.solver.is_some() }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HeroSettleAction { StartNextPreset { uid: u32, preset: HeroPresetKind }, Toast(ToastKind, SandboxText) }
+
 fn settle_pending_hero_write<F: Clone>(
-    pending: PendingHeroWrite,
-    hero: &HeroDesk<F>,
-    what_if: &mut SandboxWhatIfState,
-    hero_target: &mut SandboxHeroEvalTarget,
+    pending: PendingHeroWrite, hero: &HeroDesk<F>, what_if: &mut SandboxWhatIfState, hero_target: &mut SandboxHeroEvalTarget,
 ) -> HeroSettleAction {
     let failed = hero.blocked() || hero.feedback.toasts.iter().any(|t| matches!(t, HeroToast::Error(_) | HeroToast::SavedReadError(_)));
     match pending {
@@ -90,16 +110,27 @@ fn clear_seed_edit_state(editing: &mut Option<EditState>, bounds: &Cell<Option<B
     if editing.take_if(|e| e.target == EditTarget::SandboxSeed).is_some() { bounds.set(None); }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn complete_reel_job(
     sbx: &mut crate::sandbox_desk::SandboxDesk, editing: &mut Option<EditState>, bounds: &Cell<Option<Bounds<Pixels>>>,
-    epoch: u64, my_gen: u64, eng: Arc<SandboxEngine>, reel: DivergentReelPayload, clips: Arc<HashMap<String, Arc<AnimClipData>>>,
+    epoch: u64, my_gen: u64, eng: Arc<SandboxEngine>, outcome: ReelJobOutcome,
 ) {
     cache_run_engine(&mut sbx.run, epoch, eng);
     if sbx.run.duel_gen == my_gen {
         clear_seed_edit_state(editing, bounds);
-        sbx.run.decoded_clips = clips; sbx.run.reel = Some(reel);
-        sbx.select_reel_step(0); sbx.run.duel_busy = false;
+        let has_duels = !outcome.reel.duels.is_empty();
+        sbx.run.decoded_clips = outcome.clips;
+        if has_duels {
+            sbx.run.reel = Some(BakedDivergentReel {
+                payload: outcome.reel, runtimes: outcome.runtimes,
+                gender: outcome.gender, has_solver: outcome.has_solver,
+            });
+            sbx.select_reel_step(0);
+        } else {
+            sbx.run.reel = None;
+            sbx.run.duel_rev = sbx.run.duel_rev.wrapping_add(1);
+            sbx.run.duel_runtime = None; sbx.run.duel_runtime_sig = None;
+        }
+        sbx.run.duel_busy = false;
     }
 }
 
@@ -111,24 +142,25 @@ impl TunerApp {
             sbx.what_if.overrides.resolve_effective(&self.config, &base_hero, &sbx.player.hero_target);
         let cached_engine = (sbx.run.cached_engine_epoch == sbx.run.engine_epoch)
             .then(|| sbx.run.cached_engine.clone()).flatten();
+        let solver = self.ws.anim.solver_for(player_to_anim_gender(sbx.player.profile.gender));
         WorkerInput {
             profile: sbx.player.profile.clone(), scenario: sbx.scenario.config.clone(),
             tuned_levers, tuned_hero, hero_target, patch_cfg: self.ws.sianim_patch.clone(),
             is_watched_match: sbx.what_if.is_watched_match, lang: self.lang,
             catalog: sbx.run.catalog.clone().or_else(|| self.ws.anim.catalog_arc()),
-            engine_epoch: sbx.run.engine_epoch, cached_engine,
+            solver, engine_epoch: sbx.run.engine_epoch, cached_engine,
         }
     }
 
-    fn finish_duel_job(
-        &mut self, epoch: u64, eng: Arc<SandboxEngine>, my_gen: u64,
-        duel: DuelPayload, clips: Arc<HashMap<String, Arc<AnimClipData>>>, sync_seed: bool,
-    ) {
+    fn finish_duel_job(&mut self, epoch: u64, eng: Arc<SandboxEngine>, my_gen: u64, outcome: DuelJobOutcome, sync_seed: bool) {
         cache_run_engine(&mut self.ws.sandbox.run, epoch, eng);
         if self.ws.sandbox.run.duel_gen == my_gen {
-            if sync_seed { self.clear_sandbox_seed_editor(); self.ws.sandbox.run.set_seed(duel.seed); }
+            if sync_seed { self.clear_sandbox_seed_editor(); self.ws.sandbox.run.set_seed(outcome.duel.seed); }
             let sbx = &mut self.ws.sandbox;
-            sbx.run.duel = Some(duel); sbx.run.decoded_clips = clips;
+            sbx.run.duel = Some(outcome.duel); sbx.run.decoded_clips = outcome.clips;
+            sbx.run.duel_rev = sbx.run.duel_rev.wrapping_add(1);
+            sbx.run.duel_runtime = Some(outcome.runtime);
+            sbx.run.duel_runtime_sig = Some((sbx.run.duel_rev, outcome.gender, outcome.has_solver));
             sbx.run.scan_progress = None; sbx.run.duel_busy = false; sbx.playback.restart();
         }
     }
@@ -136,26 +168,21 @@ impl TunerApp {
     fn begin_duel_job(&mut self, clear_reel: bool, scan_prog: Option<(u32, u32)>) -> (WorkerInput, u64, u64) {
         self.clear_sandbox_seed_editor();
         if clear_reel { self.ws.sandbox.run.reel = None; }
-        self.ws.sandbox.run.scan_progress = scan_prog;
+        (self.ws.sandbox.run.scan_progress, self.ws.sandbox.run.duel_busy) = (scan_prog, true);
         self.ws.sandbox.run.duel_gen = self.ws.sandbox.run.duel_gen.wrapping_add(1);
-        self.ws.sandbox.run.duel_busy = true;
         let inp = self.snapshot_sandbox_input();
         let (my_gen, epoch) = (self.ws.sandbox.run.duel_gen, inp.engine_epoch);
         (inp, my_gen, epoch)
     }
 
     /// Clears active `EditTarget::SandboxSeed` editor so external seed updates are never reverted.
-    pub(crate) fn clear_sandbox_seed_editor(&mut self) {
-        clear_seed_edit_state(&mut self.editing, &self.active_edit_bounds);
-    }
+    pub(crate) fn clear_sandbox_seed_editor(&mut self) { clear_seed_edit_state(&mut self.editing, &self.active_edit_bounds); }
 
     /// Finalizes `EditTarget::SandboxSeed` on outside-click, running the seed if it changed.
     pub(crate) fn finalize_active_sandbox_seed(&mut self, cx: &mut Context<Self>) {
         if let Some(ed) = self.editing.take_if(|e| e.target == EditTarget::SandboxSeed) {
             self.active_edit_bounds.set(None);
-            if crate::ws::finalize_sandbox_seed_edit(&mut self.ws.sandbox, &ed.buffer) {
-                self.sandbox_run_seed(self.ws.sandbox.run.seed, cx); return;
-            }
+            if crate::ws::finalize_sandbox_seed_edit(&mut self.ws.sandbox, &ed.buffer) { self.sandbox_run_seed(self.ws.sandbox.run.seed, cx); return; }
             cx.notify();
         }
     }
@@ -168,49 +195,38 @@ impl TunerApp {
 
     /// Launches initial simulation or 120ms debounced refresh when Sandbox is active and stale.
     pub(crate) fn ensure_sandbox_fresh(&mut self, cx: &mut Context<Self>) {
-        if self.ws.sandbox.run.catalog.is_none() && let Some(cat) = self.ws.anim.catalog_arc() {
-            self.ws.sandbox.notify_catalog_ready(Some(cat));
-        }
+        if self.ws.sandbox.run.catalog.is_none() && let Some(cat) = self.ws.anim.catalog_arc() { self.ws.sandbox.notify_catalog_ready(Some(cat)); }
         if !self.ws.sandbox.run.initialized && !self.ws.sandbox.is_computing() {
             self.ws.sandbox.localize_for_lang(self.lang);
-            self.ws.sandbox.run.initialized = true; self.ws.sandbox.run.workbench_dirty = false;
+            (self.ws.sandbox.run.initialized, self.ws.sandbox.run.workbench_dirty) = (true, false);
             self.sandbox_refresh_all(cx); return;
         }
         if self.ws.sandbox.run.workbench_dirty {
             self.ws.sandbox.run.workbench_dirty = false;
             let gen_id = self.ws.sandbox.run.debounce_gen;
+            let duel_gen_at_sched = self.ws.sandbox.run.duel_gen;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
-                let _ = this.update(cx, |app, cx| {
-                    if app.ws.sandbox.run.debounce_gen == gen_id { app.sandbox_refresh_all(cx); }
+                let _ = this.update(cx, |app, cx| if app.ws.sandbox.run.debounce_gen == gen_id {
+                    app.spawn_sandbox_refresh(app.ws.sandbox.run.duel_gen == duel_gen_at_sched, cx);
                 });
             }).detach();
         }
     }
 
-    /// Syncs newly loaded `AnimCatalog` into Sandbox and re-indexes off the UI thread.
-    pub(crate) fn on_anim_catalog_ready(&mut self, cx: &mut Context<Self>) {
-        self.ws.sandbox.notify_catalog_ready(self.ws.anim.catalog_arc());
-        if self.ws.sandbox.run.initialized { self.sandbox_refresh_all(cx); }
-    }
-
-    /// Switches to Sandbox, enables `clip_id`, picks a matching scenario, and hunts a divergent seed.
-    pub(crate) fn jump_to_hidden_clip(&mut self, clip_id: u32, cx: &mut Context<Self>) {
-        self.switch_workspace(Workspace::Sandbox);
-        self.ws.sandbox.prepare_hidden_clip_test(clip_id, &mut self.ws.sianim_patch, self.lang);
-        self.persist_sianim_patch_config();
-        self.ws.sandbox.run.initialized = true;
-        self.sandbox_refresh_all(cx); self.sandbox_find_divergent(cx); cx.notify();
-    }
-
-    /// Runs 10,000-trial `rayon` Monte Carlo plus current-seed duel on a background thread.
-    pub(crate) fn sandbox_refresh_all(&mut self, cx: &mut Context<Self>) {
-        self.ws.sandbox.run.workbench_dirty = false;
+    fn spawn_sandbox_refresh(&mut self, refresh_duel: bool, cx: &mut Context<Self>) {
+        (self.ws.sandbox.run.workbench_dirty, self.ws.sandbox.run.sim_busy) = (false, true);
         let seed = self.ws.sandbox.run.seed;
         self.ws.sandbox.run.sim_gen = self.ws.sandbox.run.sim_gen.wrapping_add(1);
-        self.ws.sandbox.run.sim_busy = true;
         let my_sim = self.ws.sandbox.run.sim_gen;
-        let (inp, my_duel, epoch) = self.begin_duel_job(true, None);
+        let (inp, my_duel, epoch) = if refresh_duel {
+            let (i, g, e) = self.begin_duel_job(true, None);
+            (i, Some(g), e)
+        } else {
+            let i = self.snapshot_sandbox_input();
+            let e = i.engine_epoch;
+            (i, None, e)
+        };
         let task = cx.background_executor().spawn(async move {
             let eng = resolve_engine(&inp);
             let sim: SimResult = eng.run_simulation(&SimRequest {
@@ -218,45 +234,52 @@ impl TunerApp {
                 tuned_hero: Some(&inp.tuned_hero), hero_target: &inp.hero_target,
                 patch_cfg: &inp.patch_cfg, is_watched_match: inp.is_watched_match, trials: 10_000, lang: inp.lang,
             });
-            let duel = eng.generate_duel(&build_duel_req(&inp), seed);
-            let clips = decode_needed_clips(inp.catalog.as_deref(), &duel.clip_keys_needed);
-            (eng, sim, duel, clips)
+            let duel = refresh_duel.then(|| build_duel_outcome(&inp, eng.generate_duel(&build_duel_req(&inp), seed))); (eng, sim, duel)
         });
         cx.spawn(async move |this, cx| {
-            let (eng, sim, duel, clips) = task.await;
+            let (eng, sim, duel_out) = task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.ws.sandbox.run.sim_gen == my_sim { app.ws.sandbox.run.sim_result = Some(sim); app.ws.sandbox.run.sim_busy = false; }
-                app.finish_duel_job(epoch, eng, my_duel, duel, clips, false); cx.notify();
+                if let (Some(g), Some(out)) = (my_duel, duel_out) { app.finish_duel_job(epoch, eng, g, out, false); } else { cache_run_engine(&mut app.ws.sandbox.run, epoch, eng); }
+                cx.notify();
             });
         }).detach();
         cx.notify();
     }
-
+    /// Syncs newly loaded `AnimCatalog` into Sandbox and re-indexes off the UI thread.
+    pub(crate) fn on_anim_catalog_ready(&mut self, cx: &mut Context<Self>) {
+        self.ws.sandbox.notify_catalog_ready(self.ws.anim.catalog_arc());
+        if self.ws.sandbox.run.initialized { self.sandbox_refresh_all(cx); }
+    }
+    /// Switches to Sandbox, enables `clip_id`, picks a matching scenario, and hunts a divergent seed.
+    pub(crate) fn jump_to_hidden_clip(&mut self, clip_id: u32, cx: &mut Context<Self>) {
+        self.switch_workspace(Workspace::Sandbox);
+        self.ws.sandbox.prepare_hidden_clip_test(clip_id, &mut self.ws.sianim_patch, self.lang);
+        self.persist_sianim_patch_config(); self.ws.sandbox.run.initialized = true;
+        self.sandbox_refresh_all(cx); self.sandbox_find_divergent(cx); cx.notify();
+    }
+    /// Runs 10,000-trial `rayon` Monte Carlo plus current-seed duel on a background thread.
+    pub(crate) fn sandbox_refresh_all(&mut self, cx: &mut Context<Self>) { self.spawn_sandbox_refresh(true, cx); }
     /// Evaluates a single explicit PCG32 `seed` duel off the UI thread.
     pub(crate) fn sandbox_run_seed(&mut self, seed: u32, cx: &mut Context<Self>) {
         self.ws.sandbox.run.set_seed(seed);
         let (inp, my_gen, epoch) = self.begin_duel_job(true, None);
         let task = cx.background_executor().spawn(async move {
             let eng = resolve_engine(&inp);
-            let duel = eng.generate_duel(&build_duel_req(&inp), seed);
-            let clips = decode_needed_clips(inp.catalog.as_deref(), &duel.clip_keys_needed);
-            (eng, duel, clips)
+            let out = build_duel_outcome(&inp, eng.generate_duel(&build_duel_req(&inp), seed)); (eng, out)
         });
         cx.spawn(async move |this, cx| {
-            let (eng, duel, clips) = task.await;
-            let _ = this.update(cx, |app, cx| { app.finish_duel_job(epoch, eng, my_gen, duel, clips, false); cx.notify(); });
+            let (eng, out) = task.await;
+            let _ = this.update(cx, |app, cx| { app.finish_duel_job(epoch, eng, my_gen, out, false); cx.notify(); });
         }).detach();
         cx.notify();
     }
-
     /// Picks a fresh random PCG32 seed (unless locked) and re-evaluates the duel.
     pub(crate) fn sandbox_shuffle_seed(&mut self, cx: &mut Context<Self>) {
         if self.ws.sandbox.run.seed_locked { self.sandbox_run_seed(self.ws.sandbox.run.seed, cx); return; }
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-        let mut rng = Pcg32::new(nanos ^ u64::from(self.ws.sandbox.run.seed), 0x9e37_79b9_7f4a_7c15);
-        self.sandbox_run_seed(rng.next_u32(), cx);
+        self.sandbox_run_seed(Pcg32::new(nanos ^ u64::from(self.ws.sandbox.run.seed), 0x9e37_79b9_7f4a_7c15).next_u32(), cx);
     }
-
     /// Scans up to 512 PCG32 seeds in 64-seed chunks with live progress and cancellation.
     pub(crate) fn sandbox_find_divergent(&mut self, cx: &mut Context<Self>) {
         let start_seed = self.ws.sandbox.run.seed.wrapping_add(1);
@@ -266,52 +289,35 @@ impl TunerApp {
             let eng = cx.background_executor().spawn({ let inp = inp.clone(); async move { resolve_engine(&inp) } }).await;
             let (mut offset, mut last_duel) = (0u32, None);
             while offset < 512 {
-                let alive = this.update(cx, |app, cx| {
-                    if app.ws.sandbox.run.duel_gen != my_gen { return false; }
-                    app.ws.sandbox.run.scan_progress = Some((offset, 512));
-                    cx.notify();
-                    true
-                }).unwrap_or(false);
-                if !alive { return; }
-                let chunk_seed = start_seed.wrapping_add(offset);
-                let mut duel = cx.background_executor().spawn({
-                    let (inp, eng) = (inp.clone(), eng.clone());
-                    async move { eng.find_divergent_duel(&build_duel_req(&inp), chunk_seed, 64) }
-                }).await;
+                if !this.update(cx, |app, cx| { if app.ws.sandbox.run.duel_gen != my_gen { return false; } app.ws.sandbox.run.scan_progress = Some((offset, 512)); cx.notify(); true }).unwrap_or(false) { return; }
+                let mut duel = cx.background_executor().spawn({ let (inp, eng) = (inp.clone(), eng.clone()); async move { eng.find_divergent_duel(&build_duel_req(&inp), start_seed.wrapping_add(offset), 64) } }).await;
                 let found = duel.divergent;
-                duel.scanned_trials = offset + duel.scanned_trials;
-                last_duel = Some(duel);
+                duel.scanned_trials = if found { duel.scanned_trials + offset } else { (offset + 64).min(512) };
+                decorate_duel_summary(&mut duel, inp.lang); last_duel = Some(duel);
                 if found { break; }
                 offset += 64;
             }
             if let Some(duel) = last_duel {
-                let clips = cx.background_executor().spawn({
-                    let (cat, keys) = (inp.catalog.clone(), duel.clip_keys_needed.clone());
-                    async move { decode_needed_clips(cat.as_deref(), &keys) }
-                }).await;
-                let _ = this.update(cx, |app, cx| { app.finish_duel_job(epoch, eng, my_gen, duel, clips, true); cx.notify(); });
+                let out = cx.background_executor().spawn({ let inp = inp.clone(); async move { build_duel_outcome(&inp, duel) } }).await;
+                let _ = this.update(cx, |app, cx| { app.finish_duel_job(epoch, eng, my_gen, out, true); cx.notify(); });
             }
         }).detach();
         cx.notify();
     }
-
     /// Generates a 10-step Divergent Reel off the UI thread and activates step 0.
     pub(crate) fn sandbox_generate_reel(&mut self, cx: &mut Context<Self>) {
         let base_seed = self.ws.sandbox.run.seed.wrapping_add(1);
         let (inp, my_gen, epoch) = self.begin_duel_job(false, None);
         let task = cx.background_executor().spawn(async move {
             let eng = resolve_engine(&inp);
-            let reel: DivergentReelPayload =
-                eng.generate_divergent_reel(&build_duel_req(&inp), base_seed, 10, DuelMode::Divergent);
+            let reel: DivergentReelPayload = eng.generate_divergent_reel(&build_duel_req(&inp), base_seed, 10, DuelMode::Divergent);
             let clips = decode_needed_clips(inp.catalog.as_deref(), &reel.clip_keys_needed);
-            (eng, reel, clips)
+            let runtimes: Vec<Arc<ResolvedDuelRuntime>> = reel.duels.iter().map(|d| Arc::new(ResolvedDuelRuntime::build(d, &clips, inp.solver.as_deref()))).collect();
+            (eng, ReelJobOutcome { reel, clips, runtimes, gender: inp.profile.gender, has_solver: inp.solver.is_some() })
         });
         cx.spawn(async move |this, cx| {
-            let (eng, reel, clips) = task.await;
-            let _ = this.update(cx, |app, cx| {
-                complete_reel_job(&mut app.ws.sandbox, &mut app.editing, &app.active_edit_bounds, epoch, my_gen, eng, reel, clips);
-                cx.notify();
-            });
+            let (eng, out) = task.await;
+            let _ = this.update(cx, |app, cx| { complete_reel_job(&mut app.ws.sandbox, &mut app.editing, &app.active_edit_bounds, epoch, my_gen, eng, out); cx.notify(); });
         }).detach();
         cx.notify();
     }
@@ -528,13 +534,19 @@ mod tests {
         let bounds = Cell::new(None);
         let mut editing = Some(EditState::new(EditTarget::SandboxSeed, "3F2A91C4".to_owned()));
         let epoch = desk.run.engine_epoch;
-        complete_reel_job(&mut desk, &mut editing, &bounds, epoch, 4, eng, reel, Arc::new(HashMap::new()));
-        assert!(editing.is_none());
+        let clips = Arc::new(HashMap::new());
+        let rts: Vec<Arc<ResolvedDuelRuntime>> = reel.duels.iter()
+            .map(|d| Arc::new(ResolvedDuelRuntime::build(d, &clips, None)))
+            .collect();
+        let outcome = ReelJobOutcome { reel, clips, runtimes: rts, gender: PlayerGender::Male, has_solver: false };
+        complete_reel_job(&mut desk, &mut editing, &bounds, epoch, 4, eng, outcome);
+        assert!(editing.is_none() && desk.run.duel_runtime.is_some() && desk.run.duel_rev == 1);
         if let Some(ed) = editing.take_if(|e| e.target == EditTarget::SandboxSeed) {
             let _ = crate::ws::finalize_sandbox_seed_edit(&mut desk, &ed.buffer);
         }
         desk.select_reel_step(1);
-        assert!(desk.run.reel.is_some());
+        assert!(desk.run.reel.is_some() && desk.run.duel_rev == 2 && desk.run.duel_runtime.is_some());
+        assert_eq!(desk.run.duel_runtime_sig, Some((2, PlayerGender::Male, false)));
         assert_eq!(desk.run.seed, step1_seed);
     }
 }
