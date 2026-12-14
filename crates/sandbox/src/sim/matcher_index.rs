@@ -5,13 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::patch::{
-    PassSkillTarget, SchemaTier, SianimPatchConfig, SkillFeature, SkillSchema, SkillsLongMode,
+    HIDDEN_PATCH_SPECS, PassSkillTarget, SchemaTier, SianimPatchConfig, SkillFeature, SkillSchema, SkillsLongMode,
     builtin_vanilla_schema, hidden_patch_spec,
 };
 use crate::pose::{
     BALL_RADIUS, ContactWorldSi, SianimPoseSolver, eval_spline_scalar, eval_spline_vec2,
     native_vel_si, v_scale, v_sub,
 };
+use crate::sianim::action_pools::{BasePoolSizes, matcher_frame_limit};
 use crate::sianim::{
     AnimBankId, AnimCatalog, AnimGender, CatalogLoadStatus, DECODED_SPLINE_SLOTS, DecodedTrack,
     SchemaDef, builtin_vanilla_schema as sianim_builtin_vanilla_schema, decode_spline_track,
@@ -21,10 +22,40 @@ use crate::sianim::{
 pub use super::pcg32::ClipLabels;
 
 use super::matcher_features::{
-    ActionSet, MatcherEntry, MotionEvent, action_set_config, build_action_set, extract_features,
-    mirror_event,
+    ActionSet, CARRY_TO_ROOT_SPEED, EXIT_TO_ROOT_TURN, MatcherEntry, MotionEvent, action_set_config,
+    build_action_set, extract_features, mirror_event,
 };
-use super::pcg32::{Pcg32, round_dec, wrap_pi};
+use super::pcg32::{Pcg32, angle_diff, round_dec, wrap_pi};
+
+/// Scenario controls inferred from the highest-tier active contact of a clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipTriggerHint {
+    pub action_id: u32,
+    pub dribble_speed_mps: f32,
+    pub exit_angle_deg: f32,
+    pub ball_height_m: f32,
+}
+
+impl ClipTriggerHint {
+    /// Undo square-root speeds and incoming-ball yaw alignment. Keep slow flair and
+    /// rare approaches outside the forced-basic speed/turn gates in `run_skill_motion_match`.
+    fn from_entry(entry: &MatcherEntry) -> Self {
+        let f = &entry.feats;
+        let root_speed = (f[10].powi(2) + f[13].powi(2)) * 0.5;
+        let mut carry = (root_speed + f[1].powi(2)) * 0.5 / CARRY_TO_ROOT_SPEED;
+        let mut exit = angle_diff(f[2], f[4]).to_degrees() / EXIT_TO_ROOT_TURN;
+        if entry.action_id >= 5 {
+            if carry < 2.5 / 0.6 { exit = exit.clamp(-44.0, 44.0); }
+            carry = carry.max(if exit.abs() < 30.0 { 2.6 } else { 1.8 });
+        }
+        Self {
+            action_id: entry.action_id,
+            dribble_speed_mps: carry.clamp(1.5, 8.5) as f32,
+            exit_angle_deg: exit.clamp(-180.0, 180.0) as f32,
+            ball_height_m: f[0].clamp(0.11, 1.80) as f32,
+        }
+    }
+}
 
 /// Pre-indexed 16-D Motion-Matcher bank supporting both real `pack.cat` and synthetic fallback.
 pub struct MotionMatcherBank {
@@ -203,16 +234,44 @@ fn make_synthetic_pair(
     (make(false, ev), make(true, mev))
 }
 
+const SYNTHETIC_POOLS: BasePoolSizes = BasePoolSizes { kick: 14, rare: 8, lunge: 1 };
+
+/// Candidate shares in `HIDDEN_PATCH_SPECS` order, not query-dependent selection probabilities.
+/// Each unlocked move adds one contact (both mirrors) or one defender clip to its target pool.
+pub fn compute_hidden_move_pool_shares(
+    cfg: &SianimPatchConfig, catalog: Option<&AnimCatalog>,
+) -> [(u32, f32); 7] {
+    let live = catalog.filter(|c| c.status() == CatalogLoadStatus::Loaded);
+    let base = live.map_or(SYNTHETIC_POOLS, AnimCatalog::base_pool_sizes);
+    let targets: [(u32, u8); 7] = std::array::from_fn(|i| {
+        let spec = &HIDDEN_PATCH_SPECS[i];
+        let enabled = cfg.is_hidden_enabled(spec.id) && live.is_none_or(|cat| {
+            cat.clip_meta(spec.clip_key).is_some_and(|c| c.action_ids.len() >= usize::from(spec.sample_count))
+        });
+        (spec.id, if enabled { spec.target_action_id(cfg.pass_skill_target) } else { 0 })
+    });
+    targets.map(|(id, target)| {
+        let vanilla = match target {
+            1 => base.kick,
+            6 => base.rare,
+            30 => base.lunge.max(SYNTHETIC_POOLS.lunge),
+            _ => return (id, 0.0),
+        };
+        let extra = targets.iter().filter(|&&(_, action)| action == target).count();
+        (id, 100.0 / (vanilla + extra) as f32)
+    })
+}
+
 fn build_synthetic_bank(vanilla_schemas: BTreeMap<u32, SkillSchema>) -> MotionMatcherBank {
     let mut rng = Pcg32::new(0x51a4_2720_0000_0001, 0x9e37_79b9_7f4a_7c15);
     let mut base_entries: BTreeMap<u32, Vec<MatcherEntry>> = (1..=6).map(|a| (a, Vec::new())).collect();
     let specs: [(u32, u32, usize, (&str, &str, &str, &str, &str)); 6] = [
-        (1, 2800, 14, ("常規盤帶過人", "常规盘带过人", "Standard Dribble", "기본 드리블", "標準ドリブル")),
+        (1, 2800, SYNTHETIC_POOLS.kick, ("常規盤帶過人", "常规盘带过人", "Standard Dribble", "기본 드리블", "標準ドリブル")),
         (2, 3880, 6, ("插花腳傳中", "插花脚传中", "Rabona Cross", "라보나 크로스", "ラボーナクロス")),
         (3, 3970, 6, ("倒掛金鉤射門", "倒挂金钩射门", "Overhead Kick", "오버헤드킥", "オーバーヘッド")),
         (4, 5010, 16, ("基礎踩單車變向", "基础踩单车变向", "Basic Stepover", "기본 헛다리", "基本シザース")),
         (5, 5050, 14, ("華麗牛尾巴過人", "华丽牛尾巴过人", "Flair Elastico", "화려한 엘라스티코", "華麗エラシコ")),
-        (6, 5090, 8, ("彩虹過人", "彩虹过人", "Rainbow Flick", "레인보우 플릭", "レインボーフリック")),
+        (6, 5090, SYNTHETIC_POOLS.rare, ("彩虹過人", "彩虹过人", "Rainbow Flick", "레인보우 플릭", "レインボーフリック")),
     ];
     for (aid, base_id, count, (tw, cn, en, ko, ja)) in specs {
         let lbl = ClipLabels::new(tw, cn, en, ko, ja);
@@ -278,18 +337,9 @@ impl MotionMatcherBank {
 
         let mut base_entries: BTreeMap<u32, Vec<MatcherEntry>> = (1..=6).map(|a| (a, Vec::new())).collect();
         for c in cat.clips() {
-            if c.bank != AnimBankId::Pack { continue; }
-            if hidden_patch_spec(c.id as u32).is_some() { continue; }
-            if c.path.starts_with("male/contexts/") || c.path.starts_with("female/contexts/")
-                || c.path.starts_with("male/gestures/") || c.path.starts_with("female/gestures/")
-            { continue; }
-            let has_skill = c.action_ids.iter().any(|a| matches!(a, 2..=6));
-            let useful_kick1 = !has_skill && c.action_ids.contains(&1) && c.duration_sec <= 4.5
-                && (c.path.contains("/dribbling/") || c.path.contains("/kick/pass/move/")
-                    || c.path.contains("outstep") || c.path.contains("_heel_"));
-            if !has_skill && !useful_kick1 { continue; }
+            let Some(limit) = matcher_frame_limit(c) else { continue };
             for e in extract_clip_entries(&ctx, c.id, None, false) {
-                if e.action_id == 1 && !has_skill && e.frame > 180 { continue; }
+                if e.frame > limit { continue; }
                 if let Some(bucket) = base_entries.get_mut(&e.action_id) { bucket.push(e); }
             }
         }
@@ -322,6 +372,31 @@ impl MotionMatcherBank {
         self.base_entries.get(&action_id).map(Vec::len).unwrap_or(0)
     }
 
+    fn hidden_entries(&self, id: u32, cfg: &SianimPatchConfig) -> &[MatcherEntry] {
+        let mode = match id {
+            5130 => u8::from(cfg.skills_long_mode == SkillsLongMode::ModeA),
+            4716 => u8::from(cfg.pass_skill_target == PassSkillTarget::Kick),
+            _ => 0,
+        };
+        self.hidden_entries_by_key.get(&(id, mode)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Look up an active clip without rebuilding or cloning the tuned action sets.
+    pub fn clip_trigger_hint(&self, clip_id: u32, patch_cfg: &SianimPatchConfig) -> Option<ClipTriggerHint> {
+        let enabled = patch_cfg.is_hidden_enabled(clip_id);
+        if clip_id == 5253 {
+            return enabled.then_some(ClipTriggerHint {
+                action_id: 30, dribble_speed_mps: 5.5, exit_angle_deg: 0.0, ball_height_m: 0.12,
+            });
+        }
+        let extra = if enabled { self.hidden_entries(clip_id, patch_cfg) } else { &[] };
+        [6, 5, 4, 2, 3, 1].into_iter().find_map(|aid| {
+            self.base_entries.get(&aid)?.iter().find(|e| e.clip_id == clip_id)
+                .or_else(|| extra.iter().find(|e| e.action_id == aid))
+                .map(ClipTriggerHint::from_entry)
+        })
+    }
+
     /// Builds tuned action sets applying `SianimPatchConfig` schema overrides and unlocked hidden clips.
     pub fn build_tuned_sets(&self, patch_cfg: &SianimPatchConfig) -> BTreeMap<u32, ActionSet> {
         let mut schemas = self.vanilla_schemas.clone();
@@ -333,13 +408,8 @@ impl MotionMatcherBank {
         let mut seen = BTreeSet::new();
         for &id in &patch_cfg.enabled_hidden_ids {
             if !seen.insert(id) || id == 5253 { continue; }
-            let mk = match id {
-                5130 => u8::from(patch_cfg.skills_long_mode == SkillsLongMode::ModeA),
-                4716 => u8::from(patch_cfg.pass_skill_target == PassSkillTarget::Kick),
-                _ => 0,
-            };
-            if let Some(entries) = self.hidden_entries_by_key.get(&(id, mk)) {
-                for e in entries { extras.entry(e.action_id).or_default().push(e.clone()); }
+            for e in self.hidden_entries(id, patch_cfg) {
+                extras.entry(e.action_id).or_default().push(e.clone());
             }
         }
         build_sets_map(&self.base_entries, &schemas, &extras)

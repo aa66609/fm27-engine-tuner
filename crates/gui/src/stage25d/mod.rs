@@ -1,11 +1,10 @@
-//! Pure-GPUI 2.5D tactical pitch stage, 15 vector icons, and depth-sorted 25-joint mannequin renderer.
-
 #![allow(dead_code)]
 
 pub mod actor;
 pub mod camera;
 pub mod canvas;
 pub mod icons;
+mod icons_extra;
 pub mod pitch;
 
 pub use actor::{

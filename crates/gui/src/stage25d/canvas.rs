@@ -1,5 +1,3 @@
-//! Pure GPUI 2.5D stage canvases (`render_pod_canvas`, `render_solo_stage_canvas`) and unit tests.
-
 use super::actor::{
     KIT_VANILLA, StageActorView, StageBallView, StageChip, paint_ground_layer,
     paint_sorted_entities, paint_stacked_actor_chips,
@@ -39,6 +37,7 @@ pub struct StageDragState {
 #[derive(Debug, Clone)]
 pub struct PodStageView {
     pub id: SharedString,
+    pub full_bleed: bool,
     pub camera: StageCamera,
     pub danger_zone: DangerZone,
     pub actors: Vec<StageActorView>,
@@ -97,7 +96,29 @@ fn try_paint_stage3d(
     true
 }
 
-fn attach_stage_input(
+pub(super) fn paint_pod_content(
+    view: PodStageView,
+    slot_id: &str,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let basis = view.camera.basis();
+    let pctx = PaintCtx { basis: &basis, bounds, s: rem_scale(window) };
+    if try_paint_stage3d(window, cx, pctx, slot_id, view.stage3d, &view.actors, view.lang.font()) {
+        return;
+    }
+    let mut budget = PathBudget::new(view.path_budget_limit.clamp(60, 450));
+    let target_xz = [view.camera.target[0], view.camera.target[2]];
+    paint_pitch(window, pctx, target_xz, view.danger_zone, &mut budget);
+    if let Some(ov) = &view.overlays {
+        paint_tactical_overlays(window, cx, pctx, ov, &mut budget);
+    }
+    paint_ground_layer(window, pctx, &view.actors, view.ball.as_ref(), view.anim_time_sec, view.overlays.is_some(), &mut budget);
+    paint_sorted_entities(window, cx, pctx, &view.actors, view.ball.as_ref(), view.lang.font(), &mut budget);
+}
+
+pub(super) fn attach_stage_input(
     base: gpui::Stateful<gpui::Div>,
     drag: StageDragState,
     on_interact: Rc<dyn Fn(StageInteraction, &mut Window, &mut App)>,
@@ -143,7 +164,7 @@ fn attach_stage_input(
         })
 }
 
-fn render_overlay_chip(chip: &StageChip, mono: bool) -> gpui::Div {
+pub(super) fn render_overlay_chip(chip: &StageChip, mono: bool) -> gpui::Div {
     let bg = chip.bg.map(c).unwrap_or_else(|| ca(tok::STAGE_CHIP_A));
     div()
         .flex_none()
@@ -170,25 +191,14 @@ pub fn render_pod_canvas(
 ) -> AnyElement {
     let s = rem_scale(window);
     let (highlight, id) = (view.highlight_divergent, view.id.clone());
+    let full_bleed = view.full_bleed;
     let (badge_l, badge_r, footer) = (view.badge_left.clone(), view.badge_right.clone(), view.footer_chip.clone());
 
     let slot_id = id.clone();
     let stage_canvas = canvas(
         |bounds, _, _| bounds,
         move |_, bounds, window, cx| {
-            let basis = view.camera.basis();
-            let pctx = PaintCtx { basis: &basis, bounds, s: rem_scale(window) };
-            if try_paint_stage3d(window, cx, pctx, slot_id.as_ref(), view.stage3d, &view.actors, view.lang.font()) {
-                return;
-            }
-            let mut budget = PathBudget::new(view.path_budget_limit.clamp(60, 450));
-            let target_xz = [view.camera.target[0], view.camera.target[2]];
-            paint_pitch(window, pctx, target_xz, view.danger_zone, &mut budget);
-            if let Some(ov) = &view.overlays {
-                paint_tactical_overlays(window, cx, pctx, ov, &mut budget);
-            }
-            paint_ground_layer(window, pctx, &view.actors, view.ball.as_ref(), view.anim_time_sec, &mut budget);
-            paint_sorted_entities(window, cx, pctx, &view.actors, view.ball.as_ref(), view.lang.font(), &mut budget);
+            paint_pod_content(view, slot_id.as_ref(), bounds, window, cx);
         },
     )
     .size_full();
@@ -197,12 +207,12 @@ pub fn render_pod_canvas(
         .id(id)
         .relative()
         .flex_1()
-        .min_w(u(232.))
+        .min_w_0()
         .h_full()
-        .rounded(u(8.))
+        .when(!full_bleed, |d| d.rounded(u(8.)))
         .overflow_hidden()
         .bg(c(tok::BG))
-        .when(highlight, |d| {
+        .when(!full_bleed && highlight, |d| {
             d.border_2().border_color(c(tok::BOOST)).shadow(vec![BoxShadow {
                 color: c(tok::BOOST_SOFT),
                 offset: point(px(0.), px(0.)),
@@ -210,7 +220,7 @@ pub fn render_pod_canvas(
                 spread_radius: spx(3., s),
             }])
         })
-        .when(!highlight, |d| d.border_1().border_color(c(tok::LINE)));
+        .when(!full_bleed && !highlight, |d| d.border_1().border_color(c(tok::LINE)));
 
     attach_stage_input(shell, drag, on_interact)
         .child(stage_canvas)
@@ -224,7 +234,8 @@ pub fn render_pod_canvas(
             )
         })
         .when_some(footer, |d, chip| {
-            d.child(div().absolute().bottom(u(8.)).left(u(8.)).child(render_overlay_chip(&chip, false)))
+            let inset = if badge_l.is_none() { 88. } else { 8. };
+            d.child(div().absolute().bottom(u(inset)).left(u(10.)).child(render_overlay_chip(&chip, false)))
         })
         .into_any_element()
 }
@@ -253,7 +264,7 @@ pub fn render_solo_stage_canvas(
                 let dash = [px(5.0 * pctx.s), px(4.0 * pctx.s)];
                 stroke_polyline_3d(window, pctx, &trail3, 2.0 * pctx.s, Some(&dash), c(tok::GOLD), &mut budget);
             }
-            paint_ground_layer(window, pctx, &actors, view.ball.as_ref(), view.anim_time_sec, &mut budget);
+            paint_ground_layer(window, pctx, &actors, view.ball.as_ref(), view.anim_time_sec, true, &mut budget);
             paint_sorted_entities(window, cx, pctx, &actors, view.ball.as_ref(), view.lang.font(), &mut budget);
         },
     )
@@ -268,14 +279,12 @@ pub fn render_solo_stage_canvas(
 
     attach_stage_input(shell, drag, on_interact)
         .child(stage_canvas)
-        .when(tel_chip.is_some() || cnt_chip.is_some(), |d| {
-            d.child(
-                div()
-                    .absolute().top(u(8.)).left(u(8.))
-                    .flex().flex_col().items_start().gap(u(4.))
-                    .children(tel_chip.as_ref().map(|ch| render_overlay_chip(ch, true)))
-                    .children(cnt_chip.as_ref().map(|ch| render_overlay_chip(ch, true))),
-            )
+        .when_some(tel_chip, |d, chip| {
+            d.child(div().absolute().top(u(8.)).left(u(8.)).child(render_overlay_chip(&chip, true)))
+        })
+        .when_some(cnt_chip, |d, chip| {
+            d.child(div().absolute().top(u(72.)).left(px(0.)).right(px(0.)).flex().justify_center()
+                .child(render_overlay_chip(&chip, true)))
         })
         .into_any_element()
 }
@@ -296,7 +305,7 @@ pub fn render_ghost_mannequin_canvas(width_px: f32, height_px: f32, lang: Lang) 
                     let mut budget = PathBudget::new(220);
                     paint_pitch(window, pctx, [0.0, 0.0], DangerZone::Open, &mut budget);
                     let list = [actor.clone()];
-                    paint_ground_layer(window, pctx, &list, None, 0.0, &mut budget);
+                    paint_ground_layer(window, pctx, &list, None, 0.0, true, &mut budget);
                     paint_sorted_entities(window, cx, pctx, &list, None, lang.font(), &mut budget);
                 },
             )

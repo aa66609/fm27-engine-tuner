@@ -66,9 +66,10 @@ pub struct BallRender3d {
 }
 
 /// Tactical pitch-floor overlays rendered in true 3D depth on the turf.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct OverlayRender3d {
     pub show_pod_ring: bool,
+    pub show_actor_rings: bool,
     pub pod_accent_rgb: [f32; 3],
     pub danger_zone: DangerZone,
     pub attacker_xz: Option<[f32; 2]>,
@@ -77,6 +78,23 @@ pub struct OverlayRender3d {
     pub defenders_xz: Vec<[f32; 2]>,
     pub root_trail_xz: Vec<[f32; 2]>,
     pub flash_gate: Option<u8>,
+}
+
+impl Default for OverlayRender3d {
+    fn default() -> Self {
+        Self {
+            show_pod_ring: false,
+            show_actor_rings: true,
+            pod_accent_rgb: [0.0; 3],
+            danger_zone: DangerZone::Open,
+            attacker_xz: None,
+            exit_angle_deg: 0.0,
+            narrow_veto_active: false,
+            defenders_xz: Vec::new(),
+            root_trail_xz: Vec::new(),
+            flash_gate: None,
+        }
+    }
 }
 
 /// Complete single-frame render specification for `Stage3dEngine::render_frame`.

@@ -352,6 +352,7 @@ mod tests {
             OpenModal::AddMixSource,
             OpenModal::ZoomPopover,
             OpenModal::HeroDiscard(None),
+            OpenModal::SianimPrompt,
         ] {
             assert!(!modal.holds_settings(), "{modal:?}");
         }

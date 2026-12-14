@@ -1,5 +1,6 @@
 //! FM27 `27.2.0` `sianim` binary archive parser, motion catalog, and 5-language move dictionary.
 
+pub(crate) mod action_pools;
 pub mod bitreader;
 pub mod catalog;
 mod catalog_index;

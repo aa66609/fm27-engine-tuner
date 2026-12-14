@@ -1,5 +1,3 @@
-//! Fifteen crisp GPUI `PathBuilder` vector icons (zero color emoji).
-
 use crate::tokens::{c, rem_scale, u};
 use gpui::{AnyElement, Hsla, PathBuilder, Pixels, Point, Window, canvas, div, point, prelude::*, px};
 
@@ -21,10 +19,27 @@ pub enum IconKind {
     IconEqualizer,
     IconMirror,
     IconRootTrail,
+    IconSun,
+    IconMoon,
+    IconTheater,
+    IconFullscreen,
+    IconExitFullscreen,
+    IconCompass,
+    IconSliders,
+    IconLayers,
+    IconRepeat,
+    IconEye,
+    IconEyeOff,
+    IconChevronLeft,
+    IconChevronRight,
+    IconChevronDown,
+    IconPin,
+    IconFilm,
+    IconStar,
 }
 
-/// Complete list of all 15 vector icon variants for tests and galleries.
-pub const ALL_ICONS: [IconKind; 15] = [
+/// Complete list of all crisp vector icon variants for tests and galleries.
+pub const ALL_ICONS: [IconKind; 32] = [
     IconKind::IconPlay,
     IconKind::IconPause,
     IconKind::IconStepBack,
@@ -40,14 +55,31 @@ pub const ALL_ICONS: [IconKind; 15] = [
     IconKind::IconEqualizer,
     IconKind::IconMirror,
     IconKind::IconRootTrail,
+    IconKind::IconSun,
+    IconKind::IconMoon,
+    IconKind::IconTheater,
+    IconKind::IconFullscreen,
+    IconKind::IconExitFullscreen,
+    IconKind::IconCompass,
+    IconKind::IconSliders,
+    IconKind::IconLayers,
+    IconKind::IconRepeat,
+    IconKind::IconEye,
+    IconKind::IconEyeOff,
+    IconKind::IconChevronLeft,
+    IconKind::IconChevronRight,
+    IconKind::IconChevronDown,
+    IconKind::IconPin,
+    IconKind::IconFilm,
+    IconKind::IconStar,
 ];
 
-struct IconCtx {
-    ox: f32,
-    oy: f32,
-    sz: f32,
-    sw: f32,
-    color: Hsla,
+pub(super) struct IconCtx {
+    pub(super) ox: f32,
+    pub(super) oy: f32,
+    pub(super) sz: f32,
+    pub(super) sw: f32,
+    pub(super) color: Hsla,
 }
 
 impl IconCtx {
@@ -64,11 +96,11 @@ impl IconCtx {
         }
     }
 
-    fn pt(&self, nx: f32, ny: f32) -> Point<Pixels> {
+    pub(super) fn pt(&self, nx: f32, ny: f32) -> Point<Pixels> {
         point(px(self.ox + nx * self.sz), px(self.oy + ny * self.sz))
     }
 
-    fn paint_poly(&self, window: &mut Window, pts: &[(f32, f32)], fill: bool, closed: bool) {
+    pub(super) fn paint_poly(&self, window: &mut Window, pts: &[(f32, f32)], fill: bool, closed: bool) {
         let mut pb = if fill { PathBuilder::fill() } else { PathBuilder::stroke(px(self.sw)) };
         let mapped: Vec<Point<Pixels>> = pts.iter().map(|&(x, y)| self.pt(x, y)).collect();
         pb.add_polygon(&mapped, fill || closed);
@@ -77,11 +109,11 @@ impl IconCtx {
         }
     }
 
-    fn seg(&self, window: &mut Window, a: (f32, f32), b: (f32, f32)) {
+    pub(super) fn seg(&self, window: &mut Window, a: (f32, f32), b: (f32, f32)) {
         self.paint_poly(window, &[a, b], false, false);
     }
 
-    fn circle(&self, window: &mut Window, cx: f32, cy: f32, r: f32, fill: bool) {
+    pub(super) fn circle(&self, window: &mut Window, cx: f32, cy: f32, r: f32, fill: bool) {
         let rp = px(r * self.sz);
         let mut pb = if fill { PathBuilder::fill() } else { PathBuilder::stroke(px(self.sw)) };
         pb.move_to(self.pt(cx + r, cy));
@@ -95,7 +127,7 @@ impl IconCtx {
         }
     }
 
-    fn rect(&self, window: &mut Window, x: f32, y: f32, w: f32, h: f32, fill: bool) {
+    pub(super) fn rect(&self, window: &mut Window, x: f32, y: f32, w: f32, h: f32, fill: bool) {
         self.paint_poly(window, &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], fill, true);
     }
 }
@@ -220,7 +252,13 @@ fn paint_icon_ctx(ctx: &IconCtx, window: &mut Window, kind: IconKind) {
         IconKind::IconCrosshair | IconKind::IconReel | IconKind::IconShuffle | IconKind::IconSearch | IconKind::IconLock => {
             paint_workflow_icon(ctx, window, kind);
         }
-        _ => paint_domain_icon(ctx, window, kind),
+        IconKind::IconShield
+        | IconKind::IconBall
+        | IconKind::IconWarn
+        | IconKind::IconEqualizer
+        | IconKind::IconMirror
+        | IconKind::IconRootTrail => paint_domain_icon(ctx, window, kind),
+        _ => super::icons_extra::paint_extra_icon(ctx, window, kind),
     }
 }
 
@@ -258,12 +296,12 @@ fn wrap_icon_canvas(
         .into_any_element()
 }
 
-/// Renders any of the 15 crisp vector icons as a GPUI [`AnyElement`] colored by a `tok::*` hex RGB token.
+/// Renders a vector icon using a `tok::*` hex RGB token.
 pub fn icon_canvas(kind: IconKind, size_px: f32, color: u32) -> AnyElement {
     icon_canvas_hsla(kind, size_px, c(color))
 }
 
-/// Renders any of the 15 crisp vector icons as a GPUI [`AnyElement`] with an explicit [`Hsla`] color.
+/// Renders a vector icon with an explicit [`Hsla`] color.
 pub fn icon_canvas_hsla(kind: IconKind, size_px: f32, color: Hsla) -> AnyElement {
     wrap_icon_canvas(size_px, color, move |ctx, window| paint_icon_ctx(ctx, window, kind))
 }

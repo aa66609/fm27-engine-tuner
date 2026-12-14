@@ -161,7 +161,7 @@ impl Default for SandboxHeroEvalTarget {
 }
 
 /// Non-destructive temporary overrides layered over live workbench configs.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SandboxWhatIfOverrides {
     pub curve_preset: Option<BuiltinPreset>,
     pub levers_override: Option<LeverConfig>,

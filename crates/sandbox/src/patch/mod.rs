@@ -8,8 +8,9 @@ pub mod state;
 pub mod zip_bundle;
 
 pub use apply::{
-    ApplyReport, BackupManifest, PatchFault, RevertReport, apply_sianim_patches,
-    apply_sianim_patches_with_options, ensure_vanilla_backup, ensure_vanilla_backup_with_baseline,
+    ApplyReport, BackupManifest, PatchFault, RevertReport, apply_recommended_sianim_patches,
+    apply_recommended_sianim_patches_with_options, apply_sianim_patches, apply_sianim_patches_with_options,
+    ensure_vanilla_backup, ensure_vanilla_backup_with_baseline,
     revert_sianim_to_vanilla, revert_sianim_to_vanilla_with_options,
 };
 pub use diff::{
@@ -28,7 +29,8 @@ pub use specs::{
 pub use state::{
     BackupStatus, PackBaseline, ResolvedBytePatch, ResolvedHiddenClip, SchemaOverride,
     SianimDiskStatus, SianimPatchConfig, backup_dir, compute_bytes_sha256, compute_file_sha256,
-    inspect_backup_status, inspect_backup_status_with_baseline, inspect_sianim_disk_status,
+    inspect_backup_status, inspect_backup_status_with_baseline, inspect_live_sianim_patch,
+    inspect_live_sianim_patch_with_baseline, inspect_sianim_disk_status,
     inspect_sianim_disk_status_with_baseline, pack_cat_path, schemas_dir,
     schemas_numerically_differ, sianim_dir,
 };
@@ -177,6 +179,101 @@ mod tests {
         assert_eq!(rev.verified_pack_sha256, fx.vanilla_sha);
         assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), fx.vanilla_pack);
         assert_eq!(inspect_sianim_disk_status_with_baseline(fx.path(), &base), SianimDiskStatus::Vanilla2720);
+    }
+
+    #[test]
+    fn recommended_9999_preserves_installed_clip_and_rare_weights_with_empty_draft() {
+        let fx = MockInstall::new("keep_live");
+        let base = fx.baseline();
+        let mut installed = SianimPatchConfig { enabled_hidden_ids: vec![5098], ..Default::default() };
+        installed.rare.root_pos_dir_weight = Some(2.5);
+        installed.rare.feature_weights.insert(0, 1.25);
+        apply_sianim_patches_with_options(fx.path(), &installed, &base, PatchFault::None, Lang::En).unwrap();
+
+        let report = apply_recommended_sianim_patches_with_options(
+            fx.path(), &SianimPatchConfig::default(), false, true, &base, PatchFault::None, Lang::En,
+        ).unwrap();
+        assert_eq!(report.patched_clips, [5098]);
+        assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap()[4], 0x83);
+        let live = inspect_live_sianim_patch_with_baseline(fx.path(), &base).unwrap();
+        assert_eq!(live.rare.root_pos_dir_weight, Some(2.5));
+        assert_eq!(live.rare.feature_weights, installed.rare.feature_weights);
+        assert_eq!(live.rare.fallback_cost_threshold, Some(9999.0));
+    }
+
+    #[test]
+    fn recommended_9999_does_not_deploy_draft_clip_or_weights() {
+        let fx = MockInstall::new("ignore_draft");
+        let base = fx.baseline();
+        let mut draft = SianimPatchConfig { enabled_hidden_ids: vec![5098], ..Default::default() };
+        draft.rare.root_pos_dir_weight = Some(2.5);
+        let report = apply_recommended_sianim_patches_with_options(
+            fx.path(), &draft, false, true, &base, PatchFault::None, Lang::En,
+        ).unwrap();
+        assert!(report.patched_clips.is_empty());
+        assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), fx.vanilla_pack);
+        let live = inspect_live_sianim_patch_with_baseline(fx.path(), &base).unwrap();
+        assert_eq!(live.rare.root_pos_dir_weight, None);
+        assert_eq!(live.rare.fallback_cost_threshold, Some(9999.0));
+    }
+
+    #[test]
+    fn recommended_9999_only_raises_lower_thresholds() {
+        let mut cfg = SianimPatchConfig::default();
+        cfg.basic.fallback_cost_threshold = Some(12345.0);
+        cfg.flair.fallback_cost_threshold = Some(500.0);
+        cfg.apply_recommended(false, true);
+        assert_eq!(cfg.basic.fallback_cost_threshold, Some(12345.0));
+        assert_eq!(cfg.flair.fallback_cost_threshold, Some(9999.0));
+        assert_eq!(cfg.rare.fallback_cost_threshold, Some(9999.0));
+    }
+
+    #[test]
+    fn recommended_hidden_uses_draft_modes_only_for_new_clips() {
+        let fx = MockInstall::new("hidden_modes");
+        let pass = HiddenPatchSpec {
+            id: 4716,
+            default_patches: &[BytePatch { offset: 20, before: 0, after: 6, note: "rare" }],
+            alt_patches: &[BytePatch { offset: 20, before: 0, after: 1, note: "kick" }],
+            ..MOCK_SPECS[0]
+        };
+        let specs = [MOCK_SPECS[1], pass];
+        let base = PackBaseline { specs: &specs, ..fx.baseline() };
+        let draft = SianimPatchConfig {
+            skills_long_mode: SkillsLongMode::ModeA, pass_skill_target: PassSkillTarget::Kick, ..Default::default()
+        };
+        apply_recommended_sianim_patches_with_options(
+            fx.path(), &draft, true, false, &base, PatchFault::None, Lang::En,
+        ).unwrap();
+        let live = inspect_live_sianim_patch_with_baseline(fx.path(), &base).unwrap();
+        assert_eq!(live.enabled_hidden_ids, [5130, 4716]);
+        assert_eq!(live.skills_long_mode, SkillsLongMode::ModeA);
+        assert_eq!(live.pass_skill_target, PassSkillTarget::Kick);
+        let repeat = apply_recommended_sianim_patches_with_options(
+            fx.path(), &SianimPatchConfig::default(), true, false, &base, PatchFault::None, Lang::En,
+        ).unwrap();
+        assert_eq!(repeat.files_written, 0);
+    }
+
+    #[test]
+    fn recommendations_reject_reordered_or_missing_features_before_writing() {
+        let fx = MockInstall::new("feature_layout");
+        let base = fx.baseline();
+        ensure_vanilla_backup_with_baseline(fx.path(), &base, Lang::En).unwrap();
+        let path = schemas_dir(fx.path()).join(SchemaTier::Rare.file_name());
+        let mut missing = builtin_vanilla_schema(SchemaTier::Rare);
+        let mut reordered = missing.clone();
+        reordered.features.swap(0, 1);
+        missing.features.pop();
+        for schema in [reordered, missing] {
+            let raw = format_fm27_schema_json(&schema);
+            fs::write(&path, &raw).unwrap();
+            assert!(apply_recommended_sianim_patches_with_options(
+                fx.path(), &SianimPatchConfig::default(), true, true, &base, PatchFault::None, Lang::En,
+            ).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+            assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), fx.vanilla_pack);
+        }
     }
 
     #[test]

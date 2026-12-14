@@ -31,7 +31,7 @@ impl TunerApp {
             .px(u(1.5))
             .rounded(u(2.))
             .border_b_1()
-            .border_color(if active { c(tok::PRIMARY) } else { ca(0x176B4699) })
+            .border_color(if active { c(tok::PRIMARY) } else { ca(tok::PRIMARY_ANN_A) })
             .when(active, |d| d.bg(c(tok::PRIMARY_SOFT)).text_color(c(tok::PRIMARY)))
             .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(tok::INK)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

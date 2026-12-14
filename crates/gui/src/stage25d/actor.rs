@@ -140,13 +140,17 @@ fn paint_layer(window: &mut Window, segs: &[Seg], palette: &[Hsla], ow: Option<f
 }
 
 /// Paints Layer 1: ground shadows, role rings, Tuned breathing gold aura, ball ground shadow & ripple.
-pub(crate) fn paint_ground_layer(window: &mut Window, pctx: PaintCtx<'_>, actors: &[StageActorView], ball: Option<&StageBallView>, anim_time_sec: f32, budget: &mut PathBudget) {
+pub(crate) fn paint_ground_layer(
+    window: &mut Window, pctx: PaintCtx<'_>, actors: &[StageActorView], ball: Option<&StageBallView>,
+    anim_time_sec: f32, show_ring: bool, budget: &mut PathBudget,
+) {
     let pulse = 1.0 + 0.08 * (anim_time_sec * 1.2 * TAU).sin();
     for actor in actors {
         let p = actor.skeleton.joint(RenderJoint::Pelvis);
         let k = (1.0 - (actor.skeleton.pelvis_height - 0.85).clamp(0.0, 0.8) * 0.25).clamp(0.65, 1.0);
         paint_ground_ellipse(window, pctx, [p[0], 0.006, p[2]], [0.55 * k, 0.55 * k], None, ca(tok::TURF_SHADOW_A), budget);
         paint_ground_ellipse(window, pctx, [p[0], 0.008, p[2]], [0.32 * k, 0.32 * k], None, ca(tok::TURF_SHADOW_CORE_A), budget);
+        if !show_ring { continue; }
         paint_ground_ellipse(window, pctx, [p[0], 0.011, p[2]], [0.42, 0.42], Some(1.6 * pctx.s), c(actor.kit.ring), budget);
         if actor.kit.breathing_aura {
             paint_ground_ellipse(window, pctx, [p[0], 0.009, p[2]], [0.82 * pulse, 0.82 * pulse], None, ca(tok::AURA_OUTER_A), budget);

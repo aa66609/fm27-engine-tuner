@@ -6,8 +6,8 @@ pub use crate::patch::state::BackupManifest;
 use crate::patch::state::{
     BackupStatus, PackBaseline, SianimDiskStatus, SianimPatchConfig, backup_dir,
     compute_bytes_sha256, compute_file_sha256, inspect_backup_status_with_baseline,
-    inspect_sianim_disk_status_with_baseline, pack_cat_path, schemas_dir,
-    schemas_numerically_differ,
+    inspect_live_sianim_patch_with_baseline, inspect_sianim_disk_status_with_baseline,
+    pack_cat_path, schemas_dir, schemas_numerically_differ,
 };
 use anyhow::{Context, Result, bail};
 use fm27_tuner_core::Lang;
@@ -277,6 +277,29 @@ fn check_live_version_gate(fm27_dir: &Path, baseline: &PackBaseline<'_>, require
         SianimDiskStatus::PatchedByTuner { backup_valid: false, .. } if require_backup => bail!("{}", msg_backup_invalid(lang, "backup missing for patched sianim files")),
         SianimDiskStatus::Vanilla2720 | SianimDiskStatus::PatchedByTuner { .. } => Ok(()),
     }
+}
+
+/// Adds recommendations to installed settings, using draft modes only for newly enabled clips.
+pub fn apply_recommended_sianim_patches(
+    fm27_dir: &Path, draft: &SianimPatchConfig, enable_hidden: bool, enable_9999: bool, lang: Lang,
+) -> Result<ApplyReport> {
+    apply_recommended_sianim_patches_with_options(
+        fm27_dir, draft, enable_hidden, enable_9999, &PackBaseline::FM27_2720, PatchFault::None, lang,
+    )
+}
+
+pub fn apply_recommended_sianim_patches_with_options(
+    fm27_dir: &Path, draft: &SianimPatchConfig, enable_hidden: bool, enable_9999: bool,
+    baseline: &PackBaseline<'_>, fault: PatchFault, lang: Lang,
+) -> Result<ApplyReport> {
+    check_live_version_gate(fm27_dir, baseline, true, lang)?;
+    let mut disk_cfg = inspect_live_sianim_patch_with_baseline(fm27_dir, baseline)?;
+    if enable_hidden {
+        if !disk_cfg.is_hidden_enabled(5130) { disk_cfg.skills_long_mode = draft.skills_long_mode; }
+        if !disk_cfg.is_hidden_enabled(4716) { disk_cfg.pass_skill_target = draft.pass_skill_target; }
+    }
+    disk_cfg.apply_recommended_with(baseline.specs, enable_hidden, enable_9999);
+    apply_sianim_patches_with_options(fm27_dir, &disk_cfg, baseline, fault, lang)
 }
 
 /// Applies `sianim` schema overrides and hidden clip byte patches idempotently from vanilla baseline.

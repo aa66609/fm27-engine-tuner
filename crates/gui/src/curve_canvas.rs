@@ -268,7 +268,7 @@ pub fn render_engine_curve(data: EngineCurveData) -> impl IntoElement {
                 (1.5 * s).max(1.0),
                 3.0 * s,
                 3.0 * s,
-                ca(0x176B4699),
+                ca(tok::PRIMARY_ANN_A),
             );
             let anc_lbl = if anc_fm == 20 {
                 pick(

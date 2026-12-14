@@ -158,7 +158,7 @@ fn headless_wgpu_synthetic_render_reuses_and_resizes_targets() {
             flight_arc: vec![[0.0, 0.11, 0.0], [0.2, 0.65, 0.3], [0.35, 0.1112, 0.55]],
         }),
         overlay: OverlayRender3d {
-            show_pod_ring: true, pod_accent_rgb: [0.0086, 0.1470, 0.0612],
+            show_pod_ring: true, show_actor_rings: true, pod_accent_rgb: [0.0086, 0.1470, 0.0612],
             danger_zone: DangerZone::BoxEdgePocket, attacker_xz: Some([0.0, 0.0]),
             exit_angle_deg: 12.0, narrow_veto_active: false,
             defenders_xz: vec![[-1.4, 2.0]], root_trail_xz: vec![[0.0, -0.8], [0.0, 0.0]],
@@ -259,7 +259,7 @@ fn render_duel_frame(
             contact_world_xz: Some([-0.46, 0.24]), flight_arc: Vec::new(),
         }),
         overlay: OverlayRender3d {
-            show_pod_ring: true, pod_accent_rgb: [0.0086, 0.1470, 0.0612],
+            show_pod_ring: true, show_actor_rings: true, pod_accent_rgb: [0.0086, 0.1470, 0.0612],
             danger_zone: DangerZone::BoxEdgePocket, attacker_xz: Some([0.0, -0.4]),
             exit_angle_deg: 16.0, narrow_veto_active: false,
             defenders_xz: vec![[-1.25, 1.55], [1.45, 1.20]], root_trail_xz: Vec::new(), flash_gate: Some(3),

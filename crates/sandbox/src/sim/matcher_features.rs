@@ -280,7 +280,12 @@ pub fn build_action_set(
     }
 }
 
+pub(super) const CARRY_TO_ROOT_SPEED: f64 = 0.88;
+pub(super) const EXIT_TO_ROOT_TURN: f64 = 0.36;
+
 /// Synthesizes a realistic FM27 in-match 16-D query calibrated to `scenario`.
+/// A walking-pace ground reception with a long setup can use two touch windows
+/// and a driven release. Both pods use the same cadence roll, independent of patches.
 pub fn generate_match_query(
     rng: &mut Pcg32,
     scenario: &SandboxScenarioConfig,
@@ -297,10 +302,11 @@ pub fn generate_match_query(
     let is_tight = scenario.exit_angle_deg.abs() >= 45.0 || scenario.danger_zone == DangerZone::TouchlineTrap;
     let is_pocket = scenario.danger_zone == DangerZone::BoxEdgePocket;
 
-    let r_in = (carry * (if is_sprint { 0.92 } else { 0.88 }) + rng.next_normal() * 0.65).clamp(0.5, 8.2);
+    let speed_factor = if is_sprint { 0.92 } else { CARRY_TO_ROOT_SPEED };
+    let r_in = (carry * speed_factor + rng.next_normal() * 0.65).clamp(0.5, 8.2);
     let r_out = (r_in + (if is_sprint { 0.45 } else { 0.35 }) + rng.next_normal() * 0.7).clamp(0.6, 8.5);
     let r_in_d = wrap_pi(rng.next_normal() * if is_tight { 0.55 } else { 0.42 });
-    let r_out_d = wrap_pi(exit_rad * 0.36 + rng.next_normal() * if is_tight { 0.78 } else { 0.65 });
+    let r_out_d = wrap_pi(exit_rad * EXIT_TO_ROOT_TURN + rng.next_normal() * if is_tight { 0.78 } else { 0.65 });
     let b_in = (ball_in * (0.78 + rng.next_float() * 0.4) + rng.next_normal() * 0.45).clamp(0.1, 14.0);
     let b_in_d = wrap_pi(r_in_d + rng.next_normal() * if is_pocket { 0.75 } else { 0.55 });
     let b_out = (r_out * (if is_sprint { 1.42 } else { 1.3 }) + 1.0 + rng.next_normal() * 1.0).clamp(1.2, 15.0);
@@ -327,6 +333,11 @@ pub fn generate_match_query(
     };
     let p7 = if is_sprint && is_tight { 0.35 + rng.next_float() * 0.45 } else { 0.0 };
 
+    let (p6, b_out) = if carry <= 2.0 && ball_h <= 0.35 && p6 >= 2.0 * dt {
+        (2.0 * p6, (15.0 + b_out).min(24.0))
+    } else {
+        (p6, b_out)
+    };
     let (vix, viy) = d2(r_in_d, r_in);
     let (vox, voy) = d2(r_out_d, r_out);
     let (bix, biy) = d2(b_in_d, b_in);

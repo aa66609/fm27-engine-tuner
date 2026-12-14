@@ -77,10 +77,10 @@ fn sianim_file_row(name: &'static str, detail: String, active: bool, checked: bo
         .child(div().flex_1().min_w_0().text_size(u(11.)).line_height(u(15.5)).text_color(c(ink)).when(active && checked, |d| d.font_weight(FontWeight::SEMIBOLD)).child(shown))
 }
 
-fn render_checkbox(checked: bool, enabled: bool) -> Div {
+pub(crate) fn render_checkbox(checked: bool, enabled: bool) -> Div {
     div()
         .flex_none().w(u(15.)).h(u(15.)).rounded(u(4.)).border_1()
-        .border_color(c(if checked { tok::PRIMARY } else { tok::LINE_STRONG }))
+        .border_color(c(if checked { tok::PRIMARY } else { tok::SUBTLE }))
         .bg(c(if checked { tok::PRIMARY } else { tok::SURFACE }))
         .when(!enabled, |d| d.opacity(0.45))
         .flex().items_center().justify_center()

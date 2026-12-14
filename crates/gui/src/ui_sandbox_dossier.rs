@@ -1,15 +1,16 @@
-//! Sandbox (`Ctrl+4`) right dossier (`420/444px`): 5-Gate Causal Chain, side-by-side Pod cards,
-//! 10,000-trial paired comparison bars, Hero 4-tier ladder, 16-D cost breakdown, and Patch Diff tab.
-
 use crate::app::TunerApp;
-use crate::sandbox_desk::{CostViewMode, SandboxDossierTab};
-use crate::sandbox_text::{SandboxText, fill, text};
+use crate::sandbox_desk::{CostViewMode, SandboxDesk, SandboxDossierTab, SandboxPlaybackState};
+use crate::stage_text::{StageText, stext};
+use crate::ui_sandbox_drawers::share_meter;
+use crate::ui_tip::text_tip;
+use crate::ui_top_nav::format_thousands;
+use crate::sandbox_text::{SandboxText, fill, short_side_labels, text};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{card, card_title, note, tier_badge};
 use crate::ui_ws_switch::{dossier_frame_w, side_width};
 use fm27_sandbox::patch::build_schema_diffs;
 use fm27_sandbox::sianim::AnimTier;
-use fm27_sandbox::sim::{DecisionBranch, DecisionTrace, DivergenceGateChain, GateStatus, SimResult};
+use fm27_sandbox::sim::{DecisionBranch, DecisionTrace, DivergenceGateChain, GateStatus, SimBucketStats, SimResult};
 use fm27_tuner_core::Lang;
 use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, Window, div, prelude::*};
 
@@ -102,21 +103,23 @@ fn mc_row(label: &str, van: f64, tun: f64, mult: Option<f64>) -> Div {
                         .children(mult_str.map(|m| div().px(u(4.)).rounded(u(4.)).bg(c(tok::PRIMARY_SOFT)).text_color(c(tok::PRIMARY)).font_weight(FontWeight::BOLD).child(m))),
                 ),
         )
-        .child(div().w_full().h(u(4.)).rounded(u(999.)).bg(c(tok::TRACK)).overflow_hidden().child(div().h_full().w(gpui::relative(vw)).bg(c(tok::NERF))))
-        .child(div().w_full().h(u(4.)).rounded(u(999.)).bg(c(tok::TRACK)).overflow_hidden().child(div().h_full().w(gpui::relative(tw)).bg(c(tok::PRIMARY))))
+        .child(share_meter(vw, tok::NERF, 4.)).child(share_meter(tw, tok::PRIMARY, 4.))
 }
 
-/// Resolves the Tuned pod's primary contact timestamp shared by scrubber markers and Gate 4 jump.
 pub(crate) fn duel_primary_contact_sec(run: &crate::sandbox_desk::SandboxRunState) -> f64 {
-    run.duel_runtime
-        .as_deref()
-        .map(|r| r.primary_contact_sec(fm27_sandbox::sim::PodVariant::Tuned))
+    run.duel_runtime.as_deref().map(|r| r.primary_contact_sec(fm27_sandbox::sim::PodVariant::Tuned))
         .or_else(|| run.duel.as_ref().map(|d| d.tuned.tackle_contact_sec.unwrap_or(d.tuned.contact_sec)))
         .unwrap_or_else(|| run.duel_total_sec() * 0.45)
 }
 
+impl SandboxDesk {
+    pub(crate) fn seek_sandbox_gate(&mut self, index: u8) {
+        self.deck.overlays.reel_auto_playing = false;
+        self.playback.jump_to_gate_frame(index, duel_primary_contact_sec(&self.run), self.run.duel_total_sec());
+    }
+}
+
 impl TunerApp {
-    /// Renders the responsive Sandbox right dossier (`420px` or `444px`).
     pub(crate) fn render_sandbox_dossier(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let (sbx_w, _) = side_width(window);
@@ -142,7 +145,7 @@ impl TunerApp {
             })));
 
         let body = match tab {
-            SandboxDossierTab::Stats => self.render_stats_tab(cx),
+            SandboxDossierTab::Stats => self.render_narrow_stats(cx),
             SandboxDossierTab::Patch => self.render_sandbox_diff_tab(cx),
         };
         dossier_frame_w(sbx_w)
@@ -151,7 +154,90 @@ impl TunerApp {
             .into_any_element()
     }
 
-    fn render_stats_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_stats_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let run = &self.ws.sandbox.run;
+        let Some(sim) = run.sim_result.as_ref().filter(|_| !run.sim_busy) else {
+            return note(text(SandboxText::Computing, self.lang).to_owned(), tok::MUTED).into_any_element();
+        };
+        let duel = run.duel.as_ref();
+        let left = div().flex_1().min_w_0().flex().flex_col().gap(u(8.))
+            .children(duel.map(|d| self.gate_breakdown(&d.gate_chain, sim, cx)))
+            .when(run.is_synthetic(), |d| d.child(note(text(SandboxText::SyntheticBanner, self.lang).to_owned(), tok::MUTED)))
+            .child(self.render_mc_card(sim))
+            .children(duel.map(|d| self.render_cost16_card(&d.vanilla.trace, &d.tuned.trace, cx)))
+            .children(duel.map(|d| card().child(card_title(text(SandboxText::PodCardsTitle, self.lang).to_owned(), None))
+                .child(div().flex().gap(u(8.)).child(render_pod_trace_card(&d.vanilla.trace, false, d.divergent, self.lang))
+                    .child(render_pod_trace_card(&d.tuned.trace, true, d.divergent, self.lang)))));
+        let right = div().flex_none().w(u(264.)).flex().flex_col().gap(u(8.))
+            .child(self.stats_headline(sim)).child(self.render_hero_ladder_card(sim));
+        div().w_full().min_w(u(950.)).flex().gap(u(12.)).items_start().child(left).child(right).into_any_element()
+    }
+
+    fn gate_breakdown(&self, chain: &DivergenceGateChain, sim: &SimResult, cx: &mut Context<Self>) -> Div {
+        let lang = self.lang;
+        let value = |s: &str, ink| div().flex_1().min_w_0().truncate().text_color(c(ink)).child(s.to_owned());
+        let row = || div().flex().items_center().px(u(7.)).gap(u(7.)).text_size(u(10.5));
+        let vanilla = text(SandboxText::PodVanilla, lang);
+        let tuned = text(SandboxText::PodTuned, lang);
+        let header = row().font_weight(FontWeight::SEMIBOLD).text_color(c(tok::MUTED))
+            .child(div().w(u(150.)).child(text(SandboxText::ChainTitle, lang)))
+            .child(value(vanilla, tok::NERF_INK))
+            .child(value(tuned, tok::PRIMARY))
+            .child(div().w(u(152.)).child(format!("10k · {} %", text(SandboxText::DivergedChip, lang))))
+            .child(div().w(u(98.)).text_right().child(stext(StageText::FirstDivFlag, lang)));
+        card().gap(u(5.)).child(header).children(chain.gates.iter().enumerate().map(|(i, g)| {
+            let index = g.gate_index;
+            let share = sim.gate_diff_counts[i] as f32 / sim.trials.max(1) as f32;
+            let first = g.status == GateStatus::FirstDivergence;
+            let split = g.status != GateStatus::Match;
+            let tip = format!("{} · {}\n{vanilla}: {}\n{tuned}: {}\n{} / {}",
+                g.detail, g.rva, g.vanilla_value, g.tuned_value, sim.gate_diff_counts[i], sim.trials);
+            row().id(SharedString::from(format!("dr-gate-{index}"))).h(u(36.)).rounded(u(7.)).border_1()
+                .border_color(c(if split { tok::GOLD } else { tok::LINE })).when(first, |d| d.bg(c(tok::GOLD_SOFT)))
+                .cursor(CursorStyle::PointingHand).hover(|s| s.border_color(c(tok::PRIMARY)))
+                .tooltip(text_tip(tip, lang.font(), self.last_scale_out.effective_scale))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ws.sandbox.seek_sandbox_gate(index);
+                    cx.notify();
+                }))
+                .child(div().w(u(150.)).truncate().font_weight(FontWeight::BOLD).child(format!("G{index} · {}", g.title)))
+                .child(value(&g.vanilla_value, tok::NERF_INK)).child(value(&g.tuned_value, if split { tok::GOLD_INK } else { tok::PRIMARY }))
+                .child(div().w(u(152.)).flex().items_center().gap(u(5.))
+                    .child(div().flex_1().child(share_meter(share, tok::GOLD, 8.)))
+                    .child(div().font_family(FONT_MONO).child(format!("{:.1}%", share * 100.))))
+                .child(div().w(u(98.)).font_family(FONT_MONO).text_right().child(format_thousands(sim.first_gate_counts[i] as usize)))
+        })).child(note(stext(StageText::GateBarHint, lang).to_owned(), tok::MUTED))
+    }
+
+    fn stats_headline(&self, sim: &SimResult) -> Div {
+        let lang = self.lang;
+        let run = &self.ws.sandbox.run;
+        let count = |n: u32| format_thousands(n as usize);
+        let div_balls = count(sim.first_gate_counts.iter().sum());
+        let first = run.duel.as_ref().map_or_else(|| "—".to_owned(), |d| {
+            d.gate_chain.first_divergent_gate.map_or_else(|| stext(StageText::SameTrack5, lang).to_owned(), |g| {
+                let seconds = SandboxPlaybackState::gate_time_sec(run)[usize::from(g - 1)];
+                format!("G{g} · F{:.0}", (seconds * 60.).round())
+            })
+        });
+        let rates = |b: &SimBucketStats| format!("{:.1}% / {:.1}%", b.basic_pct + b.flair_pct + b.rare_pct, b.pass_escape_pct);
+        let kv = |key: &str, value: String, ink| div().flex().items_center().justify_between().gap(u(4.)).text_size(u(10.5))
+            .child(div().text_color(c(tok::MUTED)).child(key.to_owned()))
+            .child(div().font_family(FONT_MONO).font_weight(FontWeight::BOLD).text_color(c(ink)).child(value));
+        let [vanilla, tuned] = short_side_labels(lang);
+        let skills = self.t("花式 / 傳球", "花式 / 传球", "Skill / pass", "개인기 / 패스", "技巧 / パス");
+        card().gap(u(7.)).bg(c(tok::SURFACE_SUBTLE)).child(card_title(stext(StageText::DrawerTabStats, lang).to_owned(), None))
+            .child(div().font_family(FONT_MONO).font_weight(FontWeight::BOLD).text_size(u(24.)).text_color(c(tok::GOLD_INK))
+                .child(format!("{div_balls} / {}", count(sim.trials))))
+            .child(kv(text(SandboxText::DivergedChip, lang), format!("{:.2}%", sim.single_duel_divergence_pct), tok::GOLD_INK))
+            .child(kv(&format!("{vanilla} · {skills}"), rates(&sim.vanilla), tok::NERF_INK))
+            .child(kv(&format!("{tuned} · {skills}"), rates(&sim.tuned), tok::PRIMARY))
+            .child(kv(&format!("{tuned} · RARE"), count(sim.tuned_rare_count), tok::GOLD_INK))
+            .child(kv(&format!("{tuned} · #5098"), count(sim.tuned_5098_count), tok::ROLL_INK))
+            .child(kv(stext(StageText::FirstDivFlag, lang), first, tok::INK))
+    }
+
+    fn render_narrow_stats(&self, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let run = &self.ws.sandbox.run;
         let duel = run.duel.as_ref();
@@ -191,7 +277,7 @@ impl TunerApp {
                 let is_first = g.status == GateStatus::FirstDivergence;
                 let is_down = g.status == GateStatus::Downstream;
                 let (circ_bg, circ_fg, circ_bd) = match g.status {
-                    GateStatus::FirstDivergence => (tok::BOOST_INK, tok::SURFACE, tok::BOOST_INK),
+                    GateStatus::FirstDivergence => (tok::BOOST_INK, tok::PRIMARY_INK, tok::BOOST_INK),
                     GateStatus::Downstream => (tok::SURFACE, tok::BOOST_INK, tok::BOOST),
                     GateStatus::Match => (tok::FILL, tok::MUTED, tok::LINE),
                 };
@@ -211,9 +297,7 @@ impl TunerApp {
                             .when(is_first, |d| d.bg(c(tok::BOOST_SOFT)).border_1().border_color(c(tok::BOOST)).border_l_4())
                             .when(!is_first, |d| d.hover(|s| s.bg(c(tok::SURFACE_SUBTLE))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let total = this.ws.sandbox.run.duel_total_sec();
-                                let contact = duel_primary_contact_sec(&this.ws.sandbox.run);
-                                this.ws.sandbox.playback.jump_to_gate_frame(g_idx, contact, total);
+                                this.ws.sandbox.seek_sandbox_gate(g_idx);
                                 cx.spawn(async move |entity, cx| {
                                     cx.background_executor().timer(std::time::Duration::from_millis(1250)).await;
                                     let _ = entity.update(cx, |_, cx| cx.notify());
@@ -225,7 +309,7 @@ impl TunerApp {
                                 div().flex().items_center().gap(u(6.))
                                     .child(div().flex_none().w(u(18.)).h(u(18.)).rounded(u(999.)).bg(c(circ_bg)).border_1().border_color(c(circ_bd)).flex().items_center().justify_center().font_family(FONT_MONO).text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(c(circ_fg)).child(g_idx.to_string()))
                                     .child(div().flex_1().min_w_0().text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::INK)).child(g.title.clone()))
-                                    .when(is_first, |d| d.child(div().px(u(5.)).py(u(1.)).rounded(u(4.)).bg(c(tok::BOOST_INK)).text_size(u(9.5)).font_weight(FontWeight::BOLD).text_color(c(tok::SURFACE)).child(text(SandboxText::FirstDivBadge, lang))))
+                                    .when(is_first, |d| d.child(div().px(u(5.)).py(u(1.)).rounded(u(4.)).bg(c(tok::BOOST_INK)).text_size(u(9.5)).font_weight(FontWeight::BOLD).text_color(c(tok::PRIMARY_INK)).child(text(SandboxText::FirstDivBadge, lang))))
                                     .when(is_down, |d| d.child(div().px(u(5.)).py(u(1.)).rounded(u(4.)).bg(c(tok::BOOST_SOFT)).text_size(u(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::BOOST_INK)).child(text(SandboxText::DownstreamBadge, lang)))),
                             )
                             .child(
@@ -313,8 +397,8 @@ impl TunerApp {
                 };
                 div().flex().flex_col().gap(u(1.))
                     .child(div().flex().justify_between().text_size(u(10.)).child(div().text_color(c(tok::INK)).child(name)).child(div().font_family(FONT_MONO).text_color(c(tok::MUTED)).child(val_txt)))
-                    .when(show_v, |d| d.child(div().w_full().h(u(3.)).rounded(u(999.)).bg(c(tok::TRACK)).overflow_hidden().child(div().h_full().w(gpui::relative((vc / max_c) as f32)).bg(c(tok::NERF)))))
-                    .when(show_t, |d| d.child(div().w_full().h(u(3.)).rounded(u(999.)).bg(c(tok::TRACK)).overflow_hidden().child(div().h_full().w(gpui::relative((tc / max_c) as f32)).bg(c(tok::PRIMARY)))))
+                    .when(show_v, |d| d.child(share_meter((vc / max_c) as f32, tok::NERF, 3.)))
+                    .when(show_t, |d| d.child(share_meter((tc / max_c) as f32, tok::PRIMARY, 3.)))
             }))
     }
 }

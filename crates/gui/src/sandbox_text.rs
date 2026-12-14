@@ -1,5 +1,3 @@
-//! 5-language copy and template helpers for the Sandbox workspace (`Ctrl+4`).
-
 #[path = "sandbox_text_more.rs"]
 mod more;
 
@@ -175,7 +173,7 @@ const TABLE: [[&str; 5]; 62] = [
     ["場地危險區", "场地危险区", "Pitch Zone", "경기장 구역", "ピッチ区域"],
     ["降級成本門檻", "降级成本阈值", "Fallback Threshold", "강등 비용 임계값", "降格コスト閾値"],
     ["根位移方向權重", "根位移方向权重", "Root Pos Dir", "루트 방향 가중치", "ルート方向重み"],
-    ["原版 {v}", "原版 {v}", "Vanilla {v}", "기본 {v}", "標準 {v}"],
+    ["原版 {v}", "原版 {v}", "Vanilla {v}", "순정 {v}", "標準 {v}"],
     ["還原原版權重", "恢复原版权重", "Reset Weights", "기본 가중치 복원", "標準重みに戻す"],
     ["同步設門檻 9999", "同步设阈值 9999", "Set Threshold 9999", "임계값 9999로 상향", "閾値を9999へ引上げ"],
     ["在動作庫預覽", "在动作库预览", "Preview in Move Library", "동작 라이브러리에서 미리보기", "動作ライブラリで再生"],
@@ -188,7 +186,7 @@ const TABLE: [[&str; 5]; 62] = [
     ["分歧", "分歧", "Diverged", "분기", "分岐"],
     ["一致", "一致", "Matched", "일치", "一致"],
     ["找分歧種子 →", "找分歧种子 →", "Find divergent →", "분기 시드 찾기 →", "分岐シード検索 →"],
-    ["原版 FM27", "原版 FM27", "Vanilla FM27", "기본 FM27", "標準 FM27"],
+    ["原版 FM27", "原版 FM27", "Vanilla FM27", "순정 FM27", "標準 FM27"],
     ["調參後", "调参后", "Tuned", "튜닝 적용", "調整後"],
     ["視窗過窄，已切換單視角", "窗口过窄，已切换单视角", "Narrow viewport: focused on Tuned pod", "창이 좁아 튜닝 단일 뷰로 전환됨", "幅が狭いため調整側単一表示に切替"],
     [
@@ -199,7 +197,7 @@ const TABLE: [[&str; 5]; 62] = [
         "ドラッグ回転・ホイール拡縮・ダブルクリック初期化",
     ],
     ["雙視角", "双视角", "Dual", "양측", "両視点"],
-    ["原版", "原版", "Vanilla", "기본", "標準"],
+    ["原版", "原版", "Vanilla", "순정", "標準"],
     ["調參", "调参", "Tuned", "튜닝", "調整"],
     ["轉播", "转播", "Broadcast", "중계", "中継"],
     ["特寫", "特写", "Close-up", "클로즈업", "近接"],
@@ -216,6 +214,10 @@ pub fn text(key: SandboxText, lang: Lang) -> &'static str {
     } else {
         more::TABLE[idx - TABLE.len()][lang as usize]
     }
+}
+
+pub(crate) fn short_side_labels(lang: Lang) -> [&'static str; 2] {
+    [SandboxText::FocusLeft, SandboxText::FocusRight].map(|key| text(key, lang))
 }
 
 /// Substitutes named `{placeholder}` arguments into a localized Sandbox template.

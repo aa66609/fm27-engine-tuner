@@ -1,5 +1,6 @@
 //! Read-only FM27 `sianim` archive catalog facade, search index, and on-demand clip decoder.
 
+use super::action_pools::BasePoolSizes;
 use super::bitreader::{
     CatRecord, DECODED_SPLINE_SLOTS, TrackEntry, decode_track, pack_record_slice,
     read_record_track_table, slice_spline_track,
@@ -36,6 +37,7 @@ struct CatalogInner {
     clip_idx_by_key: HashMap<String, usize>,
     categories: Vec<AnimCategorySummary>,
     pack_count: usize,
+    base_pools: BasePoolSizes,
     locomotion_count: usize,
     hidden_count: usize,
 }
@@ -149,9 +151,10 @@ impl AnimCatalog {
         let mut banks = BTreeMap::new();
         let mut clips = Vec::new();
         let (mut pack_count, mut hidden_count) = (0usize, 0usize);
+        let mut base_pools = BasePoolSizes::default();
         let status = match fs::read(anim_dir.join("pack.cat"))
             .ok()
-            .and_then(|b| index_pack_bank(b, &node_hash_to_name, &mut clips).ok())
+            .and_then(|b| index_pack_bank(b, &node_hash_to_name, &mut clips, &mut base_pools).ok())
         {
             Some((storage, pc, hc)) => {
                 banks.insert(AnimBankId::Pack, storage);
@@ -175,7 +178,7 @@ impl AnimCatalog {
             inner: CatalogInner {
                 sianim_dir: sianim_dir.to_path_buf(), status, banks, node_hash_to_name,
                 male_skeleton, female_skeleton, vanilla_schemas, clips, clip_idx_by_key,
-                categories, pack_count, locomotion_count, hidden_count,
+                categories, pack_count, base_pools, locomotion_count, hidden_count,
             },
         }
     }
@@ -187,6 +190,7 @@ impl AnimCatalog {
                 node_hash_to_name: HashMap::new(), male_skeleton: None, female_skeleton: None,
                 vanilla_schemas, clips: Vec::new(), clip_idx_by_key: HashMap::new(),
                 categories: summarize_categories(&[]), pack_count: 0, locomotion_count: 0, hidden_count: 0,
+                base_pools: BasePoolSizes::default(),
             },
         }
     }
@@ -215,6 +219,8 @@ impl AnimCatalog {
     pub fn clip_meta(&self, key: &str) -> Option<&AnimClipMeta> {
         self.inner.clip_idx_by_key.get(key).map(|&idx| &self.inner.clips[idx])
     }
+
+    pub(crate) fn base_pool_sizes(&self) -> BasePoolSizes { self.inner.base_pools }
 
     /// Number of indexed `pack.cat` clips.
     pub fn pack_count(&self) -> usize {

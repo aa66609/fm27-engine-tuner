@@ -1,8 +1,8 @@
-//! Sandbox (`Ctrl+4`) `sianim` Patch Diff dossier tab plus left-rail Weights & Hidden Clips accordions.
-
 use crate::app::TunerApp;
 use crate::sandbox_text::{SandboxText, fill, text};
 use crate::stage25d::{IconKind, icon_canvas};
+use crate::stage_text::{StageText, stext};
+use crate::ui_sandbox_drawers::share_meter;
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{StatusChipKind, card, card_title, note, status_chip, status_chip_with_icon};
 use crate::ui_sandbox_rail::sandbox_pill_btn;
@@ -19,7 +19,6 @@ fn tiny_chip(id: &str, label: impl Into<SharedString>, active: bool, on_click: i
 }
 
 impl TunerApp {
-    /// Renders the right-dossier `Anim Patch` tab (disk status, schema diffs, `pack.cat` table, revert).
     pub(crate) fn render_sandbox_diff_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let disk = self.ws.anim.disk_status().clone();
@@ -79,7 +78,7 @@ impl TunerApp {
                 ).child(
                     div().p(u(6.)).rounded(u(6.)).bg(c(tok::CODE_BG)).border_1().border_color(c(tok::LINE))
                         .flex().flex_col().gap(u(1.)).overflow_hidden()
-                        .children(df.lines.into_iter().take(24).map(|ln| {
+                        .children(df.lines.into_iter().map(|ln| {
                             let (bg, fg, pfx) = match ln.kind {
                                 DiffLineKind::Added => (Some(tok::PRIMARY_SOFT), tok::PRIMARY, "+"),
                                 DiffLineKind::Removed => (Some(tok::ERR_SOFT), tok::ERR, "-"),
@@ -127,7 +126,6 @@ impl TunerApp {
         self.sandbox_refresh_all(cx);
     }
 
-    /// Renders Accordion 3 (schema weights + Renormalization Paradox banner).
     pub(crate) fn render_sandbox_weights_acc(&self, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let paradox = detect_renorm_paradox(&self.ws.sianim_patch);
@@ -213,68 +211,65 @@ impl TunerApp {
             })))
     }
 
-    /// Renders Accordion 4 (`pack.cat` 7 unlockable hidden clips + `▶` AnimLib preview jump).
     pub(crate) fn render_sandbox_hidden_acc(&self, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
-        div()
-            .px(u(8.)).pb(u(8.)).flex().flex_col().gap(u(5.))
-            .children(HIDDEN_PATCH_SPECS.iter().map(|spec| {
-                let on = self.ws.sianim_patch.is_hidden_enabled(spec.id);
-                let cid = spec.id;
-                let long_idx = usize::from(self.ws.sianim_patch.skills_long_mode == SkillsLongMode::ModeA);
-                let pass_idx = usize::from(self.ws.sianim_patch.pass_skill_target == PassSkillTarget::Kick);
-                div().p(u(6.)).rounded(u(7.)).bg(c(if on { tok::ROLL_SOFT } else { tok::SURFACE }))
-                    .border_1().border_color(c(if on { tok::ROLL } else { tok::LINE }))
-                    .flex().flex_col().gap(u(4.))
-                    .child(
-                        div().flex().items_center().gap(u(6.))
-                            .child(
-                                div().id(SharedString::from(format!("sbx-hid-chk-{cid}")))
-                                    .flex_1().min_w_0().flex().items_center().gap(u(6.)).cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ws.sianim_patch.toggle_hidden(cid);
-                                        this.persist_sianim_patch_config();
-                                        this.sandbox_refresh_all(cx);
-                                    }))
-                                    .child(
-                                        div().flex_none().w(u(14.)).h(u(14.)).rounded(u(4.)).border_1()
-                                            .border_color(c(if on { tok::ROLL } else { tok::LINE_STRONG }))
-                                            .bg(c(if on { tok::ROLL } else { tok::SURFACE }))
-                                            .flex().items_center().justify_center()
-                                            .text_size(u(10.)).text_color(c(tok::SURFACE))
-                                            .child(if on { "✓" } else { "" }),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().flex().flex_col()
-                                            .child(div().text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::INK)).child(spec.label(lang)))
-                                            .child(div().font_family(FONT_MONO).text_size(u(9.5)).text_color(c(tok::MUTED)).child(format!("#{} · {}", spec.id, spec.target_action_label(self.ws.sianim_patch.pass_skill_target)))),
-                                    ),
-                            )
-                            .child(
-                                div().id(SharedString::from(format!("sbx-hid-play-{cid}")))
-                                    .flex_none().w(u(22.)).h(u(22.)).rounded(u(5.))
-                                    .bg(c(tok::SURFACE)).border_1().border_color(c(tok::LINE_STRONG))
-                                    .hover(|s| s.border_color(c(tok::PRIMARY)))
-                                    .flex().items_center().justify_center().cursor(CursorStyle::PointingHand)
-                                    .tooltip(text_tip(text(SandboxText::PreviewInAnimLib, lang).to_owned(), lang.font(), self.last_scale_out.effective_scale))
-                                    .on_click(cx.listener(move |this, _, _, cx| { this.open_anim_clip_by_id(cid, cx); }))
-                                    .child(icon_canvas(IconKind::IconPlay, 10., tok::PRIMARY)),
-                            ),
-                    )
-                    .when(cid == 5130, |d| {
-                        d.child(self.render_seg_control("sbx-long-mode", &[SharedString::from("Mode B"), SharedString::from("Mode A")], long_idx, 24., |this, i, _, cx| {
-                            this.ws.sianim_patch.skills_long_mode = if i == 0 { SkillsLongMode::ModeB } else { SkillsLongMode::ModeA };
-                            this.persist_sianim_patch_config();
-                            this.sandbox_refresh_all(cx);
-                        }, cx))
-                    })
-                    .when(cid == 4716, |d| {
-                        d.child(self.render_seg_control("sbx-pass-tgt", &[SharedString::from("6:RARE"), SharedString::from("1:KICK")], pass_idx, 24., |this, i, _, cx| {
-                            this.ws.sianim_patch.pass_skill_target = if i == 0 { PassSkillTarget::KickSkillRare } else { PassSkillTarget::Kick };
-                            this.persist_sianim_patch_config();
-                            this.sandbox_refresh_all(cx);
-                        }, cx))
-                    })
+        let patch = &self.ws.sianim_patch;
+        let shares = fm27_sandbox::compute_hidden_move_pool_shares(patch, self.ws.anim.catalog().or(self.ws.sandbox.run.catalog.as_deref()));
+        let long_labels = [StageText::Unlock5130ModeB, StageText::Unlock5130ModeA].map(|k| SharedString::from(stext(k, lang)));
+        let pass_labels = [StageText::Unlock4716Target6, StageText::Unlock4716Target1].map(|k| SharedString::from(stext(k, lang)));
+        let long_idx = usize::from(patch.skills_long_mode == SkillsLongMode::ModeA);
+        let pass_idx = usize::from(patch.pass_skill_target == PassSkillTarget::Kick);
+        let wide = self.ws.sandbox.deck.overlays.drawer.is_some();
+        div().px(u(6.)).pb(u(8.)).flex().flex_col().gap(u(4.))
+            .child(card_title(text(SandboxText::AccHidden, lang).to_owned(), Some(stext(StageText::RarePoolWeight, lang).to_owned())))
+            .children(HIDDEN_PATCH_SPECS.iter().zip(shares).map(|(spec, (cid, share))| {
+                let on = patch.is_hidden_enabled(cid);
+                let bytes = spec.patches_for(patch.skills_long_mode, patch.pass_skill_target);
+                let change = bytes.first().map_or_else(String::new, |p| format!("{:02X}→{:02X} · {} B", p.before, p.after, bytes.len()));
+                let action = spec.target_action_label(patch.pass_skill_target);
+                let toggle = div().id(SharedString::from(format!("sbx-hid-chk-{cid}")))
+                    .when(wide, |d| d.flex_1()).min_w_0().flex().items_center().gap(u(7.)).cursor(CursorStyle::PointingHand)
+                    .tooltip(text_tip(format!("{} · {action}\n{}", spec.label(lang), spec.note(lang)), lang.font(), self.last_scale_out.effective_scale))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ws.sianim_patch.toggle_hidden(cid);
+                        this.persist_sianim_patch_config();
+                        this.sandbox_refresh_all(cx);
+                    }))
+                    .child(div().flex_none().w(u(30.)).h(u(17.)).rounded(u(999.)).p(u(2.)).flex()
+                        .bg(c(if on { tok::ROLL } else { tok::LINE_STRONG })).when(on, |d| d.justify_end())
+                        .child(div().w(u(13.)).h(u(13.)).rounded(u(999.)).bg(c(tok::SURFACE))))
+                    .child(div().flex_1().min_w_0().flex().flex_col()
+                        .child(div().truncate().text_size(u(11.)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(tok::ROLL_INK)).child(format!("#{cid}  {}", spec.label(lang))))
+                        .child(div().truncate().font_family(FONT_MONO).text_size(u(9.5)).text_color(c(tok::MUTED)).child(action)));
+                let meter = div().when(wide, |d| d.w(u(132.))).flex().flex_col().gap(u(2.))
+                    .child(div().flex().items_center().gap(u(6.))
+                        .child(div().flex_1().child(share_meter(share / 100., tok::ROLL, 7.)))
+                        .child(div().font_family(FONT_MONO).text_size(u(10.5)).text_color(c(tok::ROLL_INK)).child(format!("{share:.1}%"))))
+                    .child(div().font_family(FONT_MONO).text_size(u(9.5)).text_color(c(tok::MUTED)).child(change));
+                let options = match cid {
+                    5130 => Some(self.render_seg_control("sbx-long-mode", &long_labels, long_idx, 24., |this, i, _, cx| {
+                        this.ws.sianim_patch.skills_long_mode = if i == 0 { SkillsLongMode::ModeB } else { SkillsLongMode::ModeA };
+                        this.persist_sianim_patch_config();
+                        this.sandbox_refresh_all(cx);
+                    }, cx)),
+                    4716 => Some(self.render_seg_control("sbx-pass-tgt", &pass_labels, pass_idx, 24., |this, i, _, cx| {
+                        this.ws.sianim_patch.pass_skill_target = if i == 0 { PassSkillTarget::KickSkillRare } else { PassSkillTarget::Kick };
+                        this.persist_sianim_patch_config();
+                        this.sandbox_refresh_all(cx);
+                    }, cx)),
+                    _ => None,
+                };
+                let preview = div().id(SharedString::from(format!("sbx-hid-play-{cid}")))
+                    .flex_none().px(u(6.)).h(u(23.)).rounded(u(5.)).bg(c(tok::SURFACE)).border_1().border_color(c(tok::LINE_STRONG))
+                    .hover(|s| s.border_color(c(tok::ROLL))).flex().items_center().justify_center().gap(u(4.)).cursor(CursorStyle::PointingHand)
+                    .tooltip(text_tip(text(SandboxText::PreviewInAnimLib, lang).to_owned(), lang.font(), self.last_scale_out.effective_scale))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_anim_clip_by_id(cid, cx)))
+                    .child(icon_canvas(IconKind::IconPlay, 11., tok::ROLL)).text_size(u(10.5)).child(stext(StageText::MoveLibPreview, lang));
+                div().px(u(7.)).py(u(3.)).rounded(u(7.)).bg(c(if on { tok::ROLL_SOFT } else { tok::SURFACE }))
+                    .border_1().border_color(c(if on { tok::ROLL } else { tok::LINE })).flex().gap(u(7.))
+                    .when(wide, |d| d.items_center()).when(!wide, |d| d.flex_col())
+                    .child(toggle).child(meter).children(options.map(|o| div().when(wide, |d| d.w(u(214.))).child(o))).child(preview)
             }))
     }
 }

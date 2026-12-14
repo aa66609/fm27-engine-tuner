@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::patch::hidden_patch_spec;
+use crate::sianim::action_pools::is_base_lunge;
 use crate::sianim::{AnimBankId, AnimCatalog, AnimClipMeta, AnimGender, CatalogLoadStatus};
 
 pub use super::choreography_kinematics::{ClipKinematics, ClipRef, LocoClipEntry};
@@ -155,7 +156,7 @@ impl ChoreographyPools {
         set_non_empty(&mut pools.beaten_dummy, filter_pack_clips(cat, |c| m_only(c) && c.action_ids.contains(&28) && c.path.to_lowercase().contains("lunge") && c.duration_sec <= 2.5));
         set_non_empty(&mut pools.tackle_stand, filter_pack_clips(cat, |c| { let p = c.path.to_lowercase(); m_only(c) && c.action_ids.contains(&28) && p.contains("/tackle/") && !p.contains("lunge") && c.duration_sec <= 3.1 }));
         set_non_empty(&mut pools.tackle_slide, filter_pack_clips(cat, |c| m_only(c) && c.action_ids.contains(&29) && c.path.to_lowercase().contains("/tackle/") && !c.name.to_lowercase().contains("gk_") && c.duration_sec <= 3.6));
-        set_non_empty(&mut pools.tackle_lunge, filter_pack_clips(cat, |c| m_only(c) && c.action_ids.contains(&30) && c.duration_sec <= 4.0));
+        set_non_empty(&mut pools.tackle_lunge, filter_pack_clips(cat, is_base_lunge));
         set_non_empty(&mut pools.shirt_pull_31, filter_pack_clips(cat, |c| m_only(c) && c.action_ids.contains(&31)));
         set_non_empty(&mut pools.push_32, filter_pack_clips(cat, |c| m_only(c) && c.action_ids.contains(&32)));
         if let Some(m) = cat.clip_meta("pack:5253") { pools.hidden_lunge_5253 = Some(clip_ref_from_meta(m)); }
@@ -227,10 +228,9 @@ impl ChoreographyPools {
         })
     }
 
-    /// Selects an attacker clip for non-skill or dispossessed branches.
-    pub fn pick_attacker_clip(&self, branch: DecisionBranch, foul: Option<FoulKind>, gender: PlayerGender, rng: &mut Pcg32) -> ClipRef {
+    fn attacker_pool(&self, branch: DecisionBranch, foul: Option<FoulKind>, gender: PlayerGender) -> &[ClipRef] {
         let f = gender == PlayerGender::Female;
-        let pool = match branch {
+        match branch {
             DecisionBranch::Rabona => &self.rabona,
             DecisionBranch::Overhead => if f { &self.overhead_f } else { &self.overhead_m },
             DecisionBranch::Trivela => if f { &self.trivela_f } else { &self.trivela_m },
@@ -245,7 +245,17 @@ impl ChoreographyPools {
                 _ => &self.get_tackled_33,
             },
             _ => if f { &self.dribble_f } else { &self.dribble_m },
-        };
+        }
+    }
+
+    /// Checks the attacker pool used for this branch and gender without a foul override.
+    pub fn contains_branch_clip(&self, branch: DecisionBranch, gender: PlayerGender, clip_id: u32) -> bool {
+        self.attacker_pool(branch, None, gender).iter().any(|clip| clip.id == clip_id)
+    }
+
+    /// Selects an attacker clip for non-skill or dispossessed branches.
+    pub fn pick_attacker_clip(&self, branch: DecisionBranch, foul: Option<FoulKind>, gender: PlayerGender, rng: &mut Pcg32) -> ClipRef {
+        let pool = self.attacker_pool(branch, foul, gender);
         pool[rng.bound(pool.len() as u32) as usize].clone()
     }
 

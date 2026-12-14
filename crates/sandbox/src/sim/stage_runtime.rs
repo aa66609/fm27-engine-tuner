@@ -68,9 +68,19 @@ impl ResolvedDuelRuntime {
         clips: &HashMap<String, Arc<AnimClipData>>,
         solver: Option<&SianimPoseSolver>,
     ) -> Self {
+        Self::build_with_solvers(duel, clips, solver, solver)
+    }
+
+    /// Runs Passes 1–4 using independent Vanilla and Tuned skeleton solvers (for cross-gender Dual-Player PK).
+    pub fn build_with_solvers(
+        duel: &DuelPayload,
+        clips: &HashMap<String, Arc<AnimClipData>>,
+        van_solver: Option<&SianimPoseSolver>,
+        tun_solver: Option<&SianimPoseSolver>,
+    ) -> Self {
         let total_sec = duel.total_sec.max(0.1);
-        let vanilla = build_pod_runtime(&duel.vanilla, total_sec, clips, solver);
-        let tuned = build_pod_runtime(&duel.tuned, total_sec, clips, solver);
+        let vanilla = build_pod_runtime(&duel.vanilla, total_sec, clips, van_solver);
+        let tuned = build_pod_runtime(&duel.tuned, total_sec, clips, tun_solver);
         Self { total_sec, vanilla, tuned }
     }
 

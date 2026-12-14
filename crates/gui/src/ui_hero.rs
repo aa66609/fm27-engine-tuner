@@ -305,7 +305,9 @@ impl TunerApp {
                             .hover(|s| s.text_color(c(tok::INK)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_active_edit_buffer();
+                                let prev_mode = this.ws.hero.config().map(|cfg| cfg.mode);
                                 if let Some(job) = this.ws.hero.plan_set_mode(mode) {
+                                    this.sianim_prompt.pending_hero_trigger = prev_mode != Some(HeroMode::On) && mode == HeroMode::On;
                                     this.run_hero_op(job, cx);
                                 }
                                 cx.notify();

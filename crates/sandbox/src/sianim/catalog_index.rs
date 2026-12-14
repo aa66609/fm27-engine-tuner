@@ -1,5 +1,6 @@
 //! Indexing helpers for `pack.cat`, locomotion banks, skeletons, and category summaries.
 
+use super::action_pools::BasePoolSizes;
 use super::bitreader::{CatRecord, decode_track, fnv1a32_hi, parse_cat_records, read_record_track_table};
 use super::loco_amd::{AmdClipInfo, FrameRange, LocoWindow, parse_amd_clip_info};
 use super::locomotion::pick_locomotion_windows;
@@ -89,6 +90,7 @@ fn index_one_pack_clip(
     rel_path: String,
     hashes: &HashMap<u32, String>,
     featured_claimed: &mut [bool; 33],
+    base_pools: &mut BasePoolSizes,
 ) -> AnimClipMeta {
     let base_name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string();
     let tracks = read_record_track_table(buf, rec.start, rec.end);
@@ -97,12 +99,15 @@ fn index_one_pack_clip(
     let mut action_ids = Vec::new();
     let mut contact_frames = Vec::new();
     let mut contact_nodes = Vec::new();
-    if let Some(t88) = tracks.get(88).and_then(|t| decode_track(buf, rec.start, t)) {
+    let decoded = tracks.get(88).and_then(|t| decode_track(buf, rec.start, t));
+    let mut action_frames = &[][..];
+    if let Some(t88) = decoded.as_ref() {
         if let (Some(frames_arr), Some(act_arr), Some(hash_arr)) = (
             t88.first().and_then(|c| c.as_uint()),
             t88.get(1).and_then(|c| c.as_uint()),
             t88.get(2).and_then(|c| c.as_uint()),
         ) {
+            action_frames = frames_arr;
             for k in 0..frames_arr.len().min(act_arr.len()).min(hash_arr.len()) {
                 let aid = act_arr[k];
                 let hash = hash_arr[k];
@@ -147,7 +152,7 @@ fn index_one_pack_clip(
         &labels.label_ja, p_tw, p_cn, p_en, p_ko, p_ja, p_tag,
         &base_name, &rel_path, &cls.tier_label, &labels.extra_aliases, &id_str,
     ]);
-    AnimClipMeta {
+    let clip = AnimClipMeta {
         key: format!("pack:{i}"),
         id: i,
         bank: AnimBankId::Pack,
@@ -183,13 +188,16 @@ fn index_one_pack_clip(
         ppm_hint_ko: cls.ppm_hint_ko,
         ppm_hint_ja: cls.ppm_hint_ja,
         search_fold,
-    }
+    };
+    base_pools.index_clip(&clip, action_frames);
+    clip
 }
 
 pub(crate) fn index_pack_bank(
     buf: Vec<u8>,
     hashes: &HashMap<u32, String>,
     clips: &mut Vec<AnimClipMeta>,
+    base_pools: &mut BasePoolSizes,
 ) -> Result<(BankStorage, usize, usize)> {
     let (records, names) = parse_pack_cat_stab(&buf)?;
     let mut featured_claimed = [false; 33];
@@ -198,7 +206,7 @@ pub(crate) fn index_pack_bank(
 
     for (i, &rec) in records.iter().enumerate() {
         let rel_path = names.get(i).cloned().unwrap_or_else(|| format!("clip_{i}"));
-        let meta = index_one_pack_clip(&buf, i, rec, rel_path, hashes, &mut featured_claimed);
+        let meta = index_one_pack_clip(&buf, i, rec, rel_path, hashes, &mut featured_claimed, base_pools);
         if meta.is_hidden || meta.is_unlockable_hidden {
             hidden_count += 1;
         }

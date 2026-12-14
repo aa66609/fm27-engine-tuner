@@ -53,10 +53,48 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         self.cancel_star_hold();
         self.hover_tip = None;
+        if self.ws.active != target {
+            self.sianim_prompt.pending_sandbox_trigger = target == Workspace::Sandbox;
+            self.ws.anim.play.scrubbing = false;
+            self.ws.sandbox.playback.scrubbing = false;
+            self.ws.sandbox.deck.theater.deck_fullscreen = false;
+            self.ws.anim.studio.theater.studio_fullscreen = false;
+        }
         if self.ws.active == Workspace::Hero && target != Workspace::Hero {
             self.mark_workbench_dirty();
         }
+        if matches!(target, Workspace::Attr | Workspace::Star | Workspace::Hero) {
+            self.last_workbench_ws = target;
+        }
         self.ws.active = target;
+    }
+
+    /// Switches workspaces from `Ctrl+1..5`, exiting Free-Stage fullscreen/theater when returning to workbench tabs.
+    pub(crate) fn switch_workspace_from_shortcut(&mut self, target: Workspace, window: &mut Window) {
+        let workbench = matches!(target, Workspace::Attr | Workspace::Star | Workspace::Hero);
+        if window.is_fullscreen() && (workbench || self.ws.active != target) {
+            window.toggle_fullscreen();
+        }
+        if workbench {
+            let now = std::time::Instant::now();
+            crate::sandbox_deck_state::set_deck_theater_mode(&mut self.ws.sandbox.deck, false, now);
+            self.ws.anim.studio.theater.set_mode(false, now);
+        }
+        self.switch_workspace(target);
+    }
+
+    /// Toggles global Light/Dark appearance and schedules atomic settings persistence.
+    pub(crate) fn action_toggle_theme(&mut self, cx: &mut Context<Self>) {
+        self.theme = self.theme.toggle();
+        crate::tokens::set_active_theme(self.theme);
+        self.schedule_debounced_settings_save(cx);
+        let msg = if self.theme.is_dark() {
+            self.t("已切換：深色夜幕（按 D 切回淺色）", "已切换：深色夜幕（按 D 切回浅色）", "Dark Cinema on. Press D for light mode.", "다크 모드로 전환했습니다. D를 누르면 라이트 모드로 돌아갑니다.", "ダークモードに切り替えました（D でライトモードに戻る）")
+        } else {
+            self.t("已切換：淺色草皮（按 D 切至深色）", "已切换：浅色草皮（按 D 切至深色）", "Pitch Daylight on. Press D for dark mode.", "라이트 모드로 전환했습니다. D를 누르면 다크 모드로 전환됩니다.", "ライトモードに切り替えました（D でダークモードに変更）")
+        };
+        self.set_toast(crate::app::ToastKind::Success, msg.to_owned(), None, cx);
+        cx.notify();
     }
 
     pub(crate) fn hero_ws_badge(&self) -> (u32, Option<String>) {

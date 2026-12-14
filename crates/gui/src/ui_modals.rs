@@ -32,11 +32,10 @@ impl TunerApp {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .when(dim_bg, |d| d.bg(ca(0x10201948)))
+                    .when(dim_bg, |d| d.bg(ca(tok::SCRIM_A)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commit_active_edit_buffer();
-                        this.modal = None;
-                        this.armed_delete_id = None;
+                        this.close_active_modal(cx);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -51,12 +50,12 @@ impl TunerApp {
                 OpenModal::DeployConfirm(pending_scope) => {
                     out.push(self.render_deploy_modal(pending_scope, cx))
                 }
+                OpenModal::SianimPrompt => out.push(self.render_sianim_prompt_modal(cx)),
                 OpenModal::AddMixSource => out.push(self.render_add_mix_modal(cx)),
                 OpenModal::HeroDiscard(_) => out.push(self.render_hero_discard(cx)),
             }
         }
 
-        // Hover tooltip (clamped inside live viewport, cursor coords stay in logical px)
         if let Some(key) = self.hover_tip {
             if let Some(g) = glossary_by_key(key) {
                 let s = self.last_scale_out.effective_scale;
@@ -97,7 +96,7 @@ impl TunerApp {
                             div()
                                 .text_size(u(11.5))
                                 .line_height(u(16.5))
-                                .text_color(ca(0xFFFFFFE6))
+                                .text_color(ca(tok::TOAST_BODY_A))
                                 .child(g.tip_for(self.lang)),
                         )
                         .into_any_element(),
@@ -116,8 +115,8 @@ impl TunerApp {
             }
             let (bg_col, fg_col) = match toast.kind {
                 ToastKind::Success => (tok::TOAST_BG, tok::TOAST_INK),
-                ToastKind::Warning => (tok::BOOST_INK, tok::TOAST_INK),
-                ToastKind::Error => (tok::ERR, tok::TOAST_INK),
+                ToastKind::Warning => (tok::BOOST_INK, tok::PRIMARY_INK),
+                ToastKind::Error => (tok::ERR, tok::PRIMARY_INK),
             };
             let reveal = toast.reveal_path.clone();
             let card = div()
@@ -151,7 +150,9 @@ impl TunerApp {
                             .px(u(8.))
                             .py(u(2.))
                             .rounded(u(5.))
-                            .bg(ca(0xFFFFFF24))
+                            .border_1()
+                            .border_color(c(fg_col))
+                            .text_color(c(fg_col))
                             .cursor(CursorStyle::PointingHand)
                             .font_weight(FontWeight::SEMIBOLD)
                             .on_click(cx.listener(move |_, _, _, _| {
@@ -167,7 +168,7 @@ impl TunerApp {
                         .px(u(6.))
                         .py(u(2.))
                         .cursor(CursorStyle::PointingHand)
-                        .text_color(ca(0xFFFFFFCC))
+                        .text_color(c(fg_col))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.dismiss_toast();
                             cx.notify();
@@ -240,7 +241,6 @@ impl TunerApp {
                 .flex_col()
                 .gap(u(10.))
                 .p(u(14.))
-                // Save current workbench card
                 .child(
                     div()
                         .p(u(10.))
@@ -321,7 +321,6 @@ impl TunerApp {
                             cx,
                         )),
                 )
-                // Saved list header
                 .child(
                     div()
                         .flex()
@@ -347,7 +346,6 @@ impl TunerApp {
                                 }),
                         ),
                 )
-                // Saved profile rows
                 .child(
                     div()
                         .id("pf-list-scroll")
@@ -388,7 +386,6 @@ impl TunerApp {
                 )
                 .into_any_element()
         } else {
-            // Tab 2: 匯入設定 (Clean file picker + paste text; NO community demo button!)
             let paste_open = self.import_paste_open;
             let paste_buf = self.active_input_text(EditTarget::ImportPaste, &self.import_paste_input);
             div()
@@ -401,7 +398,6 @@ impl TunerApp {
                 .flex()
                 .flex_col()
                 .gap(u(10.))
-                // Clean File Dropzone / Picker Card
                 .child(
                     div()
                         .flex_none()
@@ -447,7 +443,6 @@ impl TunerApp {
                                 )),
                         ),
                 )
-                // Paste levers.cfg text box
                 .child(
                     div()
                         .flex_none()
@@ -563,7 +558,6 @@ impl TunerApp {
                             )
                         }),
                 )
-                // Import Error Card
                 .when_some(self.import_error.clone(), |d, err| {
                     d.child(
                         div()
@@ -598,7 +592,6 @@ impl TunerApp {
                             ),
                     )
                 })
-                // Import Preview Card
                 .when_some(self.import_preview.clone(), |d, prev| {
                     let diffs = prev.config.plain_diffs_from(&self.config);
                     let scope_changed = prev.config.scope != self.config.scope;
@@ -845,7 +838,6 @@ impl TunerApp {
             .flex()
             .flex_col()
             .occlude()
-            // Header
             .child(
                 div()
                     .flex_none()
@@ -877,7 +869,6 @@ impl TunerApp {
                     )
                     .child(self.render_close_x("pf-close", cx)),
             )
-            // Tabs
             .child(
                 div()
                     .flex_none()
@@ -1137,7 +1128,6 @@ impl TunerApp {
             .flex()
             .flex_col()
             .occlude()
-            // Head
             .child(
                 div()
                     .flex_none()
@@ -1169,7 +1159,6 @@ impl TunerApp {
                     )
                     .child(self.render_close_x("dict-close", cx)),
             )
-            // 3 category tabs
             .child(
                 div()
                     .flex_none()
@@ -1193,7 +1182,6 @@ impl TunerApp {
                         )
                     })),
             )
-            // Entries
             .child(
                 div()
                     .id("dict-scroll")
@@ -1542,7 +1530,6 @@ impl TunerApp {
             .flex_col()
             .gap(u(2.))
             .occlude()
-            // Top item: System Default (Auto)
             .child(
                 div()
                     .id("lang-opt-auto")
@@ -1575,9 +1562,7 @@ impl TunerApp {
                     ))
                     .when(is_auto, |d| d.child("✓")),
             )
-            // Subtle 1px divider
             .child(div().h(px(1.)).w_full().my(u(2.)).bg(c(tok::LINE)))
-            // 5 explicit language options
             .children(Lang::ALL.iter().map(|&l| {
                 let is_fixed = self.lang_pref == LangPref::Fixed(l);
                 let is_auto_resolved = is_auto && self.lang == l;
@@ -1651,7 +1636,6 @@ impl TunerApp {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // Header: title + Reset button
             .child(
                 div()
                     .px(u(12.))
@@ -1701,14 +1685,12 @@ impl TunerApp {
                             .child(zoom_reset_label(self.lang)),
                     ),
             )
-            // Body: stepper + shortcut hint + auto-scale switch + breakdown footer
             .child(
                 div()
                     .p(u(12.))
                     .flex()
                     .flex_col()
                     .gap(u(10.))
-                    // Zoom stepper row + shortcut hint
                     .child(
                         div()
                             .flex()
@@ -1810,9 +1792,7 @@ impl TunerApp {
                                     .child("Ctrl − / + / 0"),
                             ),
                     )
-                    // 1px hairline divider
                     .child(div().h(px(1.)).w_full().bg(c(tok::LINE)))
-                    // Auto-scale toggle row
                     .child(
                         div()
                             .id("zoom-auto-toggle")
@@ -1861,7 +1841,6 @@ impl TunerApp {
                                     ),
                             ),
                     )
-                    // Live breakdown footer
                     .child(
                         div()
                             .px(u(9.))

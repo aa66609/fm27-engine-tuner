@@ -4,6 +4,7 @@ use crate::star_desk::{ModeSelection, mode_selection, set_mode};
 use crate::star_text::{StarText, fill, star_mode_chip, text};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{allm_pill, error_summary_box, topbar_pill};
+use crate::ui_sianim_prompt::SianimPromptTrigger;
 use crate::ui_ws_switch::{bench_frame, rail_context_head, rail_frame};
 use fm27_tuner_core::vocab::{STAR_FLAIR_UI_MODES, star_tier_name};
 use fm27_tuner_core::{StarFlairMode, StarTier};
@@ -16,11 +17,15 @@ const MODE_TEXT: [(StarText, StarText); 3] = [
 ];
 
 impl TunerApp {
-    fn pick_star_mode(&mut self, mode: StarFlairMode) {
+    fn pick_star_mode(&mut self, mode: StarFlairMode, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
-        if self.config.star_flair.mode != mode {
+        let prev_mode = self.config.star_flair.mode;
+        if prev_mode != mode {
             self.push_undo();
             set_mode(&mut self.config.star_flair, mode);
+            if prev_mode == StarFlairMode::Off && mode != StarFlairMode::Off {
+                self.maybe_open_sianim_prompt(SianimPromptTrigger::StarMode, cx);
+            }
         }
     }
 
@@ -42,7 +47,7 @@ impl TunerApp {
                 text(desc, self.lang),
                 selection == ModeSelection::Ui(mode),
                 move |this, _, _, cx| {
-                    this.pick_star_mode(mode);
+                    this.pick_star_mode(mode, cx);
                     cx.notify();
                 },
                 cx,

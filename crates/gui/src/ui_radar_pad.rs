@@ -165,7 +165,7 @@ fn paint_radar_contents(window: &mut Window, cx_app: &mut App, bounds: Bounds<Pi
         DangerZone::TouchlineTrap => 8.5,
         DangerZone::Open | DangerZone::CounterBreak => 10.0,
     };
-    paint_circle_2d(window, cx, cy, ((press_r / RADAR_MAX_M) as f32) * max_r, Some(ca(0xE3F0_E855)), None);
+    paint_circle_2d(window, cx, cy, ((press_r / RADAR_MAX_M) as f32) * max_r, Some(ca(tok::RADAR_RING_A)), None);
     paint_radar_sector(window, (cx, cy), max_r * 0.72, (180.0, 180.0 - REAR_SECTOR_MIN_DEG), (ca(tok::REAR110_FILL_A), ca(tok::REAR110_EDGE_A)), Some(&dash), s);
     paint_radar_sector(window, (cx, cy), max_r, (view.exit_angle_deg, 45.0), (ca(tok::CONE45_FILL_A), ca(tok::CONE45_EDGE_A)), Some(&dash), s);
     paint_radar_sector(window, (cx, cy), max_r * 0.45, (view.exit_angle_deg, 20.0), (ca(tok::VETO_FILL_A), ca(tok::VETO_EDGE_A)), None, s);
@@ -205,7 +205,7 @@ fn paint_radar_contents(window: &mut Window, cx_app: &mut App, bounds: Bounds<Pi
     if let Ok(p) = df.build() { window.paint_path(p, c(tok::GOLD)); }
     let mut ds = PathBuilder::stroke(px((1.25 * s).max(1.0)));
     ds.add_polygon(&diamond, true);
-    if let Ok(p) = ds.build() { window.paint_path(p, c(tok::KIT_OUTLINE)); }
+    if let Ok(p) = ds.build() { window.paint_path(p, c(tok::INK)); }
 
     paint_circle_2d(window, cx, cy, 5.0 * s, Some(c(tok::PRIMARY)), Some((1.5 * s, c(tok::SURFACE))));
     for (i, d) in view.defenders.iter().take(3).enumerate() {
@@ -213,8 +213,8 @@ fn paint_radar_contents(window: &mut Window, cx_app: &mut App, bounds: Bounds<Pi
         if view.selected_defender == Some(i) {
             paint_circle_2d(window, dx, dy, 11.5 * s, None, Some((1.8 * s, c(tok::GOLD))));
         }
-        paint_circle_2d(window, dx, dy, 8.5 * s, Some(c(tok::KIT_DEF_JERSEY)), Some((1.25 * s, c(tok::KIT_OUTLINE))));
-        paint_radar_text(window, cx_app, &(i + 1).to_string(), point(px(dx), px(dy + 0.5 * s)), 10.0 * s, tok::SURFACE, true);
+        paint_circle_2d(window, dx, dy, 8.5 * s, Some(c(tok::KIT_DEF_JERSEY)), Some((1.25 * s, c(tok::INK))));
+        paint_radar_text(window, cx_app, &(i + 1).to_string(), point(px(dx), px(dy + 0.5 * s)), 10.0 * s, tok::BALL, true);
     }
     if view.narrow_veto_active {
         let (vx, vy) = polar_to_radar_px(view.exit_angle_deg, 4.9, cx, cy, max_r);

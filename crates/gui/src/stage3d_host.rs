@@ -22,7 +22,7 @@ const HAIR_LINEAR: [[f32; 3]; 4] = [
 const BOOT_LINEAR: [f32; 3] = [0.0110, 0.0152, 0.0130];
 /// Linear RGB `NERF` accent (`0x2563A6`) for Vanilla pod ring and attacker role ring.
 const RING_NERF_LINEAR: [f32; 3] = [0.0185, 0.1248, 0.3813];
-/// Linear RGB `PRIMARY` accent (`0x176B46`) for Tuned pod ring and attacker/solo role rings.
+/// Linear RGB `PRIMARY` accent (`0x176B46`) for the Tuned pod and attacker role rings.
 const RING_PRIMARY_LINEAR: [f32; 3] = [0.0086, 0.1470, 0.0612];
 /// Linear RGB `GOLD` trim (`0xE3A82B`) for Tuned collar and cuffs.
 const TRIM_GOLD_LINEAR: [f32; 3] = [0.7682, 0.3916, 0.0242];
@@ -234,7 +234,7 @@ pub const fn kit3d_defender(idx: usize) -> KitStyle3d {
     }
 }
 
-/// Linear-RGB Move Library solo kit (`0x0F7A5C` jersey, `0xF7F8F5` shorts/collar/cuffs, `PRIMARY` ring).
+/// Linear-RGB Move Library solo kit (`0x0F7A5C` jersey, `0xF7F8F5` shorts/collar/cuffs).
 pub const fn kit3d_solo() -> KitStyle3d {
     let jersey = [0.0048, 0.1946, 0.1070];
     let white = [0.9301, 0.9387, 0.9131];

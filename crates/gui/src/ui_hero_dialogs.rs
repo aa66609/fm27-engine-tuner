@@ -96,7 +96,7 @@ fn dim(child: impl IntoElement) -> AnyElement {
         .absolute()
         .inset_0()
         .occlude()
-        .bg(ca(0x10201948))
+        .bg(ca(tok::SCRIM_A))
         .flex()
         .items_center()
         .justify_center()

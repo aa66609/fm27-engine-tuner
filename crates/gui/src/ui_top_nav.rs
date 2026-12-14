@@ -1,5 +1,6 @@
 use crate::app::{OpenModal, TunerApp};
 use crate::i18n::{Lang, pick};
+use crate::stage25d::{IconKind, icon_canvas};
 use crate::star_text::{self, StarText};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_tip::text_tip;
@@ -149,32 +150,36 @@ impl TunerApp {
     }
 
     fn render_nav_right(&self, logical_w: f32, cx: &mut Context<Self>) -> AnyElement {
-        let show_kbd = logical_w >= 1060.0;
+        let nav_button = |id: &'static str| {
+            div().id(id).flex_none().h(u(24.)).px(u(8.)).rounded(u(6.))
+                .bg(c(tok::SURFACE)).border_1().border_color(c(tok::LINE_STRONG))
+                .hover(|s| s.border_color(c(tok::PRIMARY)).text_color(c(tok::PRIMARY)))
+                .text_size(u(11.5)).font_weight(FontWeight::MEDIUM).text_color(c(tok::MUTED))
+                .whitespace_nowrap().flex().items_center().cursor(CursorStyle::PointingHand)
+        };
+        let show_kbd = logical_w >= 1100.0;
+        let dark = self.theme.is_dark();
+        let theme_lbl = if dark {
+            self.t("淺色", "浅色", "Light", "라이트", "ライト")
+        } else {
+            self.t("深色", "深色", "Dark", "다크", "ダーク")
+        };
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .justify_end()
-            .gap(u(8.))
+            .gap(u(6.))
             .child(
-                div()
-                    .id("lang-btn")
-                    .flex_none()
-                    .h(u(24.))
-                    .px(u(8.))
-                    .rounded(u(6.))
-                    .bg(c(tok::SURFACE))
-                    .border_1()
-                    .border_color(c(tok::LINE_STRONG))
-                    .hover(|s| s.border_color(c(tok::PRIMARY)).text_color(c(tok::PRIMARY)))
-                    .text_size(u(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(tok::MUTED))
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .cursor(CursorStyle::PointingHand)
+                nav_button("theme-btn")
+                    .gap(u(4.))
+                    .on_click(cx.listener(|this, _, _, cx| this.action_toggle_theme(cx)))
+                    .child(icon_canvas(if dark { IconKind::IconSun } else { IconKind::IconMoon }, 12., tok::MUTED))
+                    .child(theme_lbl),
+            )
+            .child(
+                nav_button("lang-btn")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.commit_active_edit_buffer();
                         this.modal = if this.modal == Some(OpenModal::LanguagePicker) {

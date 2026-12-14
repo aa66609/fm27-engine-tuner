@@ -64,6 +64,20 @@ pub struct DefenderOutcome {
     pub rva_tag: String,
 }
 
+pub(crate) fn defender_outcomes_diverge(
+    van: &[DefenderOutcome], tun: &[DefenderOutcome], same_gender: bool,
+) -> bool {
+    van.len() != tun.len() || van.iter().zip(tun).any(|(v, t)| {
+        v.outcome != t.outcome
+            || v.foul_kind != t.foul_kind
+            || if same_gender {
+                v.clip_key != t.clip_key
+            } else {
+                (v.clip_key == "pack:5253") != (t.clip_key == "pack:5253")
+            }
+    })
+}
+
 /// Bundled attacker state passed into the defender contest loop.
 pub struct DefenderContestCtx<'a> {
     pub player: &'a ResolvedPlayerState,

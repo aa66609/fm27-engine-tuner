@@ -159,10 +159,8 @@ fn skinning_bind_identity_head_hair_follow_and_finger_preservation() {
     assert!(elbow_idle[1] < 1.45, "athletic idle pose must lower LeftArm below rest A-pose");
 }
 
-#[test]
-fn overlay_geometry_is_finite_and_covers_all_tactical_primitives() {
+fn overlay_request() -> StageRenderRequest {
     let gold = srgb_hex_to_linear(0xE3A82B);
-    assert!((gold[0] - 0.7682).abs() < 1e-3 && (gold[1] - 0.3916).abs() < 1e-3);
     let kit = KitStyle3d {
         jersey_rgb: [0.0048, 0.1946, 0.1070],
         shorts_rgb: [0.9131, 0.8963, 0.8228],
@@ -174,7 +172,7 @@ fn overlay_geometry_is_finite_and_covers_all_tactical_primitives() {
         ring_rgb: [0.0086, 0.1470, 0.0612],
         breathing_aura: true,
     };
-    let req = StageRenderRequest {
+    StageRenderRequest {
         width: 640,
         height: 480,
         camera: StageCamera3d::default(),
@@ -198,6 +196,7 @@ fn overlay_geometry_is_finite_and_covers_all_tactical_primitives() {
         }),
         overlay: OverlayRender3d {
             show_pod_ring: true,
+            show_actor_rings: true,
             pod_accent_rgb: [0.0086, 0.1470, 0.0612],
             danger_zone: DangerZone::BoxEdgePocket,
             attacker_xz: Some([0.0, 0.0]),
@@ -208,7 +207,37 @@ fn overlay_geometry_is_finite_and_covers_all_tactical_primitives() {
             flash_gate: Some(2),
         },
         anim_time_sec: 0.4,
-    };
+    }
+}
+
+#[test]
+fn solo_actor_ring_is_independent_of_pod_and_root_trail() {
+    let mut req = overlay_request();
+    req.ball = None;
+    req.overlay = OverlayRender3d::default();
+    req.actors[0].kit.breathing_aura = false;
+    let cf = camera_frame(&req.camera, 640.0 / 480.0);
+    let count = |r: &StageRenderRequest| build_overlay_vertices(r, &cf, r.width, r.height).len();
+    assert!(!req.overlay.show_pod_ring && req.overlay.show_actor_rings);
+    let ring = count(&req);
+    assert!(ring > 0);
+    req.actors[0].kit.breathing_aura = true;
+    let with_aura = count(&req);
+    assert!(with_aura > ring);
+    req.overlay.show_actor_rings = false;
+    assert_eq!(count(&req), 0);
+    req.overlay.root_trail_xz = vec![[0.0, -1.0], [0.0, 0.0]];
+    let trail = count(&req);
+    assert!(trail > 0);
+    req.overlay.show_actor_rings = true;
+    assert_eq!(count(&req), trail + with_aura);
+}
+
+#[test]
+fn overlay_geometry_is_finite_and_covers_all_tactical_primitives() {
+    let gold = srgb_hex_to_linear(0xE3A82B);
+    assert!((gold[0] - 0.7682).abs() < 1e-3 && (gold[1] - 0.3916).abs() < 1e-3);
+    let req = overlay_request();
     let cf = camera_frame(&req.camera, 640.0 / 480.0);
     let verts = build_overlay_vertices(&req, &cf, 640, 480);
     assert!(verts.len() > 600 && verts.len().is_multiple_of(3));

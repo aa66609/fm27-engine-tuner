@@ -5,7 +5,7 @@ use crate::patch::specs::{
     HiddenPatchSpec, PassSkillTarget, ROOT_POS_DIR_FEATURE_INDEX, ROOT_POS_DIR_FEATURE_NAME,
     SIANIM_REL_DIR, SchemaTier, SkillSchema, SkillsLongMode, builtin_vanilla_schema,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,6 +92,24 @@ impl SianimPatchConfig {
     }
 
     pub fn is_hidden_enabled(&self, id: u32) -> bool { self.enabled_hidden_ids.contains(&id) }
+
+    pub fn apply_recommended(&mut self, enable_hidden: bool, enable_9999: bool) {
+        self.apply_recommended_with(HIDDEN_PATCH_SPECS, enable_hidden, enable_9999);
+    }
+
+    pub fn apply_recommended_with(&mut self, specs: &[HiddenPatchSpec], enable_hidden: bool, enable_9999: bool) {
+        if enable_hidden {
+            for spec in specs {
+                if !self.is_hidden_enabled(spec.id) { self.enabled_hidden_ids.push(spec.id); }
+            }
+        }
+        if enable_9999 {
+            for tier in SchemaTier::ALL {
+                let slot = &mut self.schema_override_mut(tier).fallback_cost_threshold;
+                if slot.is_none_or(|v| v < 9999.0) { *slot = Some(9999.0); }
+            }
+        }
+    }
 
     pub fn toggle_hidden(&mut self, id: u32) {
         if let Some(pos) = self.enabled_hidden_ids.iter().position(|&x| x == id) { self.enabled_hidden_ids.remove(pos); }
@@ -286,6 +304,47 @@ pub fn inspect_sianim_disk_status_with_baseline(fm27_dir: &Path, baseline: &Pack
 
 fn matches_all_after(buf: &[u8], patches: &[BytePatch]) -> bool {
     !patches.is_empty() && patches.iter().all(|p| buf.get(p.offset).copied() == Some(p.after))
+}
+
+/// Reads installed clips and schema overrides without validating the pack fingerprint.
+pub fn inspect_live_sianim_patch(fm27_dir: &Path) -> Result<SianimPatchConfig> {
+    inspect_live_sianim_patch_with_baseline(fm27_dir, &PackBaseline::FM27_2720)
+}
+
+pub fn inspect_live_sianim_patch_with_baseline(
+    fm27_dir: &Path, baseline: &PackBaseline<'_>,
+) -> Result<SianimPatchConfig> {
+    let pack = pack_cat_path(fm27_dir);
+    let raw = fs::read(&pack).with_context(|| format!("Failed to read {}", pack.display()))?;
+    let mut cfg = SianimPatchConfig::default();
+    for spec in baseline.specs {
+        if matches_all_after(&raw, spec.alt_patches) {
+            if spec.id == 5130 { cfg.skills_long_mode = SkillsLongMode::ModeA; }
+            if spec.id == 4716 { cfg.pass_skill_target = PassSkillTarget::Kick; }
+        } else if !matches_all_after(&raw, spec.default_patches) {
+            continue;
+        }
+        cfg.enabled_hidden_ids.push(spec.id);
+    }
+    for tier in SchemaTier::ALL {
+        let path = schemas_dir(fm27_dir).join(tier.file_name());
+        let raw = fs::read_to_string(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+        let live = serde_json::from_str::<SkillSchema>(&raw).with_context(|| format!("Invalid JSON in {}", path.display()))?;
+        let van = builtin_vanilla_schema(tier);
+        ensure!(live.features.len() == van.features.len(), "Unexpected feature count in {}", path.display());
+        let ov = cfg.schema_override_mut(tier);
+        if (live.fallback_cost_threshold - van.fallback_cost_threshold).abs() > 1e-12 {
+            ov.fallback_cost_threshold = Some(live.fallback_cost_threshold);
+        }
+        for (idx, (lf, vf)) in live.features.iter().zip(&van.features).enumerate() {
+            ensure!(lf.name == vf.name, "Expected feature '{}' at index {idx} in {}", vf.name, path.display());
+            if (lf.weight - vf.weight).abs() > 1e-12 {
+                if idx == ROOT_POS_DIR_FEATURE_INDEX { ov.root_pos_dir_weight = Some(lf.weight); }
+                else { ov.feature_weights.insert(idx, lf.weight); }
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 fn detect_tuner_patched_clips(buf: &mut [u8], baseline: &PackBaseline<'_>) -> Option<Vec<u32>> {

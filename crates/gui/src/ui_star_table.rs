@@ -33,7 +33,7 @@ impl TunerApp {
         let other_edit = self.editing.as_ref().is_some_and(|e| !matches!(e.target, EditTarget::StarCell(_)));
         let switch = ctrl && !mods.alt && self.modal.is_none() && !other_edit;
         if let Some(target) = Workspace::from_ctrl_digit(key).filter(|_| switch) {
-            self.switch_workspace(target);
+            self.switch_workspace_from_shortcut(target, window);
             cx.notify();
             return true;
         }

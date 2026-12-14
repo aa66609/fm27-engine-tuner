@@ -1,4 +1,5 @@
 use crate::i18n::Lang;
+use crate::tokens::ThemeMode;
 use crate::ui_scale::{DEFAULT_UI_ZOOM, clamp_ui_zoom};
 use anyhow::{Context, Result};
 use fm27_sandbox::patch::{
@@ -38,11 +39,16 @@ pub struct AppSettings {
     pub lang_pref: LangPref,
     pub ui_zoom: f32,
     pub auto_scale: bool,
+    pub theme: ThemeMode,
+    pub sianim_prompt_dismissed: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { lang_pref: LangPref::Auto, ui_zoom: DEFAULT_UI_ZOOM, auto_scale: true }
+        Self {
+            lang_pref: LangPref::Auto, ui_zoom: DEFAULT_UI_ZOOM, auto_scale: true,
+            theme: ThemeMode::Light, sianim_prompt_dismissed: false,
+        }
     }
 }
 
@@ -80,7 +86,7 @@ pub fn load_settings_from_path(path: &Path) -> AppSettings {
     fs::read_to_string(path).map_or_else(|_| AppSettings::default(), |t| parse_settings_json(&t))
 }
 
-/// Atomically persists `AppSettings` as clean JSON (`lang`, `ui_zoom`, `auto_scale`).
+/// Atomically persists `AppSettings` as clean JSON.
 pub fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<()> {
     write_atomic_json(path, &serialize_settings_json(settings), "settings")
 }
@@ -237,7 +243,10 @@ pub fn parse_sandbox_patch_json(raw: &str) -> SianimPatchConfig {
 
 pub fn serialize_settings_json(settings: &AppSettings) -> String {
     let (zoom, auto_str) = (clamp_ui_zoom(settings.ui_zoom), if settings.auto_scale { "true" } else { "false" });
-    format!("{{\n  \"lang\": \"{}\",\n  \"ui_zoom\": {:.2},\n  \"auto_scale\": {}\n}}\n", settings.lang_pref.code(), zoom, auto_str)
+    format!(
+        "{{\n  \"lang\": \"{}\",\n  \"ui_zoom\": {:.2},\n  \"auto_scale\": {},\n  \"theme\": \"{}\",\n  \"sianim_prompt_dismissed\": {}\n}}\n",
+        settings.lang_pref.code(), zoom, auto_str, settings.theme.code(), settings.sianim_prompt_dismissed,
+    )
 }
 
 pub fn parse_settings_json(raw: &str) -> AppSettings {
@@ -252,6 +261,10 @@ pub fn parse_settings_json(raw: &str) -> AppSettings {
     if let Some(auto) = extract_json_bool_field(text, "auto_scale") {
         out.auto_scale = auto;
     }
+    if let Some(th) = extract_json_string_field(text, "theme") && let Some(mode) = ThemeMode::from_code(&th) {
+        out.theme = mode;
+    }
+    out.sianim_prompt_dismissed = extract_json_bool_field(text, "sianim_prompt_dismissed").unwrap_or(false);
     out
 }
 
@@ -425,13 +438,11 @@ mod tests {
         let tmp = std::env::temp_dir().join("fm27_tuner_settings_unit_test.json");
         let _ = fs::remove_file(&tmp);
 
-        // Missing file -> defaults
         let missing = load_settings_from_path(&tmp);
         assert_eq!(missing.lang_pref, LangPref::Auto);
         assert_eq!(missing.ui_zoom, 1.0);
         assert!(missing.auto_scale);
 
-        // Roundtrip every fixed language + zoom/auto combinations
         for (i, &lang) in Lang::ALL.iter().enumerate() {
             let zoom = crate::ui_scale::ZOOM_STEPS[i % crate::ui_scale::ZOOM_STEPS.len()];
             let auto_scale = i % 2 == 0;
@@ -439,27 +450,28 @@ mod tests {
                 lang_pref: LangPref::Fixed(lang),
                 ui_zoom: zoom,
                 auto_scale,
+                theme: if i % 2 == 0 { ThemeMode::Light } else { ThemeMode::Dark },
+                sianim_prompt_dismissed: i % 2 != 0,
             };
             save_settings_to_path(&tmp, &s).unwrap();
             let raw = fs::read_to_string(&tmp).unwrap();
             assert!(raw.contains(&format!("\"lang\": \"{}\"", lang.code())));
             assert!(raw.contains(&format!("\"ui_zoom\": {zoom:.2}")));
             assert!(raw.contains(&format!("\"auto_scale\": {auto_scale}")));
+            assert!(raw.contains(&format!("\"theme\": \"{}\"", s.theme.code())));
             let loaded = load_settings_from_path(&tmp);
             assert_eq!(loaded, s);
         }
 
-        // Roundtrip Auto default
         let auto = AppSettings::default();
         save_settings_to_path(&tmp, &auto).unwrap();
         let raw = fs::read_to_string(&tmp).unwrap();
         assert_eq!(
             raw,
-            "{\n  \"lang\": \"auto\",\n  \"ui_zoom\": 1.00,\n  \"auto_scale\": true\n}\n"
+            "{\n  \"lang\": \"auto\",\n  \"ui_zoom\": 1.00,\n  \"auto_scale\": true,\n  \"theme\": \"light\",\n  \"sianim_prompt_dismissed\": false\n}\n"
         );
         assert_eq!(load_settings_from_path(&tmp), auto);
 
-        // Legacy v2.0/v2.1 settings.json with only {"lang"} stays backward-compatible
         fs::write(&tmp, "{\n  \"lang\": \"zh-TW\"\n}\n").unwrap();
         assert_eq!(
             load_settings_from_path(&tmp),
@@ -467,13 +479,14 @@ mod tests {
                 lang_pref: LangPref::Fixed(Lang::ZhTw),
                 ui_zoom: 1.0,
                 auto_scale: true,
+                theme: ThemeMode::Light,
+                sianim_prompt_dismissed: false,
             }
         );
 
-        // UTF-8 BOM + extra fields + out-of-range zoom clamp cleanly
         fs::write(
             &tmp,
-            "\u{feff}{\n  \"other\": 1,\n  \"auto_scale\": false,\n  \"ui_zoom\": 2.75,\n  \"lang\": \"ja\"\n}\n",
+            "\u{feff}{\n  \"other\": 1,\n  \"auto_scale\": false,\n  \"ui_zoom\": 2.75,\n  \"lang\": \"ja\",\n  \"theme\": \"dark\"\n}\n",
         )
         .unwrap();
         assert_eq!(
@@ -482,13 +495,14 @@ mod tests {
                 lang_pref: LangPref::Fixed(Lang::Ja),
                 ui_zoom: 1.50,
                 auto_scale: false,
+                theme: ThemeMode::Dark,
+                sianim_prompt_dismissed: false,
             }
         );
 
-        // Malformed / NaN / Inf / wrong-typed values safely fall back to defaults
         fs::write(
             &tmp,
-            "{ \"lang\": \"klingon\", \"ui_zoom\": \"1.2\", \"auto_scale\": \"yes\" }",
+            "{ \"lang\": \"klingon\", \"ui_zoom\": \"1.2\", \"auto_scale\": \"yes\", \"theme\": \"neon\" }",
         )
         .unwrap();
         assert_eq!(load_settings_from_path(&tmp), AppSettings::default());
@@ -501,12 +515,23 @@ mod tests {
                 lang_pref: LangPref::Auto,
                 ui_zoom: 0.90,
                 auto_scale: false,
+                theme: ThemeMode::Light,
+                sianim_prompt_dismissed: false,
             }
         );
         fs::write(&tmp, "not json at all").unwrap();
         assert_eq!(load_settings_from_path(&tmp), AppSettings::default());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn sianim_prompt_dismissal_roundtrips_and_legacy_settings_still_prompt() {
+        let settings = AppSettings { sianim_prompt_dismissed: true, ..AppSettings::default() };
+        let json = serialize_settings_json(&settings);
+        assert!(json.contains("\"sianim_prompt_dismissed\": true"));
+        assert_eq!(parse_settings_json(&json), settings);
+        assert!(!parse_settings_json(r#"{"lang":"en","theme":"dark"}"#).sianim_prompt_dismissed);
     }
 
     #[test]
@@ -521,6 +546,8 @@ mod tests {
             lang_pref: LangPref::Fixed(Lang::ZhTw),
             ui_zoom: 1.15,
             auto_scale: false,
+            theme: ThemeMode::Dark,
+            sianim_prompt_dismissed: true,
         };
         save_settings_to_path(&settings_file, &settings).unwrap();
 

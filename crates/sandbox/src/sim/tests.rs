@@ -6,6 +6,213 @@ use fm27_tuner_core::hero_mode::{HeroConfig, HeroMode, HeroPresetKind};
 use fm27_tuner_core::{BuiltinPreset, Lang, LeverConfig, StarFlairMode};
 use std::path::Path;
 
+fn check_clip_hunt(engine: &SandboxEngine, id: u32, action: u32) {
+    let hidden = crate::patch::hidden_patch_spec(id).is_some();
+    let mut patch = SianimPatchConfig::default();
+    if action == 1 { patch.pass_skill_target = crate::patch::PassSkillTarget::Kick; }
+    if hidden {
+        assert_eq!(engine.clip_trigger_hint(id, &patch), None);
+        patch.enabled_hidden_ids.push(id);
+    }
+    let hint = engine.clip_trigger_hint(id, &patch).unwrap();
+    assert_eq!(hint.action_id, action);
+    let preset = if id == 5253 { "1v2_front_rear" } else { "1v1_front" };
+    let mut scenario = scenario_preset_by_id(preset, Lang::En).scenario;
+    scenario.carry_speed = hint.dribble_speed_mps.into();
+    scenario.exit_angle_deg = hint.exit_angle_deg.into();
+    scenario.ball_height_m = hint.ball_height_m.into();
+    let req = DuelRequest {
+        profile: &player_preset_by_id("superstar", Lang::En).profile, scenario: &scenario,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        hero_target: &Default::default(), patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
+    };
+    assert!(engine.is_clip_hunt_eligible(&req, None, PodVariant::Tuned, id));
+    if hidden { assert!(!engine.is_clip_hunt_eligible(&req, None, PodVariant::Vanilla, id)); }
+    let (duel, found) = engine.find_duel_for_clip_paired(&req, None, 42, PodVariant::Tuned, id, 2048);
+    eprintln!("#{id} {hint:?} found={found} trial={} seed={}", duel.scanned_trials, duel.seed);
+    assert!(found, "clip #{id} never reached the stage");
+    assert_eq!(duel.seed, 42 + duel.scanned_trials - 1);
+    assert_eq!(duel.tuned, engine.generate_duel(&req, duel.seed).tuned);
+    if id == 5253 {
+        assert!(duel.tuned.trace.defender_outcomes.iter().any(|d| d.clip_key == "pack:5253"));
+    } else {
+        assert_eq!(duel.tuned.trace.final_action_id, action);
+        assert_eq!(duel.tuned.telemetry.matched_clip_id, Some(id));
+        assert_eq!(duel.tuned.trace.chosen_clip_key, format!("pack:{id}"));
+        assert_eq!(duel.tuned.trace.is_hidden_clip, hidden);
+    }
+    if hidden { assert!(duel.divergent); }
+}
+
+fn check_hidden_hunts(engine: &SandboxEngine) {
+    for id in [5098, 5099, 5170, 5171, 5130, 4716] {
+        check_clip_hunt(engine, id, 6);
+    }
+    check_clip_hunt(engine, 5253, 30);
+}
+
+fn check_special_hunt(
+    engine: &SandboxEngine, preset: &str, branch: DecisionBranch, side: PodVariant, gender: PlayerGender, id: u32,
+) {
+    let mut vanilla = player_preset_by_id("superstar", Lang::En).profile;
+    let mut tuned = vanilla.clone();
+    let other = if gender == PlayerGender::Female { PlayerGender::Male } else { PlayerGender::Female };
+    (vanilla.gender, tuned.gender) = match side {
+        PodVariant::Vanilla => (gender, other),
+        PodVariant::Tuned => (other, gender),
+    };
+    let req = DuelRequest {
+        profile: &vanilla, scenario: &scenario_preset_by_id(preset, Lang::En).scenario,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        hero_target: &Default::default(), patch_cfg: &SianimPatchConfig { enabled_hidden_ids: vec![5253], ..Default::default() },
+        is_watched_match: true, lang: Lang::En,
+    };
+    let eligible = |side, id| engine.is_clip_hunt_eligible(&req, Some(&tuned), side, id);
+    assert!(eligible(side, id), "{preset} #{id} on {side:?}");
+    assert!(!eligible(PodVariant::Tuned, 5253));
+    if !engine.is_synthetic_fallback() && branch != DecisionBranch::Rabona {
+        let opposite = if side == PodVariant::Tuned { PodVariant::Vanilla } else { PodVariant::Tuned };
+        assert!(!eligible(opposite, id), "#{id} eligible for both genders");
+    }
+    let (duel, found) = engine.find_duel_for_clip_paired(&req, Some(&tuned), 42, side, id, 4096);
+    assert!(found, "{preset} #{id} on {side:?}");
+    let pod = if side == PodVariant::Tuned { &duel.tuned } else { &duel.vanilla };
+    let key = format!("pack:{id}");
+    assert_eq!(pod.trace.chosen_branch, branch);
+    assert_eq!(pod.trace.chosen_clip_key, key);
+    assert_eq!(pod.telemetry.matched_clip_id, None);
+    assert!(pod.actors.iter().any(|a| a.slot == ActorSlot::Attacker && a.segments.iter().any(|s| s.clip_key == key)));
+    let replay = engine.generate_duel_paired(&req, Some(&tuned), duel.seed);
+    assert_eq!(duel.vanilla, replay.vanilla);
+    assert_eq!(duel.tuned, replay.tuned);
+    assert_eq!(duel.gate_chain, replay.gate_chain);
+}
+
+fn check_scenario_hunts(engine: &SandboxEngine) {
+    use DecisionBranch::{Overhead, Rabona, Trivela};
+    use PlayerGender::{Female, Male};
+    use PodVariant::{Tuned, Vanilla};
+    let req = DuelRequest {
+        profile: &player_preset_by_id("superstar", Lang::En).profile,
+        scenario: &scenario_preset_by_id("1v1_front", Lang::En).scenario,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        hero_target: &Default::default(), patch_cfg: &Default::default(), is_watched_match: true, lang: Lang::En,
+    };
+    for side in [Vanilla, Tuned] {
+        for id in [3881, 3973, 5213, 2949, 5253] {
+            assert!(!engine.is_clip_hunt_eligible(&req, None, side, id), "DribbleDuel #{id} on {side:?}");
+        }
+    }
+    check_special_hunt(engine, "rabona_cross", Rabona, Tuned, Male, 3881);
+    check_special_hunt(engine, "overhead_shot", Overhead, Vanilla, Male, 3973);
+    check_special_hunt(engine, "trivela_pass", Trivela, Vanilla, Male, 4106);
+    if !engine.is_synthetic_fallback() {
+        check_special_hunt(engine, "overhead_shot", Overhead, Tuned, Male, 3975);
+        check_special_hunt(engine, "overhead_shot", Overhead, Tuned, Female, 1779);
+        check_special_hunt(engine, "trivela_pass", Trivela, Tuned, Female, 1756);
+    }
+}
+
+fn check_kick_not_rare(engine: &SandboxEngine) {
+    let patch = SianimPatchConfig {
+        enabled_hidden_ids: vec![4716], pass_skill_target: crate::patch::PassSkillTarget::Kick, ..Default::default()
+    };
+    let mut scenario = scenario_preset_by_id("1v1_wing_cut", Lang::En).scenario;
+    if !engine.is_synthetic_fallback() {
+        let hint = engine.clip_trigger_hint(4716, &patch).unwrap();
+        scenario.carry_speed = hint.dribble_speed_mps.into();
+        scenario.exit_angle_deg = hint.exit_angle_deg.into();
+        scenario.ball_height_m = hint.ball_height_m.into();
+    }
+    let profile = SandboxPlayerProfile { dribbling: 19, ..player_preset_by_id("avg", Lang::En).profile };
+    let req = DuelRequest {
+        profile: &profile, scenario: &scenario,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::VanillaOff), tuned_hero: None,
+        hero_target: &Default::default(), patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
+    };
+    let (duel, found) = engine.find_duel_for_clip_paired(&req, None, 1, PodVariant::Tuned, 4716, 4096);
+    assert!(found && duel.tuned.trace.is_hidden_clip);
+    assert_eq!(duel.tuned.trace.final_action_id, 1);
+    let sim = engine.run_simulation(&SimRequest {
+        profile: req.profile, scenario: req.scenario, tuned_levers: req.tuned_levers, tuned_hero: None,
+        hero_target: req.hero_target, patch_cfg: &patch, is_watched_match: true, trials: 10_000, lang: Lang::En,
+    });
+    assert!(sim.first_gate_counts[3] > 0);
+    assert_eq!(sim.tuned.rare_pct, 0.0);
+    assert_eq!(sim.tuned_rare_count, 0);
+}
+
+#[test]
+fn live_clip_hunt() {
+    let Some(dir) = std::env::var_os("FM27_SIANIM_DIR") else { return; };
+    let cat = AnimCatalog::load_from_sianim_dir(Path::new(&dir));
+    let engine = SandboxEngine::from_catalog(Some(&cat));
+    assert!(!engine.is_synthetic_fallback());
+    check_hidden_hunts(&engine);
+    check_clip_hunt(&engine, 4716, 1);
+    check_clip_hunt(&engine, 5076, 6);
+    check_scenario_hunts(&engine);
+    check_kick_not_rare(&engine);
+}
+
+#[test]
+fn synthetic_clip_hunt() {
+    let engine = SandboxEngine::new_synthetic();
+    check_hidden_hunts(&engine);
+    check_clip_hunt(&engine, 5090, 6);
+    check_scenario_hunts(&engine);
+    check_kick_not_rare(&engine);
+}
+
+#[test]
+fn synthetic_clip_hunt_kick() {
+    let engine = SandboxEngine::new_synthetic();
+    let req = DuelRequest {
+        profile: &player_preset_by_id("superstar", Lang::En).profile,
+        scenario: &scenario_preset_by_id("1v1_wing_cut", Lang::En).scenario,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::VanillaOff), tuned_hero: None,
+        hero_target: &Default::default(), patch_cfg: &Default::default(), is_watched_match: true, lang: Lang::En,
+    };
+    let tuned = player_preset_by_id("avg", Lang::En).profile;
+    let hunt = |seed, side, id, limit| engine.find_duel_for_clip_paired(&req, Some(&tuned), seed, side, id, limit);
+    let (wrapped, found) = hunt(u32::MAX, PodVariant::Tuned, 2804, 4);
+    assert!(found && !wrapped.divergent);
+    assert_eq!((wrapped.seed, wrapped.scanned_trials), (2, 4));
+    assert_eq!(wrapped.tuned.trace.chosen_clip_key, "pack:2804");
+    assert_eq!(wrapped.tuned.trace.final_action_id, 1);
+
+    let (skipped, found) = hunt(8, PodVariant::Vanilla, 2802, 0);
+    assert!(!found);
+    assert_eq!(skipped, engine.find_divergent_duel_paired(&req, Some(&tuned), 8, 512));
+    let (first, found) = hunt(8, PodVariant::Vanilla, 2802, 1);
+    assert!(found && !first.divergent && first.seed == 8);
+    let (better, found) = hunt(8, PodVariant::Vanilla, 2802, 2048);
+    assert!(found && better.divergent);
+    assert_eq!((better.seed, better.scanned_trials), (10, 3));
+    assert_eq!(better.vanilla.telemetry.matched_clip_id, Some(2802));
+    assert_ne!(better.tuned.telemetry.matched_clip_id, Some(2802));
+    let (fallback, found) = hunt(10, PodVariant::Tuned, 2802, 1);
+    assert!(!found);
+    assert_eq!(fallback, engine.find_divergent_duel_paired(&req, Some(&tuned), 10, 512));
+}
+
+#[test]
+fn clip_hints_follow_patch_modes_and_stay_in_bounds() {
+    let engine = SandboxEngine::new_synthetic();
+    let mut cfg = SianimPatchConfig { enabled_hidden_ids: vec![4716], ..Default::default() };
+    assert_eq!(engine.clip_trigger_hint(4716, &cfg).unwrap().action_id, 6);
+    cfg.pass_skill_target = crate::patch::PassSkillTarget::Kick;
+    assert_eq!(engine.clip_trigger_hint(4716, &cfg).unwrap().action_id, 1);
+    assert_eq!(engine.clip_trigger_hint(u32::MAX, &cfg), None);
+    for (id, action) in [(2800, 1), (3880, 2), (3970, 3), (5010, 4), (5050, 5), (5090, 6)] {
+        let hint = engine.clip_trigger_hint(id, &cfg).unwrap();
+        assert_eq!(hint.action_id, action);
+        assert!((1.5..=8.5).contains(&hint.dribble_speed_mps));
+        assert!((-180.0..=180.0).contains(&hint.exit_angle_deg));
+        assert!((0.11..=1.80).contains(&hint.ball_height_m));
+    }
+}
+
 fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
@@ -108,6 +315,37 @@ fn synthetic_engine_runs_monte_carlo_divergence_and_reel_cleanly() {
     assert!(!reel.clip_keys_needed.is_empty());
 }
 
+fn check_pool_shares(engine: &SandboxEngine, catalog: Option<&AnimCatalog>) {
+    use crate::patch::{HIDDEN_PATCH_SPECS, PassSkillTarget, SkillsLongMode};
+    let mut cfg = SianimPatchConfig::default();
+    assert!(compute_hidden_move_pool_shares(&cfg, catalog).iter().all(|&(_, pct)| pct == 0.0));
+    cfg.enabled_hidden_ids.extend(HIDDEN_PATCH_SPECS.iter().map(|s| s.id));
+    cfg.enabled_hidden_ids.push(5098);
+    for (target, mode) in [(PassSkillTarget::KickSkillRare, SkillsLongMode::ModeB), (PassSkillTarget::Kick, SkillsLongMode::ModeA)] {
+        cfg.pass_skill_target = target;
+        cfg.skills_long_mode = mode;
+        let sets = engine.bank().build_tuned_sets(&cfg);
+        let shares = crate::compute_hidden_move_pool_shares(&cfg, catalog);
+        for ((id, pct), spec) in shares.into_iter().zip(HIDDEN_PATCH_SPECS) {
+            assert_eq!(id, spec.id);
+            let action = u32::from(spec.target_action_id(target));
+            let expected = if action == 30 {
+                let n = catalog.map_or(1, |c| c.clips().iter().filter(|m| crate::sianim::action_pools::is_base_lunge(m)).count());
+                100.0 / (n.max(1) + 1) as f32
+            } else {
+                let entries = &sets[&action].entries;
+                100.0 * entries.iter().filter(|e| e.clip_id == id).count() as f32 / entries.len() as f32
+            };
+            assert!(pct > 0.0 && (pct - expected).abs() < 1e-5, "{id}: {pct} vs {expected}");
+        }
+    }
+}
+
+#[test]
+fn synthetic_pool_shares_follow_action_sets() {
+    check_pool_shares(&SandboxEngine::new_synthetic(), None);
+}
+
 #[test]
 fn live_readonly_sianim_engine_indexes_and_runs_10k_simulation() {
     let dir = std::env::var_os("FM27_SIANIM_DIR")
@@ -117,6 +355,7 @@ fn live_readonly_sianim_engine_indexes_and_runs_10k_simulation() {
     let cat = AnimCatalog::load_from_sianim_dir(&dir);
     let engine = SandboxEngine::from_catalog(Some(&cat));
     assert!(!engine.is_synthetic_fallback() && engine.bank().base_entry_count(6) >= 10);
+    check_pool_shares(&engine, Some(&cat));
     let profile = player_preset_by_id("superstar", Lang::ZhTw).profile;
     let scenario = scenario_preset_by_id("1v1_front", Lang::ZhTw).scenario;
     let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);

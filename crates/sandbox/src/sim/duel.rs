@@ -210,29 +210,29 @@ pub fn evaluate_paired_seed(
 
 /// Returns `true` when paired `(Vanilla, Tuned)` trial results visibly diverge.
 pub fn is_eval_pair_divergent(van: &TrialEvalResult, tun: &TrialEvalResult) -> bool {
+    is_eval_pair_divergent_for_genders(van, tun, true)
+}
+
+/// Compares paired trial outcomes while ignoring ordinary rig differences across genders.
+pub fn is_eval_pair_divergent_for_genders(
+    van: &TrialEvalResult, tun: &TrialEvalResult, same_gender: bool,
+) -> bool {
     if van.chosen_branch != tun.chosen_branch
         || van.is_hidden_clip != tun.is_hidden_clip
         || van.demoted != tun.demoted
-        || van.chosen_mirror != tun.chosen_mirror
+        || (same_gender && van.chosen_mirror != tun.chosen_mirror)
         || van.dispossessing_def_id != tun.dispossessing_def_id
         || van.dispossessing_foul != tun.dispossessing_foul
     {
         return true;
     }
-    if !van.chosen_clip_key.is_empty()
+    if same_gender && !van.chosen_clip_key.is_empty()
         && !tun.chosen_clip_key.is_empty()
         && van.chosen_clip_key != tun.chosen_clip_key
     {
         return true;
     }
-    if van.defender_outcomes.len() != tun.defender_outcomes.len() {
-        return true;
-    }
-    van.defender_outcomes.iter().zip(&tun.defender_outcomes).any(|(v, t)| {
-        v.outcome != t.outcome
-            || v.foul_kind != t.foul_kind
-            || (!v.clip_key.is_empty() && !t.clip_key.is_empty() && v.clip_key != t.clip_key)
-    })
+    super::duel_defenders::defender_outcomes_diverge(&van.defender_outcomes, &tun.defender_outcomes, same_gender)
 }
 
 #[cfg(test)]

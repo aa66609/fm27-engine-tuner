@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pose::BALL_RADIUS;
 
-use super::duel::{DecisionBranch, DecisionTrace, DivergenceGateChain, TrialEvalResult};
+use super::duel::{DecisionBranch, DecisionTrace, DivergenceGateChain, GateTelemetry, TrialEvalResult};
 use super::pcg32::round_dec;
 use super::player_eval::{PlayerGender, ResolvedPlayerState, SandboxPlayerProfile};
 use super::pod_layout::PodLayout;
@@ -158,6 +158,7 @@ pub struct DuelPod {
     pub total_sec: f64,
     pub contact_sec: f64,
     pub trace: DecisionTrace,
+    pub telemetry: GateTelemetry,
     pub actors: Vec<DuelActorPlan>,
     pub ball_plan: BallTrajectoryPlan,
     pub is_dispossessed: bool,

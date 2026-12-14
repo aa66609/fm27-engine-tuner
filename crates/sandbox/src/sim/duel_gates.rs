@@ -4,7 +4,7 @@
 use fm27_tuner_core::Lang;
 use serde::{Deserialize, Serialize};
 
-use super::duel_defenders::{DefenderOutcome, DefenderOutcomeKind};
+use super::duel_defenders::{DefenderOutcome, DefenderOutcomeKind, defender_outcomes_diverge};
 use super::motion_matcher::{FeatureCostItem, MatcherCandidate};
 use super::pcg32::pick_lang;
 use super::player_eval::{EffectiveStarPlan, ResolvedPlayerState};
@@ -127,7 +127,7 @@ pub struct DecisionTrace {
 }
 
 /// Intermediate decision telemetry captured on one trial for 5-gate attribution.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateTelemetry {
     pub flair_rolled: i32,
     pub drib_rolled: i32,
@@ -195,10 +195,6 @@ fn format_gate_summary(
     }
 }
 
-fn outcome_kinds(outcomes: &[DefenderOutcome]) -> Vec<DefenderOutcomeKind> {
-    outcomes.iter().map(|o| o.outcome).collect()
-}
-
 fn summarize_def_outcomes(outcomes: &[DefenderOutcome], branch: DecisionBranch, lang: Lang) -> String {
     if branch == DecisionBranch::Dispossessed {
         return DecisionBranch::Dispossessed.short_label(lang).to_string();
@@ -212,12 +208,7 @@ fn summarize_def_outcomes(outcomes: &[DefenderOutcome], branch: DecisionBranch, 
         .unwrap_or_else(|| pick_lang(lang, "無防守干擾", "无防守干扰", "Uncontested", "수비 개입 없음", "守備介入なし").to_string())
 }
 
-fn attrs_differ(
-    van_p: &ResolvedPlayerState,
-    tun_p: &ResolvedPlayerState,
-    van: &GateTelemetry,
-    tun: &GateTelemetry,
-) -> bool {
+pub(super) fn attrs_differ(van_p: &ResolvedPlayerState, tun_p: &ResolvedPlayerState) -> bool {
     let vp = [
         van_p.eff_flair, van_p.eff_drib, van_p.eff_tech, van_p.eff_ft, van_p.eff_dec,
         van_p.eff_vis, van_p.eff_pass, van_p.eff_comp, van_p.eff_bal, van_p.eff_agi,
@@ -228,11 +219,7 @@ fn attrs_differ(
         tun_p.eff_vis, tun_p.eff_pass, tun_p.eff_comp, tun_p.eff_bal, tun_p.eff_agi,
         tun_p.eff_pace, tun_p.eff_str, tun_p.press_cap,
     ];
-    vp != tp
-        || van.flair_rolled != tun.flair_rolled
-        || van.drib_rolled != tun.drib_rolled
-        || van_p.ppm != tun_p.ppm
-        || van_p.rare_denom != tun_p.rare_denom
+    vp != tp || van_p.ppm != tun_p.ppm || van_p.rare_denom != tun_p.rare_denom
 }
 
 fn format_gate3_value(t: &GateTelemetry, lang: Lang) -> String {
@@ -248,15 +235,10 @@ fn format_gate3_value(t: &GateTelemetry, lang: Lang) -> String {
     }
 }
 
-/// Builds the structured 5-gate causal divergence chain for paired `(Vanilla, Tuned)`.
-pub fn build_divergence_gate_chain(
-    van_p: &ResolvedPlayerState,
-    tun_p: &ResolvedPlayerState,
-    van: &GateTelemetry,
-    tun: &GateTelemetry,
-    lang: Lang,
-) -> DivergenceGateChain {
-    let g1_diff = attrs_differ(van_p, tun_p, van, tun);
+pub(super) fn gate_differences(
+    attrs_diff: bool, same_gender: bool, van: &GateTelemetry, tun: &GateTelemetry,
+) -> [bool; 5] {
+    let g1_diff = attrs_diff || van.flair_rolled != tun.flair_rolled || van.drib_rolled != tun.drib_rolled;
     let g2_diff = van.prefer_pass != tun.prefer_pass
         || van.pressure_escaped != tun.pressure_escaped
         || van.attempted_skill != tun.attempted_skill
@@ -266,34 +248,39 @@ pub fn build_divergence_gate_chain(
     let g3_diff = van.requested_action_id != tun.requested_action_id
         || van.salt_locked != tun.salt_locked
         || ((!van.attempted_skill || !tun.attempted_skill) && van.pre_disp_branch != tun.pre_disp_branch);
+    let matched_clip_diff = same_gender
+        && (van.matched_clip_id != tun.matched_clip_id || van.chosen_mirror != tun.chosen_mirror);
     let g4_diff = van.pre_disp_action_id != tun.pre_disp_action_id
         || van.demoted != tun.demoted
         || van.is_hidden_clip != tun.is_hidden_clip
-        || van.matched_clip_id != tun.matched_clip_id
-        || van.chosen_mirror != tun.chosen_mirror
-        || (van.best_cost - tun.best_cost).abs() > 1e-3
-        || (van.cost_threshold - tun.cost_threshold).abs() > 1e-2;
-    let def_detail_diff = van.defender_outcomes.iter().zip(&tun.defender_outcomes).any(|(v, t)| {
-        v.foul_kind != t.foul_kind
-            || (!v.clip_key.is_empty() && !t.clip_key.is_empty() && v.clip_key != t.clip_key)
-    });
+        || matched_clip_diff
+        || (same_gender && ((van.best_cost - tun.best_cost).abs() > 1e-3
+            || (van.cost_threshold - tun.cost_threshold).abs() > 1e-2));
     let g5_diff = van.final_branch != tun.final_branch
         || van.dispossessing_def_id != tun.dispossessing_def_id
-        || outcome_kinds(&van.defender_outcomes) != outcome_kinds(&tun.defender_outcomes)
-        || def_detail_diff;
-    let outcome_diverged = van.final_branch != tun.final_branch
-        || van.demoted != tun.demoted
-        || van.is_hidden_clip != tun.is_hidden_clip
-        || van.matched_clip_id != tun.matched_clip_id
-        || van.chosen_mirror != tun.chosen_mirror
-        || g5_diff;
-
-    let diffs = [g1_diff, g2_diff, g3_diff, g4_diff, g5_diff];
-    let first_divergent_gate = if outcome_diverged {
-        diffs.iter().position(|&d| d).map(|idx| (idx + 1) as u8)
+        || defender_outcomes_diverge(&van.defender_outcomes, &tun.defender_outcomes, same_gender);
+    if van.demoted != tun.demoted || van.is_hidden_clip != tun.is_hidden_clip || matched_clip_diff || g5_diff {
+        [g1_diff, g2_diff, g3_diff, g4_diff, g5_diff]
     } else {
-        None
-    };
+        [false; 5]
+    }
+}
+
+pub(super) fn first_gate(diffs: &[bool; 5]) -> Option<u8> {
+    diffs.iter().position(|&d| d).map(|idx| (idx + 1) as u8)
+}
+
+/// Builds the structured 5-gate causal divergence chain for paired `(Vanilla, Tuned)`.
+pub fn build_divergence_gate_chain(
+    van_p: &ResolvedPlayerState,
+    tun_p: &ResolvedPlayerState,
+    van: &GateTelemetry,
+    tun: &GateTelemetry,
+    lang: Lang,
+) -> DivergenceGateChain {
+    let diffs = gate_differences(attrs_differ(van_p, tun_p), van_p.gender == tun_p.gender, van, tun);
+    let [g1_diff, g2_diff, g3_diff, g4_diff, g5_diff] = diffs;
+    let first_divergent_gate = first_gate(&diffs);
     let status_for = |idx: u8, diff: bool| match first_divergent_gate {
         Some(f) if f == idx => GateStatus::FirstDivergence,
         Some(f) if idx > f && diff => GateStatus::Downstream,

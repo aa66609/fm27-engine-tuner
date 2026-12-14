@@ -4,3 +4,5 @@ pub mod patch;
 pub mod pose;
 pub mod sianim;
 pub mod sim;
+
+pub use sim::compute_hidden_move_pool_shares;

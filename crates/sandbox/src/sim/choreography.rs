@@ -19,6 +19,23 @@ use super::pcg32::{Pcg32, pick_lang, round_dec, wrap_angle_deg};
 use super::player_eval::PlayerGender;
 use super::presets::scenario_presets;
 
+pub(crate) fn has_offstage_action1_clip(pools: &ChoreographyPools, res: &TrialEvalResult) -> bool {
+    res.final_action_id == 1 && !res.is_hidden_clip && !res.chosen_clip_key.is_empty()
+        && pools.is_offstage_contact(&res.chosen_clip_key, res.chosen_contact_frame)
+}
+
+pub(crate) fn apply_attacker_clip(eval: &mut TrialEvalResult, picked: ClipRef) {
+    if !eval.chosen_clip_key.is_empty() {
+        eval.matched_clip_id = Some(picked.id);
+        eval.telemetry.matched_clip_id = Some(picked.id);
+        eval.telemetry.chosen_mirror = false;
+    }
+    eval.chosen_clip_key = picked.key;
+    eval.chosen_clip_duration = picked.duration_sec;
+    eval.chosen_contact_frame = picked.contact_frame;
+    eval.chosen_mirror = false;
+}
+
 /// Builds one side's choreography pod (`Vanilla` or `Tuned`) using `visual_rng`.
 pub fn build_pod_choreography(
     pools: &ChoreographyPools,
@@ -27,23 +44,10 @@ pub fn build_pod_choreography(
     visual_rng: &mut Pcg32,
 ) -> DuelPod {
     let gender = inp.player_state.gender;
-    let had_matched_clip = !eval.chosen_clip_key.is_empty();
-    if !had_matched_clip
-        || (eval.final_action_id == 1
-            && !eval.is_hidden_clip
-            && pools.is_offstage_contact(&eval.chosen_clip_key, eval.chosen_contact_frame))
-    {
+    if eval.chosen_clip_key.is_empty() || has_offstage_action1_clip(pools, eval) {
         let picked = pools.pick_attacker_clip(eval.chosen_branch, eval.dispossessing_foul, gender, visual_rng);
-        eval.chosen_clip_key = picked.key;
         eval.chosen_clip_label = picked.labels.get(inp.lang).to_string();
-        eval.chosen_clip_duration = picked.duration_sec;
-        eval.chosen_contact_frame = picked.contact_frame;
-        eval.chosen_mirror = false;
-        if had_matched_clip {
-            eval.matched_clip_id = Some(picked.id);
-            eval.telemetry.matched_clip_id = Some(picked.id);
-            eval.telemetry.chosen_mirror = false;
-        }
+        apply_attacker_clip(eval, picked);
     }
 
     let contact_off = f64::from(eval.chosen_contact_frame.max(1)) / 60.0;
@@ -108,6 +112,7 @@ pub fn build_pod_choreography(
 
     let pod_contact_sec = if is_disp { tackle_contact_sec.unwrap_or(contact_sec) } else { contact_sec };
     let ball_plan = build_ball_trajectory_plan(inp.scenario, inp.pod_layout, eval, pod_contact_sec, total_sec, tackler_slot, disp_kind);
+    eval.telemetry.defender_outcomes.clone_from(&eval.defender_outcomes);
     let trace = DecisionTrace {
         seed: inp.seed, phase: if inp.pod_layout.has_approach { "approach_to_duel".into() } else { "duel".into() },
         star_gate_applied: inp.player_state.star_gate_applied, matched_tier: inp.player_state.matched_tier_tag().into(),
@@ -129,6 +134,7 @@ pub fn build_pod_choreography(
     let subtitle = format!("{}{} · {}", eval.chosen_branch.short_label(inp.lang), if eval.is_hidden_clip { " ★" } else { "" }, eval.chosen_clip_label);
     DuelPod {
         variant: inp.variant, title, subtitle, total_sec, contact_sec: pod_contact_sec, trace, actors,
+        telemetry: eval.telemetry.clone(),
         use_aerial_cross_in: ball_plan.use_aerial_cross_in, ball_plan, is_dispossessed: is_disp,
         dispossession_kind: disp_kind, tackler_slot: is_disp.then(|| tackler_slot.unwrap_or(ActorSlot::Def1)),
         tackle_contact_sec: is_disp.then(|| tackle_contact_sec.unwrap_or(pod_contact_sec)),
@@ -183,35 +189,53 @@ pub fn append_post_recovery_segments(pools: &ChoreographyPools, pod: &mut DuelPo
 
 /// Returns `true` when paired `(Vanilla, Tuned)` choreography pods visibly diverge.
 pub fn is_pod_pair_divergent(vanilla: &DuelPod, tuned: &DuelPod) -> bool {
+    is_pod_pair_divergent_for_genders(vanilla, tuned, true, false)
+}
+
+fn is_pod_pair_divergent_for_genders(
+    vanilla: &DuelPod,
+    tuned: &DuelPod,
+    same_gender: bool,
+    gate_chain_divergent: bool,
+) -> bool {
     let (vt, tt) = (&vanilla.trace, &tuned.trace);
     if vt.chosen_branch != tt.chosen_branch
-        || vt.chosen_clip_key != tt.chosen_clip_key
-        || vt.chosen_mirror != tt.chosen_mirror
+        || (same_gender && vt.chosen_mirror != tt.chosen_mirror)
         || vt.demoted != tt.demoted
         || vt.is_hidden_clip != tt.is_hidden_clip
         || vanilla.tackler_slot != tuned.tackler_slot
         || vanilla.dispossession_kind != tuned.dispossession_kind
-        || vt.defender_outcomes.len() != tt.defender_outcomes.len()
+        || (same_gender && vt.chosen_clip_key != tt.chosen_clip_key)
+        || (!same_gender && gate_chain_divergent)
     {
         return true;
     }
-    vt.defender_outcomes
-        .iter()
-        .zip(&tt.defender_outcomes)
-        .any(|(v, t)| v.outcome != t.outcome || v.foul_kind != t.foul_kind || v.clip_key != t.clip_key)
+    super::duel_defenders::defender_outcomes_diverge(&vt.defender_outcomes, &tt.defender_outcomes, same_gender)
 }
 
 /// Assembles a synchronized [`DuelPayload`] from paired `(Vanilla, Tuned)` pods and 5-gate chain.
 pub fn assemble_duel_payload(
     pools: &ChoreographyPools,
+    vanilla: DuelPod,
+    tuned: DuelPod,
+    gate_chain: DivergenceGateChain,
+    meta: &PayloadMeta<'_>,
+) -> DuelPayload {
+    assemble_duel_payload_with_genders(pools, vanilla, tuned, gate_chain, meta, meta.gender)
+}
+
+/// Assembles a synchronized [`DuelPayload`] supporting independent Vanilla and Tuned player genders.
+pub fn assemble_duel_payload_with_genders(
+    pools: &ChoreographyPools,
     mut vanilla: DuelPod,
     mut tuned: DuelPod,
     gate_chain: DivergenceGateChain,
     meta: &PayloadMeta<'_>,
+    tuned_gender: PlayerGender,
 ) -> DuelPayload {
     let total_sec = vanilla.total_sec.max(tuned.total_sec);
     append_post_recovery_segments(pools, &mut vanilla, total_sec, meta.gender);
-    append_post_recovery_segments(pools, &mut tuned, total_sec, meta.gender);
+    append_post_recovery_segments(pools, &mut tuned, total_sec, tuned_gender);
 
     let mut keys = BTreeSet::new();
     for pod in [&vanilla, &tuned] {
@@ -221,7 +245,13 @@ pub fn assemble_duel_payload(
             }
         }
     }
-    let divergent = is_pod_pair_divergent(&vanilla, &tuned);
+    let same_gender = meta.gender == tuned_gender;
+    let divergent = is_pod_pair_divergent_for_genders(
+        &vanilla,
+        &tuned,
+        same_gender,
+        gate_chain.first_divergent_gate.is_some(),
+    );
     let scenario_label = scenario_presets(meta.lang)
         .into_iter()
         .find(|p| p.id == meta.scenario.preset_id)

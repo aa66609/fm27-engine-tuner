@@ -40,7 +40,7 @@ pub(super) const TABLE: [[&str; 5]; 49] = [
     ["臨場均值", "临场均值", "Flair Avg", "천재성 평균", "直観力平均"],
     ["16-D Motion-Matcher 成本拆解", "16-D Motion-Matcher 成本拆解", "16-D Cost Breakdown", "16-D 매처 비용 분해", "16次元コスト内訳"],
     ["調參", "调参", "Tuned", "튜닝", "調整"],
-    ["原版", "原版", "Vanilla", "기본", "標準"],
+    ["原版", "原版", "Vanilla", "순정", "標準"],
     ["並列", "并列", "Both", "비교", "並列"],
     [
         "本局未觸發 16-D 花式匹配（常規動作或未進入花式池）。",
@@ -82,11 +82,11 @@ pub(super) const TABLE: [[&str; 5]; 49] = [
     ["原值 → 新值", "原值 → 新值", "Before → After", "이전 → 이후", "変更前→後"],
     ["動作", "动作", "Clip", "동작", "クリップ"],
     [
-        "點選視窗底部「套用至 FM27」並勾選動作檔選項即可安全套用（自動保留原版備份）。",
-        "点击窗口底部“应用至 FM27”并勾选动作文件选项即可安全应用（自动保留原版备份）。",
-        "Click Apply to FM27 below and tick the animation patch option to apply safely (vanilla backup is preserved).",
-        "하단 'FM27에 적용'에서 동작 파일 옵션을 선택해 안전하게 적용하세요 (원본 백업 보존).",
-        "下部の「FM27へ反映」から動作ファイル適用を選ぶと安全に反映できます（標準バックアップ保持）。",
+        "返回主調校台，點選「套用至 FM27」並勾選動作檔選項。系統會自動保留原版備份。",
+        "返回主调校台，点击“应用至 FM27”并勾选动作文件选项。系统会自动保留原版备份。",
+        "Return to the workbench, click Apply to FM27 and select the animation patch option. The original files are backed up automatically.",
+        "작업대로 돌아가 'FM27에 적용'을 누르고 동작 파일 옵션을 선택하세요. 원본은 자동으로 백업됩니다.",
+        "調整台に戻り、「FM27へ反映」をクリックして動作ファイルの項目にチェックを入れてください。元のファイルは自動でバックアップされます。",
     ],
     ["原版備份有效", "原版备份有效", "Vanilla backup valid", "원본 백업 유효", "標準バックアップ有効"],
     [

@@ -192,7 +192,7 @@ impl MatchScope {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LeverConfig {
     /// Ordered channel IDs (preserves file appearance order; new channels append).
     pub order: Vec<i32>,

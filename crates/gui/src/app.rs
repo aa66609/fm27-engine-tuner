@@ -33,7 +33,7 @@ use crate::settings::{
     AppSettings, LangPref, default_settings_path, save_settings_to_path, window_title_for_lang,
 };
 use crate::status_text::{StatusInputs, fm27_badge_text, status_line};
-use crate::tokens::{FONT_MONO, c, ca, floating_shadow_scaled, fmt_minus_int, spx, tok, u};
+use crate::tokens::{FONT_MONO, ThemeMode, c, ca, floating_shadow_scaled, fmt_minus_int, set_active_theme, spx, tok, u};
 use crate::ui_scale::{
     ScaleOutput, clamp_ui_zoom, compute_scale, step_zoom_down, step_zoom_up,
 };
@@ -334,6 +334,7 @@ pub enum OpenModal {
     Summary,
     LanguagePicker,
     DeployConfirm(MatchScope),
+    SianimPrompt,
     AddMixSource,
     ZoomPopover,
     HeroDiscard(Option<u32>),
@@ -341,7 +342,7 @@ pub enum OpenModal {
 
 impl OpenModal {
     pub(crate) fn is_dimmed(self) -> bool {
-        matches!(self, Self::DeployConfirm(_) | Self::AddMixSource | Self::HeroDiscard(_))
+        matches!(self, Self::DeployConfirm(_) | Self::SianimPrompt | Self::AddMixSource | Self::HeroDiscard(_))
     }
 }
 
@@ -420,6 +421,7 @@ pub struct TunerApp {
     pub(crate) drag_snapshot_pushed: bool,
     pub(crate) editing: Option<EditState>,
     pub(crate) modal: Option<OpenModal>,
+    pub(crate) sianim_prompt: crate::ui_sianim_prompt::SianimPromptState,
     pub(crate) hover_tip: Option<&'static str>,
     pub(crate) cursor_pos: (f32, f32),
     pub(crate) window_size: (f32, f32),
@@ -428,6 +430,8 @@ pub struct TunerApp {
 
     pub(crate) ui_zoom: f32,
     pub(crate) auto_scale: bool,
+    pub(crate) theme: ThemeMode,
+    pub(crate) last_workbench_ws: crate::ws::Workspace,
     pub(crate) last_rem_px: Option<f32>,
     pub(crate) last_scale_out: ScaleOutput,
     pub(crate) force_scale_immediate: bool,
@@ -622,6 +626,7 @@ impl TunerApp {
             drag_snapshot_pushed: false,
             editing: None,
             modal: None,
+            sianim_prompt: crate::ui_sianim_prompt::SianimPromptState::new(settings.sianim_prompt_dismissed),
             hover_tip: None,
             cursor_pos: (init_w * 0.5, init_h * 0.5),
             window_size: (init_w, init_h),
@@ -629,6 +634,8 @@ impl TunerApp {
             hero_toast_gen: 0,
             ui_zoom,
             auto_scale,
+            theme: settings.theme,
+            last_workbench_ws: crate::ws::Workspace::Attr,
             last_rem_px: Some(init_scale.rem_px),
             last_scale_out: init_scale,
             force_scale_immediate: false,
@@ -908,7 +915,7 @@ impl TunerApp {
         if ctrl && !mods.alt && self.modal.is_none()
             && let Some(target) = crate::ws::Workspace::from_ctrl_digit(key)
         {
-            self.switch_workspace(target);
+            self.switch_workspace_from_shortcut(target, window);
             cx.notify();
             return;
         }
@@ -921,9 +928,8 @@ impl TunerApp {
             if self.editing.is_some() {
                 self.commit_active_edit_buffer();
             } else if self.modal.is_some() {
-                self.modal = None;
-                self.armed_delete_id = None;
-            } else if self.ws.active == crate::ws::Workspace::Sandbox && self.handle_sandbox_keys(ev, cx) {
+                self.close_active_modal(cx);
+            } else if self.handle_free_stage_key(ev, window, cx) {
                 return;
             } else {
                 self.dismiss_toast();
@@ -1003,15 +1009,15 @@ impl TunerApp {
             return;
         }
         if self.modal.is_none() {
-            match self.ws.active {
-                crate::ws::Workspace::Sandbox => { self.handle_sandbox_keys(ev, cx); }
-                crate::ws::Workspace::AnimLib => { self.handle_anim_keys(ev, cx); }
-                _ => {}
+            if !ctrl && !mods.alt && !ev.is_held && key.eq_ignore_ascii_case("d") {
+                self.action_toggle_theme(cx);
+                return;
             }
+            self.handle_free_stage_key(ev, window, cx);
         }
     }
 
-    fn schedule_debounced_settings_save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_debounced_settings_save(&mut self, cx: &mut Context<Self>) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         let gen_id = self.settings_save_gen;
         cx.spawn(async move |this, cx| {
@@ -1020,14 +1026,7 @@ impl TunerApp {
                 .await;
             let _ = this.update(cx, |app, _cx| {
                 if app.settings_save_gen == gen_id {
-                    let _ = save_settings_to_path(
-                        &app.settings_path,
-                        &AppSettings {
-                            lang_pref: app.lang_pref,
-                            ui_zoom: app.ui_zoom,
-                            auto_scale: app.auto_scale,
-                        },
-                    );
+                    let _ = save_settings_to_path(&app.settings_path, &app.current_app_settings());
                 }
             });
         })
@@ -1128,14 +1127,7 @@ impl TunerApp {
         self.modal = None;
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         window.set_window_title(window_title_for_lang(new_lang));
-        if let Err(e) = save_settings_to_path(
-            &self.settings_path,
-            &AppSettings {
-                lang_pref: pref,
-                ui_zoom: self.ui_zoom,
-                auto_scale: self.auto_scale,
-            },
-        ) {
+        if let Err(e) = save_settings_to_path(&self.settings_path, &self.current_app_settings()) {
             self.set_toast(ToastKind::Error, format!("{e}"), None, cx);
         }
         cx.notify();
@@ -2186,9 +2178,9 @@ impl TunerApp {
                         .bg(if active {
                             c(tok::PRIMARY)
                         } else {
-                            ca(0x16221C38)
+                            ca(tok::SCROLL_THUMB_A)
                         })
-                        .hover(|s| s.bg(ca(0x176B4688))),
+                        .hover(|s| s.bg(ca(tok::SCROLL_THUMB_HOVER_A))),
                 )
                 .into_any_element(),
         )
@@ -2220,7 +2212,9 @@ impl TunerApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_drag.is_some() {
+        if self.active_drag.is_some() || self.ws.anim.play.scrubbing || self.ws.sandbox.playback.scrubbing {
+            self.ws.anim.play.scrubbing = false;
+            self.ws.sandbox.playback.scrubbing = false;
             self.active_drag = None;
             self.drag_snapshot_pushed = false;
             cx.notify();
@@ -3632,7 +3626,7 @@ impl TunerApp {
                                         .bottom_0()
                                         .left(gpui::relative(anchor_frac.min(0.998)))
                                         .w(px(1.))
-                                        .bg(ca(0x176B4644)),
+                                        .bg(ca(tok::PIVOT_LINE_A)),
                                 )
                                 .child(
                                     div()
@@ -4777,11 +4771,13 @@ impl Render for TunerApp {
         window.set_rem_size(px(out.rem_px));
         self.last_rem_px = Some(out.rem_px);
         self.last_scale_out = out;
+        set_active_theme(self.theme);
 
         let scroll_capture_app = cx.weak_entity();
         let ui_font = self.lang.font();
 
-        div()
+        let free_stage = matches!(self.ws.active, crate::ws::Workspace::Sandbox | crate::ws::Workspace::AnimLib);
+        let root = div()
             .id("fm27-engine-tuner-root")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -4812,19 +4808,28 @@ impl Render for TunerApp {
                 )
                 .absolute()
                 .size_0(),
-            )
-            .child(self.render_top_nav_bar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .overflow_hidden()
-                    .children(self.render_workspace_columns(window, cx)),
-            )
-            .child(self.render_bottom_bar(cx))
-            .children(self.render_overlays(cx))
+            );
+        if free_stage {
+            let body = match self.ws.active {
+                crate::ws::Workspace::Sandbox => self.render_sandbox_free_workspace(window, cx),
+                _ => self.render_anim_free_workspace(window, cx),
+            };
+            root.child(body).children(self.render_overlays(cx))
+        } else {
+            root
+                .child(self.render_top_nav_bar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .overflow_hidden()
+                        .children(self.render_workspace_columns(window, cx)),
+                )
+                .child(self.render_bottom_bar(cx))
+                .children(self.render_overlays(cx))
+        }
     }
 }
 

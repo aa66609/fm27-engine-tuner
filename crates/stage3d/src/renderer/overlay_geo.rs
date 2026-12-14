@@ -92,7 +92,14 @@ pub fn build_overlay_vertices(
     let gold = srgb_hex_to_linear(GOLD_HEX);
     let halo_rgb = srgb_hex_to_linear(KIT_OUTLINE_HEX);
     push_pod_overlays(&mut b, req, halo_rgb);
-    push_actor_overlays(&mut b, req, gold, halo_rgb);
+    let ov = &req.overlay;
+    if ov.show_actor_rings {
+        push_actor_overlays(&mut b, req, gold, halo_rgb);
+    }
+    if ov.root_trail_xz.len() >= 2 {
+        let pts: Vec<[f32; 3]> = ov.root_trail_xz.iter().map(|p| [p[0], 0.016, p[1]]).collect();
+        b.push_polyline_halo(&pts, 0.028, 2.0, [gold[0], gold[1], gold[2], 1.0], Some((5.0, 4.0)), halo_rgb);
+    }
     push_ball_overlays(&mut b, req, gold, halo_rgb);
     b.verts
 }
@@ -199,11 +206,6 @@ fn push_actor_overlays(
         let [lx, lz] = bearing_to_xz(ov.exit_angle_deg - 17.0, 1.85);
         let [rx, rz] = bearing_to_xz(ov.exit_angle_deg + 17.0, 1.85);
         b.push_tri(tip, [orig[0] + lx, 0.026, orig[1] + lz], [orig[0] + rx, 0.026, orig[1] + rz], [gold[0], gold[1], gold[2], 1.0]);
-    }
-
-    if ov.root_trail_xz.len() >= 2 {
-        let pts: Vec<[f32; 3]> = ov.root_trail_xz.iter().map(|p| [p[0], 0.016, p[1]]).collect();
-        b.push_polyline_halo(&pts, 0.028, 2.0, [gold[0], gold[1], gold[2], 1.0], Some((5.0, 4.0)), halo_rgb);
     }
 }
 

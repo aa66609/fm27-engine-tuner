@@ -12,14 +12,15 @@ pub use super::choreography::is_pod_pair_divergent;
 
 use super::choreography::{
     ChoreographyPools, DuelMode, DuelPayload, PayloadMeta, PodBuildInput, PodLayout, PodVariant,
-    assemble_duel_payload, build_pod_choreography, compute_pod_layout,
+    assemble_duel_payload_with_genders, build_pod_choreography, compute_pod_layout,
 };
+use super::clip_hunt::{ClipHunt, ClipHuntTarget};
 use super::duel::{
     DecisionBranch, TrialEnv, TrialEvalResult, build_divergence_gate_chain,
-    evaluate_trial_with_kick1, is_eval_pair_divergent, paired_seed_rngs,
+    evaluate_trial_with_kick1, is_eval_pair_divergent_for_genders, paired_seed_rngs,
 };
 use super::motion_matcher::{ActionSet, MotionMatcherBank};
-use super::pcg32::pick_lang;
+use super::pcg32::{Pcg32, pick_lang};
 use super::player_eval::{
     PlayerEvalInput, ResolvedPlayerState, SandboxHeroEvalTarget, SandboxPlayerProfile,
     resolve_player_state,
@@ -42,6 +43,18 @@ pub struct DuelRequest<'a> {
     pub lang: Lang,
 }
 
+impl DuelRequest<'_> {
+    pub(super) fn clip_hunt_target<'a>(
+        &'a self, tuned_profile: Option<&'a SandboxPlayerProfile>, side: PodVariant, clip_id: u32,
+    ) -> ClipHuntTarget<'a> {
+        let profile = match side {
+            PodVariant::Vanilla => self.profile,
+            PodVariant::Tuned => tuned_profile.unwrap_or(self.profile),
+        };
+        ClipHuntTarget { scenario: self.scenario, patch_cfg: self.patch_cfg, profile, side, clip_id }
+    }
+}
+
 /// Collection of sequential divergent (or random) duels with deduplicated clip keys.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DivergentReelPayload {
@@ -54,6 +67,7 @@ struct PreparedDuel<'a> {
     bank: &'a MotionMatcherBank,
     pools: &'a ChoreographyPools,
     req: &'a DuelRequest<'a>,
+    tuned_profile: &'a SandboxPlayerProfile,
     van_p: ResolvedPlayerState,
     tun_p: ResolvedPlayerState,
     defenders: Vec<DefenderEffective>,
@@ -68,14 +82,16 @@ fn prepare_duel<'a>(
     bank: &'a MotionMatcherBank,
     pools: &'a ChoreographyPools,
     req: &'a DuelRequest<'a>,
+    tuned_profile_override: Option<&'a SandboxPlayerProfile>,
 ) -> PreparedDuel<'a> {
+    let tuned_profile = tuned_profile_override.unwrap_or(req.profile);
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
     let no_hero = SandboxHeroEvalTarget::default();
     let van_p = resolve_player_state(&PlayerEvalInput {
         profile: req.profile, levers: &van_levers, hero: None, hero_target: &no_hero, is_watched_match: req.is_watched_match,
     });
     let tun_p = resolve_player_state(&PlayerEvalInput {
-        profile: req.profile, levers: req.tuned_levers, hero: req.tuned_hero,
+        profile: tuned_profile, levers: req.tuned_levers, hero: req.tuned_hero,
         hero_target: req.hero_target, is_watched_match: req.is_watched_match,
     });
     let defenders: Vec<DefenderEffective> = req.scenario.defenders.iter().map(build_defender_effective).collect();
@@ -88,14 +104,21 @@ fn prepare_duel<'a>(
     let scan_action1 = req.patch_cfg.is_hidden_enabled(4716)
         && req.patch_cfg.pass_skill_target == PassSkillTarget::Kick;
     PreparedDuel {
-        bank, pools, req, van_p, tun_p, defenders, pressure, pod_layout, tun_sets,
+        bank, pools, req, tuned_profile, van_p, tun_p, defenders, pressure, pod_layout, tun_sets,
         allow_hidden_5253, scan_action1,
     }
 }
 
 fn eval_pair_on_seed(prep: &PreparedDuel<'_>, seed: u32, detailed: bool) -> (TrialEvalResult, TrialEvalResult) {
-    let (mut rv, mut qv, _) = paired_seed_rngs(seed);
-    let (mut rt, mut qt, _) = paired_seed_rngs(seed);
+    let (rng, query, _) = paired_seed_rngs(seed);
+    eval_pair(prep, seed % 100_000, detailed, (rng, query))
+}
+
+fn eval_pair(
+    prep: &PreparedDuel<'_>, tid: u32, detailed: bool, streams: (Pcg32, Pcg32),
+) -> (TrialEvalResult, TrialEvalResult) {
+    let (mut rv, mut qv) = streams;
+    let (mut rt, mut qt) = streams;
     let env_v = TrialEnv {
         player: &prep.van_p, scenario: prep.req.scenario, defenders: &prep.defenders, pressure: &prep.pressure,
         pod_layout: &prep.pod_layout, action_sets: prep.bank.vanilla_sets(),
@@ -106,7 +129,6 @@ fn eval_pair_on_seed(prep: &PreparedDuel<'_>, seed: u32, detailed: bool) -> (Tri
         pod_layout: &prep.pod_layout, action_sets: &prep.tun_sets,
         female_scale: prep.bank.female_scale(), detailed, lang: prep.req.lang,
     };
-    let tid = seed % 100_000;
     (
         evaluate_trial_with_kick1(&env_v, &mut rv, &mut qv, tid, prep.scan_action1),
         evaluate_trial_with_kick1(&env_t, &mut rt, &mut qt, tid, prep.scan_action1),
@@ -148,7 +170,13 @@ pub fn decorate_duel_summary(duel: &mut DuelPayload, lang: Lang) {
 }
 
 fn build_duel_for_seed(prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scanned_trials: u32) -> DuelPayload {
-    let (mut van_res, mut tun_res) = eval_pair_on_seed(prep, seed, true);
+    build_duel_from_pair(prep, seed, mode, scanned_trials, eval_pair_on_seed(prep, seed, true))
+}
+
+fn build_duel_from_pair(
+    prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scanned_trials: u32,
+    (mut van_res, mut tun_res): (TrialEvalResult, TrialEvalResult),
+) -> DuelPayload {
     let (_, _, mut vr_v) = paired_seed_rngs(seed);
     let (_, _, mut vr_t) = paired_seed_rngs(seed);
 
@@ -165,7 +193,7 @@ fn build_duel_for_seed(prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scann
     let tun_pod = build_pod_choreography(
         prep.pools,
         &PodBuildInput {
-            variant: PodVariant::Tuned, seed, profile: prep.req.profile, scenario: prep.req.scenario,
+            variant: PodVariant::Tuned, seed, profile: prep.tuned_profile, scenario: prep.req.scenario,
             player_state: &prep.tun_p, defenders: &prep.defenders, pressure: &prep.pressure,
             pod_layout: &prep.pod_layout, allow_hidden_5253: prep.allow_hidden_5253, lang: prep.req.lang,
         },
@@ -173,12 +201,10 @@ fn build_duel_for_seed(prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scann
         &mut vr_t,
     );
 
-    van_res.telemetry.defender_outcomes = van_res.defender_outcomes.clone();
-    tun_res.telemetry.defender_outcomes = tun_res.defender_outcomes.clone();
     let gate_chain = build_divergence_gate_chain(
-        &prep.van_p, &prep.tun_p, &van_res.telemetry, &tun_res.telemetry, prep.req.lang,
+        &prep.van_p, &prep.tun_p, &van_pod.telemetry, &tun_pod.telemetry, prep.req.lang,
     );
-    let mut payload = assemble_duel_payload(
+    let mut payload = assemble_duel_payload_with_genders(
         prep.pools,
         van_pod,
         tun_pod,
@@ -186,6 +212,7 @@ fn build_duel_for_seed(prep: &PreparedDuel<'_>, seed: u32, mode: DuelMode, scann
         &PayloadMeta {
             scenario: prep.req.scenario, gender: prep.van_p.gender, seed, mode, scanned_trials, lang: prep.req.lang,
         },
+        prep.tun_p.gender,
     );
     payload.divergence_summary = decorate_summary(
         &payload.gate_chain.summary, payload.divergent, mode, scanned_trials, seed, prep.req.lang,
@@ -217,7 +244,20 @@ pub fn generate_duel_choreography(
     mode: DuelMode,
     scanned_trials: u32,
 ) -> DuelPayload {
-    let prep = prepare_duel(bank, pools, req);
+    generate_duel_choreography_paired(bank, pools, req, None, seed, mode, scanned_trials)
+}
+
+/// Generates one synchronized `(Vanilla, Tuned)` duel supporting an independent Tuned player profile.
+pub fn generate_duel_choreography_paired(
+    bank: &MotionMatcherBank,
+    pools: &ChoreographyPools,
+    req: &DuelRequest<'_>,
+    tuned_profile: Option<&SandboxPlayerProfile>,
+    seed: u32,
+    mode: DuelMode,
+    scanned_trials: u32,
+) -> DuelPayload {
+    let prep = prepare_duel(bank, pools, req, tuned_profile);
     build_duel_for_seed(&prep, seed, mode, scanned_trials.max(1))
 }
 
@@ -230,20 +270,82 @@ pub fn find_divergent_duel(
     base_seed: u32,
     max_trials: u32,
 ) -> DuelPayload {
-    let prep = prepare_duel(bank, pools, req);
+    find_divergent_duel_paired(bank, pools, req, None, base_seed, max_trials)
+}
+
+/// Scans sequential PCG32 seeds supporting an independent Tuned player profile (Dual-Player PK).
+pub fn find_divergent_duel_paired(
+    bank: &MotionMatcherBank,
+    pools: &ChoreographyPools,
+    req: &DuelRequest<'_>,
+    tuned_profile: Option<&SandboxPlayerProfile>,
+    base_seed: u32,
+    max_trials: u32,
+) -> DuelPayload {
+    let prep = prepare_duel(bank, pools, req, tuned_profile);
     find_divergent_with_prep(&prep, base_seed, max_trials)
+}
+
+pub(super) fn find_duel_for_clip_paired(
+    bank: &MotionMatcherBank,
+    pools: &ChoreographyPools,
+    req: &DuelRequest<'_>,
+    tuned_profile: Option<&SandboxPlayerProfile>,
+    base_seed: u32,
+    target_side: PodVariant,
+    target_clip_id: u32,
+    max_trials: u32,
+) -> (DuelPayload, bool) {
+    let mut prep = prepare_duel(bank, pools, req, tuned_profile);
+    let target = req.clip_hunt_target(tuned_profile, target_side, target_clip_id);
+    let hunt = ClipHunt::resolve(bank, pools, target, Some(&prep.tun_sets));
+    let usual_scan = prep.scan_action1;
+    prep.scan_action1 |= matches!(hunt, ClipHunt::Matcher { kick: true });
+    let key = format!("pack:{target_clip_id}");
+    let mut fallback_exact = None;
+    let limit = if hunt.is_eligible() { max_trials.min(4096) } else { 0 };
+    let mut stop_at = limit;
+    for k in 0..limit {
+        if k >= stop_at { break; }
+        let seed = base_seed.wrapping_add(k);
+        if let ClipHunt::Special(branch, gender) = hunt {
+            let (_, _, mut vr) = paired_seed_rngs(seed);
+            if pools.pick_attacker_clip(branch, None, gender, &mut vr).id != target_clip_id { continue; }
+        }
+        let (van, tun) = eval_pair_on_seed(&prep, seed, false);
+        let target = match target_side {
+            PodVariant::Vanilla => &van,
+            PodVariant::Tuned => &tun,
+        };
+        if !hunt.is_candidate(target, target_clip_id) { continue; }
+        let duel = build_duel_for_seed(&prep, seed, DuelMode::Divergent, k + 1);
+        let pod = match target_side {
+            PodVariant::Vanilla => &duel.vanilla,
+            PodVariant::Tuned => &duel.tuned,
+        };
+        if !hunt.is_visible(pod, target_clip_id, &key) { continue; }
+        if duel.divergent { return (duel, true); }
+        if fallback_exact.is_none() {
+            fallback_exact = Some(duel);
+            stop_at = k + 1 + 128;
+        }
+    }
+    if let Some(duel) = fallback_exact { return (duel, true); }
+    prep.scan_action1 = usual_scan;
+    (find_divergent_with_prep(&prep, base_seed, 512), false)
 }
 
 fn find_divergent_with_prep(prep: &PreparedDuel<'_>, base_seed: u32, max_trials: u32) -> DuelPayload {
     let limit = max_trials.clamp(1, 1024);
     let mut best: Option<(u32, u32, i32)> = None;
+    let same_gender = prep.van_p.gender == prep.tun_p.gender;
     let mut stop_at = limit;
     let mut k = 0u32;
 
     while k < stop_at {
         let cand_seed = base_seed.wrapping_add(k);
         let (van_res, tun_res) = eval_pair_on_seed(prep, cand_seed, false);
-        let mut is_div = is_eval_pair_divergent(&van_res, &tun_res);
+        let mut is_div = is_eval_pair_divergent_for_genders(&van_res, &tun_res, same_gender);
         if (!is_div && prep.allow_hidden_5253 && tun_res.had_tackle_lunge)
             || ((is_div || van_res.chosen_contact_frame != tun_res.chosen_contact_frame)
                 && van_res.final_action_id == 1
@@ -277,6 +379,10 @@ fn find_divergent_with_prep(prep: &PreparedDuel<'_>, base_seed: u32, max_trials:
         let duel = build_duel_for_seed(prep, seed, DuelMode::Divergent, scanned);
         if duel.divergent { return duel; }
     }
+    let first_duel = build_duel_for_seed(prep, base_seed, DuelMode::Divergent, 1);
+    if first_duel.divergent {
+        return first_duel;
+    }
     build_duel_for_seed(prep, base_seed, DuelMode::Divergent, limit)
 }
 
@@ -289,8 +395,21 @@ pub fn generate_divergent_reel(
     count: usize,
     mode: DuelMode,
 ) -> DivergentReelPayload {
+    generate_divergent_reel_paired(bank, pools, req, None, base_seed, count, mode)
+}
+
+/// Generates a multi-seed duel reel supporting an independent Tuned player profile (Dual-Player PK).
+pub fn generate_divergent_reel_paired(
+    bank: &MotionMatcherBank,
+    pools: &ChoreographyPools,
+    req: &DuelRequest<'_>,
+    tuned_profile: Option<&SandboxPlayerProfile>,
+    base_seed: u32,
+    count: usize,
+    mode: DuelMode,
+) -> DivergentReelPayload {
     let n = count.clamp(1, 20);
-    let prep = prepare_duel(bank, pools, req);
+    let prep = prepare_duel(bank, pools, req, tuned_profile);
     let mut duels = Vec::with_capacity(n);
     let mut union_keys = BTreeSet::new();
     let mut cursor = base_seed;
@@ -309,4 +428,72 @@ pub fn generate_divergent_reel(
     }
 
     DivergentReelPayload { count: duels.len(), duels, clip_keys_needed: union_keys.into_iter().collect() }
+}
+
+#[cfg(test)]
+pub(super) fn stage_divergence_pct_for_trials(
+    engine: &super::SandboxEngine, req: &DuelRequest<'_>, tuned: &SandboxPlayerProfile, trials: u32,
+) -> f64 {
+    use rayon::prelude::*;
+    let prep = prepare_duel(engine.bank(), engine.pools(), req, Some(tuned));
+    let count = (0..trials).into_par_iter().filter(|&t| {
+        let streams = super::monte_carlo_tables::trial_rngs(t);
+        let pair = eval_pair(&prep, t, true, streams);
+        build_duel_from_pair(&prep, t, DuelMode::Random, 1, pair).divergent
+    }).count();
+    super::pcg32::round_dec(count as f64 / f64::from(trials) * 100.0, 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::monte_carlo_tables::trial_rngs;
+    use crate::sim::{GateStatus, SandboxEngine, SimRequest, player_preset_by_id, scenario_preset_by_id};
+    use fm27_tuner_core::hero_mode::HeroMode;
+
+    #[test]
+    fn monte_carlo_counts_match_detailed_stage_gates_and_hidden_outcomes() {
+        check_stage_counts(&SandboxEngine::new_synthetic());
+        if let Some(dir) = std::env::var_os("FM27_SIANIM_DIR") {
+            let cat = crate::sianim::AnimCatalog::load_from_sianim_dir(std::path::Path::new(&dir));
+            check_stage_counts(&SandboxEngine::from_catalog(Some(&cat)));
+        }
+    }
+
+    fn check_stage_counts(eng: &SandboxEngine) {
+        let hero = HeroConfig { mode: HeroMode::On, ..Default::default() };
+        let target = SandboxHeroEvalTarget { apply_to_sandbox_player: true, ..Default::default() };
+        let mut patch = SianimPatchConfig::default();
+        patch.enabled_hidden_ids.extend([5098, 5253]);
+        let req = DuelRequest {
+            profile: &player_preset_by_id("avg", Lang::En).profile,
+            scenario: &scenario_preset_by_id("1v2_front_rear", Lang::En).scenario,
+            tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: Some(&hero),
+            hero_target: &target, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
+        };
+        let tuned = player_preset_by_id("superstar", Lang::En).profile;
+        let prep = prepare_duel(eng.bank(), eng.pools(), &req, Some(&tuned));
+        let sim = eng.run_simulation_paired(&SimRequest {
+            profile: req.profile, scenario: req.scenario, tuned_levers: req.tuned_levers,
+            tuned_hero: req.tuned_hero, hero_target: &target, patch_cfg: &patch,
+            is_watched_match: true, trials: 10_000, lang: Lang::En,
+        }, Some(&tuned));
+        let (mut gates, mut first) = ([0; 5], [0; 5]);
+        let (mut rare, mut clip) = (0, 0);
+        for t in 0..sim.trials {
+            let pair = eval_pair(&prep, t, true, trial_rngs(t));
+            let duel = build_duel_from_pair(&prep, t, DuelMode::Random, 1, pair);
+            let trace = duel.tuned.trace;
+            rare += u32::from(trace.chosen_branch == DecisionBranch::Rare);
+            clip += u32::from(trace.chosen_clip_key == "pack:5098");
+            for (i, gate) in duel.gate_chain.gates.iter().enumerate() {
+                gates[i] += u32::from(gate.status != GateStatus::Match);
+                first[i] += u32::from(gate.status == GateStatus::FirstDivergence);
+            }
+        }
+        assert!(clip > 0 && rare >= clip);
+        assert_eq!((sim.tuned_rare_count, sim.tuned_5098_count), (rare, clip));
+        assert_eq!(sim.first_gate_counts, first);
+        assert_eq!(sim.gate_diff_counts, gates);
+    }
 }

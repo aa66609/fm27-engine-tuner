@@ -2,27 +2,29 @@ use crate::app::{OpenModal, TunerApp};
 use crate::hero_feedback::{HeroToast, expire_transient_hero_toasts_if_visible, is_transient_hero_toast};
 use crate::hero_roster::UidCheck;
 use crate::hero_text::{HeroText, text};
-use crate::tokens::{c, ca, floating_shadow_scaled, tok, u};
+use crate::tokens::{c, floating_shadow_scaled, tok, u};
 use crate::ui_hero_dialogs::Act;
 use gpui::{AnyElement, AsyncApp, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, Stateful, WeakEntity, div, prelude::*};
 use std::time::Duration;
 
-fn toast_tone(toast: &HeroToast) -> u32 {
+fn toast_colors(toast: &HeroToast) -> (u32, u32) {
     match toast {
-        HeroToast::Created(_) | HeroToast::Added(..) | HeroToast::Removed(_) | HeroToast::TuneSkipped(..) => tok::TOAST_BG,
-        HeroToast::KeptExisting | HeroToast::PresetBusy { .. } => tok::BOOST_INK,
-        HeroToast::SavedReadError(_) | HeroToast::Error(_) => tok::ERR,
+        HeroToast::Created(_) | HeroToast::Added(..) | HeroToast::Removed(_) | HeroToast::TuneSkipped(..) => (tok::TOAST_BG, tok::TOAST_INK),
+        HeroToast::KeptExisting | HeroToast::PresetBusy { .. } => (tok::BOOST_INK, tok::PRIMARY_INK),
+        HeroToast::SavedReadError(_) | HeroToast::Error(_) => (tok::ERR, tok::PRIMARY_INK),
     }
 }
 
-fn toast_btn(id: &'static str, label: &str, enabled: bool) -> Stateful<Div> {
+fn toast_btn(id: &'static str, label: &str, enabled: bool, fg: u32) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
         .px(u(8.))
         .py(u(2.))
         .rounded(u(5.))
-        .bg(ca(0xFFFFFF24))
+        .border_1()
+        .border_color(c(fg))
+        .text_color(c(fg))
         .font_weight(FontWeight::SEMIBOLD)
         .when(!enabled, |d| d.opacity(0.5))
         .when(enabled, |d| d.cursor(CursorStyle::PointingHand))
@@ -192,6 +194,7 @@ impl TunerApp {
                     Some(info) => info.warnings(lang),
                     None => Vec::new(),
                 };
+                let (bg_col, fg_col) = toast_colors(toast);
                 div()
                     .id(SharedString::from(format!("hero-toast-{i}")))
                     .occlude()
@@ -199,8 +202,8 @@ impl TunerApp {
                     .px(u(14.))
                     .py(u(9.))
                     .rounded(u(8.))
-                    .bg(c(toast_tone(toast)))
-                    .text_color(c(tok::TOAST_INK))
+                    .bg(c(bg_col))
+                    .text_color(c(fg_col))
                     .shadow(floating_shadow_scaled(scale))
                     .flex()
                     .items_start()
@@ -222,14 +225,15 @@ impl TunerApp {
                                         div()
                                             .text_size(u(11.))
                                             .line_height(u(15.))
-                                            .text_color(ca(0xFFFFFFB3))
+                                            .text_color(c(fg_col))
+                                            .opacity(0.85)
                                             .child(line)
                                     }),
                             ),
                     )
                     .when(readd.is_some(), |d| {
                         d.child(
-                            toast_btn("hero-toast-readd", text(HeroText::Readd, lang), can_readd).when(
+                            toast_btn("hero-toast-readd", text(HeroText::Readd, lang), can_readd, fg_col).when(
                                 can_readd,
                                 |d| d.on_click(cx.listener(|this, _, _, cx| this.hero_act(Act::Readd, cx))),
                             ),
@@ -237,7 +241,7 @@ impl TunerApp {
                     })
                     .when(matches!(toast, HeroToast::KeptExisting) && desk.path().is_some(), |d| {
                         d.child(
-                            toast_btn("hero-toast-reveal", text(HeroText::Reveal, lang), true)
+                            toast_btn("hero-toast-reveal", text(HeroText::Reveal, lang), true, fg_col)
                                 .on_click(cx.listener(|this, _, _, cx| this.hero_act(Act::Reveal, cx))),
                         )
                     })
@@ -247,7 +251,7 @@ impl TunerApp {
                             .flex_none()
                             .pl(u(4.))
                             .cursor(CursorStyle::PointingHand)
-                            .text_color(ca(0xFFFFFFB3))
+                            .text_color(c(fg_col))
                             .on_click(cx.listener(move |this, _, _, cx| this.hero_act(Act::Dismiss(i), cx)))
                             .child("✕"),
                     )

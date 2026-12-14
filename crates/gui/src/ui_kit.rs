@@ -397,7 +397,7 @@ pub(crate) fn armed_button(
             let bg = match tone { ArmedTone::PrimaryCommit => tok::BOOST_INK, ArmedTone::DangerRevert => tok::ERR };
             base.bg(c(bg)).text_color(c(tok::PRIMARY_INK)).cursor(CursorStyle::PointingHand)
                 .child(labels.armed)
-                .child(div().px(u(5.)).py(u(1.)).rounded(u(4.)).bg(ca(0xFFFFFF24)).font_family(FONT_MONO).text_size(u(10.5)).text_color(c(tok::PRIMARY_INK)).child(secs_left.to_string()))
+                .child(div().px(u(5.)).py(u(1.)).rounded(u(4.)).bg(ca(tok::WARN_COUNTDOWN_A)).font_family(FONT_MONO).text_size(u(10.5)).text_color(c(tok::PRIMARY_INK)).child(secs_left.to_string()))
         }
         ArmedState::Busy => base
             .bg(c(tok::FILL)).border_1().border_color(c(tok::LINE))

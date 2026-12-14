@@ -1,5 +1,3 @@
-//! Sandbox (`Ctrl+4`) 268px left rail: sticky Live Sync / What-If card + 4 collapsible accordions.
-
 use crate::anim_text::{self, AnimText};
 use crate::app::TunerApp;
 use crate::i18n::{attr_name, preset_label};
@@ -20,7 +18,6 @@ use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, Share
 use std::rc::Rc;
 use std::time::Instant;
 
-/// Renders a compact selectable pill button shared by Sandbox rail and diff controls.
 pub(crate) fn sandbox_pill_btn(
     id: SharedString,
     label: impl Into<SharedString>,
@@ -53,7 +50,7 @@ fn pill_btn(
     sandbox_pill_btn(id, label, active, false, on_click)
 }
 
-fn mini_step(
+pub(crate) fn mini_step(
     id_base: String,
     label: String,
     val: String,
@@ -73,7 +70,6 @@ fn mini_step(
 }
 
 impl TunerApp {
-    /// Renders the Sandbox 268px left rail (`rail_frame_w(268.)`).
     pub(crate) fn render_sandbox_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let open = self.ws.sandbox.open_sections;
@@ -103,14 +99,39 @@ impl TunerApp {
             .into_any_element()
     }
 
-    fn render_live_sync_card(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_live_sync_card(&self, cx: &mut Context<Self>) -> Div {
+        self.render_live_sync_card_opts(true, cx)
+    }
+
+    pub(crate) fn sandbox_write_back_button(&self, footer: bool, cx: &mut Context<Self>) -> AnyElement {
+        let sbx = &self.ws.sandbox;
+        let state = if sbx.what_if.overrides.is_empty() {
+            ArmedState::Disabled
+        } else if let Some(secs) = sbx.remaining_secs(Instant::now()) {
+            ArmedState::Armed { secs_left: secs as u8 }
+        } else {
+            ArmedState::Idle
+        };
+        let label = SharedString::from(if footer {
+            self.t("寫回主調校台", "写回主调校台", "Write to Workbench", "작업대에 반영", "調整台へ反映")
+        } else { text(SandboxText::WriteBack, self.lang) });
+        armed_button("sbx-write-back", state, ArmedTone::PrimaryCommit, ArmedLabels {
+            idle: label.clone(), armed: label, busy: text(SandboxText::Computing, self.lang).into(),
+        }, if footer { 30. } else { 24. })
+            .when(footer && state == ArmedState::Idle, |b| b.bg(c(tok::GOLD_SOFT)).text_color(c(tok::GOLD_INK))
+                .border_1().border_color(c(tok::GOLD)).hover(|s| s.bg(c(tok::GOLD)).text_color(c(tok::KIT_OUTLINE))))
+            .when(state != ArmedState::Disabled, |b| b.on_click(cx.listener(|this, _, _, cx| this.sandbox_press_write_back(cx))))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_live_sync_card_opts(&self, allow_inline_expand: bool, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let sbx = &self.ws.sandbox;
         let ov_n = sbx.what_if_override_count();
         let active = ov_n > 0;
         let hero_mode = self.ws.hero.config().map_or(HeroMode::Off, |h| h.mode);
         let mut summary = format!("{} · {}", star_mode_chip(self.config.star_flair.mode, lang), hero_mode_name(hero_mode, lang));
-        if sbx.player.hero_target.zone_preview_active {
+        if sbx.effective_right_player().hero_target.zone_preview_active {
             summary.push_str(&format!(" · {}", text(SandboxText::WhatIfZone, lang)));
         }
         let mut chips: Vec<String> = Vec::new();
@@ -123,22 +144,6 @@ impl TunerApp {
             chips.push(if z { text(SandboxText::WhatIfZone, lang).to_owned() } else { format!("✕ {}", text(SandboxText::WhatIfZone, lang)) });
         }
 
-        let armed_rem = sbx.what_if.remaining_secs(Instant::now());
-        let armed_state = match armed_rem {
-            Some(s) => ArmedState::Armed { secs_left: s as u8 },
-            None => ArmedState::Idle,
-        };
-        let write_btn = armed_button(
-            "sbx-write-back", armed_state, ArmedTone::PrimaryCommit,
-            ArmedLabels {
-                idle: SharedString::from(text(SandboxText::WriteBack, lang)),
-                armed: SharedString::from(text(SandboxText::WriteBack, lang)),
-                busy: SharedString::from(text(SandboxText::Computing, lang)),
-            },
-            24.,
-        )
-        .on_click(cx.listener(|this, _, _, cx| { this.sandbox_press_write_back(cx); }));
-
         div()
             .flex_none().m(u(8.)).p(u(8.)).rounded(u(8.))
             .bg(c(if active { tok::BOOST_SOFT } else { tok::PRIMARY_SOFT }))
@@ -149,14 +154,14 @@ impl TunerApp {
                 div().flex().items_center().justify_between().gap(u(6.))
                     .child(div().text_size(u(11.5)).font_weight(FontWeight::BOLD).text_color(c(if active { tok::BOOST_INK } else { tok::PRIMARY }))
                         .child(if active { fill(SandboxText::WhatIfActiveTitle, lang, &[("n", &ov_n.to_string())]) } else { text(SandboxText::SyncLiveTitle, lang).to_owned() }))
-                    .child(
+                    .when(allow_inline_expand, |d| d.child(
                         div().id("sbx-whatif-toggle").h(u(20.)).px(u(7.)).rounded(u(5.)).bg(c(tok::SURFACE))
                             .border_1().border_color(c(tok::LINE_STRONG)).hover(|s| s.border_color(c(tok::PRIMARY)))
                             .flex().items_center().text_size(u(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::INK))
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(|this, _, _, cx| { this.ws.sandbox.what_if.expanded = !this.ws.sandbox.what_if.expanded; cx.notify(); }))
                             .child(text(if sbx.what_if.expanded { SandboxText::WhatIfClose } else { SandboxText::WhatIfBtn }, lang)),
-                    ),
+                    )),
             )
             .when(!active, |d| d.child(div().text_size(u(10.5)).text_color(c(tok::MUTED)).child(summary)))
             .when(active, |d| {
@@ -166,24 +171,24 @@ impl TunerApp {
                 })))
                 .child(
                     div().flex().items_center().gap(u(5.))
-                        .child(write_btn)
+                        .when(allow_inline_expand, |d| d.child(self.sandbox_write_back_button(false, cx)))
                         .child(
                             div().id("sbx-whatif-reset").h(u(24.)).px(u(8.)).rounded(u(7.)).bg(c(tok::SURFACE))
                                 .border_1().border_color(c(tok::LINE_STRONG)).hover(|s| s.border_color(c(tok::PRIMARY)))
                                 .flex().items_center().text_size(u(11.)).text_color(c(tok::INK)).cursor(CursorStyle::PointingHand)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ws.sandbox.what_if.overrides = Default::default();
-                                    this.ws.sandbox.what_if.write_back_armed_at = None;
+                                    this.ws.sandbox.what_if.armed_write_back = None;
                                     this.sandbox_refresh_all(cx);
                                 }))
                                 .child(text(SandboxText::ResetWhatIf, lang)),
                         ),
                 )
             })
-            .when(sbx.what_if.expanded, |d| d.child(self.render_what_if_controls(cx)))
+            .when(allow_inline_expand && sbx.what_if.expanded, |d| d.child(self.render_what_if_controls(cx)))
     }
 
-    fn render_what_if_controls(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_what_if_controls(&self, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let wi = &self.ws.sandbox.what_if.overrides;
         let curves: [Option<BuiltinPreset>; 4] = [None, Some(BuiltinPreset::Balanced), Some(BuiltinPreset::Gentle50), Some(BuiltinPreset::VanillaOff)];
@@ -225,9 +230,9 @@ impl TunerApp {
             })).child(pill_btn(
                 SharedString::from("sbx-wi-zone"),
                 text(SandboxText::WhatIfZone, lang),
-                wi.hero_zone_preview.unwrap_or(self.ws.sandbox.player.hero_target.zone_preview_active),
+                wi.hero_zone_preview.unwrap_or(self.ws.sandbox.effective_right_player().hero_target.zone_preview_active),
                 cx.listener(|this, _, _, cx| {
-                    let base = this.ws.sandbox.player.hero_target.zone_preview_active;
+                    let base = this.ws.sandbox.effective_right_player().hero_target.zone_preview_active;
                     this.ws.sandbox.what_if.overrides.hero_zone_preview =
                         toggle_what_if_zone(this.ws.sandbox.what_if.overrides.hero_zone_preview, base);
                     this.sandbox_refresh_all(cx);
@@ -308,11 +313,11 @@ impl TunerApp {
                     .child(
                         div().flex().gap(u(4.)).items_center()
                             .child(div().flex_1().min_w_0().child(self.render_seg_control("sbx-gender-seg", &[SharedString::from(anim_text::text(AnimText::GenderMale, lang)), SharedString::from(anim_text::text(AnimText::GenderFemale, lang))], usize::from(pl.profile.gender == PlayerGender::Female), 22., |this, i, _, cx| {
-                                this.ws.sandbox.player.profile.gender = if i == 1 { PlayerGender::Female } else { PlayerGender::Male };
+                                this.ws.sandbox.player.set_gender(if i == 1 { PlayerGender::Female } else { PlayerGender::Male });
                                 this.sandbox_refresh_all(cx);
                             }, cx)))
                             .child(pill_btn(SharedString::from("sbx-gk-flag"), text(SandboxText::GkFlag, lang), pl.profile.is_goalkeeper, cx.listener(|this, _, _, cx| {
-                                this.ws.sandbox.player.profile.is_goalkeeper = !this.ws.sandbox.player.profile.is_goalkeeper;
+                                this.ws.sandbox.player.set_goalkeeper(!this.ws.sandbox.player.profile.is_goalkeeper);
                                 this.sandbox_refresh_all(cx);
                             }))),
                     ),
@@ -328,10 +333,20 @@ impl TunerApp {
             })))
     }
 
-    fn render_scenario_acc(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_scenario_acc(&self, cx: &mut Context<Self>) -> Div {
+        let presets = scenario_presets(self.lang);
+        div().flex().flex_col().gap(u(6.))
+            .children(presets.chunks(2).map(|pair| div().flex().gap(u(4.)).children(pair.iter().map(|p| {
+                let id = p.id;
+                div().flex_1().min_w_0().child(pill_btn(format!("sbx-sc-{id}").into(), p.label_for(self.lang),
+                    self.ws.sandbox.scenario.preset_id == id, cx.listener(move |this, _, _, cx| this.sandbox_select_scenario(id, cx))))
+            }))))
+            .child(self.render_scenario_acc_compact(cx))
+    }
+
+    pub(crate) fn render_scenario_acc_compact(&self, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let sc = &self.ws.sandbox.scenario;
-        let presets = scenario_presets(lang);
         let pressure = compute_multi_defender_pressure(&sc.config.defenders, sc.config.exit_angle_deg, sc.config.danger_zone);
         let entity = cx.entity().clone();
         let radar = render_radar_pad(
@@ -358,13 +373,6 @@ impl TunerApp {
 
         div()
             .px(u(8.)).pb(u(8.)).flex().flex_col().gap(u(6.))
-            .child(div().flex().flex_col().gap(u(3.)).children((0..4).map(|r| {
-                let (a, b) = (&presets[r * 2], &presets[r * 2 + 1]);
-                let (aid, bid) = (a.id, b.id);
-                div().flex().gap(u(4.))
-                    .child(div().flex_1().min_w_0().child(pill_btn(SharedString::from(format!("sbx-sc-{aid}")), a.label_for(lang), sc.preset_id == aid, cx.listener(move |this, _, _, cx| { this.ws.sandbox.scenario.apply_preset(aid, this.lang); this.sandbox_refresh_all(cx); }))))
-                    .child(div().flex_1().min_w_0().child(pill_btn(SharedString::from(format!("sbx-sc-{bid}")), b.label_for(lang), sc.preset_id == bid, cx.listener(move |this, _, _, cx| { this.ws.sandbox.scenario.apply_preset(bid, this.lang); this.sandbox_refresh_all(cx); }))))
-            })))
             .child(div().w_full().flex().justify_center().child(radar))
             .child(
                 div().flex().items_center().justify_between()

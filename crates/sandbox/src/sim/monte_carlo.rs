@@ -13,16 +13,17 @@ use crate::patch::{PassSkillTarget, SianimPatchConfig, detect_renorm_paradox, hi
 
 pub use super::monte_carlo_tables::{HeroArenaComparison, HeroArenaRow, TierComparisonRow};
 
-use super::choreography_pools::ChoreographyPools;
+use super::choreography::{ChoreographyPools, apply_attacker_clip, has_offstage_action1_clip};
+use super::duel_gates::{attrs_differ, first_gate, gate_differences};
 use super::duel::{
-    DecisionBranch, TrialEnv, TrialEvalResult, evaluate_trial_with_kick1, is_eval_pair_divergent,
+    DecisionBranch, TrialEnv, TrialEvalResult, evaluate_trial_with_kick1, is_eval_pair_divergent_for_genders,
     paired_seed_rngs,
 };
 use super::monte_carlo_tables::{
     SharedSimEnv, build_scenario_note, ratio_mult, run_hero_arena, run_tier_ladder, trial_rngs,
 };
 use super::motion_matcher::MotionMatcherBank;
-use super::pcg32::round_dec;
+use super::pcg32::{Pcg32, round_dec};
 use super::player_eval::{
     EffectiveStarPlan, PlayerEvalInput, SandboxHeroEvalTarget, SandboxPlayerProfile,
     resolve_player_state,
@@ -85,6 +86,18 @@ pub struct SimResult {
     pub tuned: SimBucketStats,
     pub multipliers: SimMultipliers,
     pub single_duel_divergence_pct: f64,
+    /// Divergent trials with a difference at each gate, G1 through G5, including downstream differences.
+    #[serde(default)]
+    pub gate_diff_counts: [u32; 5],
+    /// Divergent trials grouped by their earliest differing gate, G1 through G5.
+    #[serde(default)]
+    pub first_gate_counts: [u32; 5],
+    /// Tuned trials ending on [`DecisionBranch::Rare`], the numerator of `tuned.rare_pct`.
+    #[serde(default)]
+    pub tuned_rare_count: u32,
+    /// Tuned attacker outcomes matching pack:5098.
+    #[serde(default)]
+    pub tuned_5098_count: u32,
     pub star_gate_effective_delta: bool,
     pub no_op_reason: Option<String>,
     pub scenario_divergence_note: Option<String>,
@@ -110,7 +123,7 @@ struct BucketAcc {
     c_demoted: u64, c_skill_att: u64, c_rare_dem: u64, c_rare_att: u64,
     c_slip: u64, c_dummy: u64, c_tackle: u64, c_hidden_rare: u64,
     c_l707: u64, c_l2815: u64, sum_flair: u64, sum_lob: f64,
-    hidden_counts: BTreeMap<String, u64>,
+    hidden_counts: BTreeMap<u32, u64>,
 }
 
 impl BucketAcc {
@@ -143,10 +156,7 @@ impl BucketAcc {
         if res.chosen_branch == DecisionBranch::Rare && res.is_hidden_clip {
             if let Some(cid) = res.matched_clip_id {
                 self.c_hidden_rare += 1;
-                let key = hidden_patch_spec(cid)
-                    .map(|sp| format!("#{} {}", sp.id, sp.name))
-                    .unwrap_or_else(|| format!("#{cid}"));
-                *self.hidden_counts.entry(key).or_default() += 1;
+                *self.hidden_counts.entry(cid).or_default() += 1;
             }
         }
     }
@@ -166,7 +176,10 @@ impl BucketAcc {
         let tf = f64::from(trials.max(1));
         let pct = |n: u64| round_dec((n as f64 / tf) * 100.0, 2);
         let ratio_pct = |n: u64, d: u64| if d > 0 { round_dec((n as f64 / d as f64) * 100.0, 2) } else { 0.0 };
-        let hidden_by_clip = self.hidden_counts.into_iter().map(|(k, c)| (k, ratio_pct(c, self.c_rare))).collect();
+        let hidden_by_clip = self.hidden_counts.into_iter().map(|(id, c)| {
+            let key = hidden_patch_spec(id).map(|sp| format!("#{id} {}", sp.name)).unwrap_or_else(|| format!("#{id}"));
+            (key, ratio_pct(c, self.c_rare))
+        }).collect();
         SimBucketStats {
             rare_pct: pct(self.c_rare), flair_pct: pct(self.c_flair), basic_pct: pct(self.c_basic),
             special_kick_pct: pct(self.c_spec), hold_up_pct: pct(self.c_hold), pass_escape_pct: pct(self.c_pass),
@@ -184,34 +197,108 @@ impl BucketAcc {
     }
 }
 
-fn defender_5253_diverges(
-    pools: &ChoreographyPools,
-    res_v: &TrialEvalResult,
-    res_t: &TrialEvalResult,
-    def_plans: &[super::pod_layout::DefenderApproachPlan],
-    gender: super::player_eval::PlayerGender,
-    seed: u32,
-) -> bool {
-    let (_, _, mut vr_v) = paired_seed_rngs(seed);
-    let (_, _, mut vr_t) = paired_seed_rngs(seed);
-    if res_v.chosen_clip_key.is_empty()
-        || (res_v.final_action_id == 1 && !res_v.is_hidden_clip && pools.is_offstage_contact(&res_v.chosen_clip_key, res_v.chosen_contact_frame))
-    {
-        let _ = pools.pick_attacker_clip(res_v.chosen_branch, res_v.dispossessing_foul, gender, &mut vr_v);
-    }
-    if res_t.chosen_clip_key.is_empty()
-        || (res_t.final_action_id == 1 && !res_t.is_hidden_clip && pools.is_offstage_contact(&res_t.chosen_clip_key, res_t.chosen_contact_frame))
-    {
-        let _ = pools.pick_attacker_clip(res_t.chosen_branch, res_t.dispossessing_foul, gender, &mut vr_t);
-    }
-    for (i, plan) in def_plans.iter().enumerate() {
-        if let (Some(dv), Some(dt)) = (res_v.defender_outcomes.get(i), res_t.defender_outcomes.get(i)) {
-            let (kv, _) = pools.pick_defender_clip(dv.outcome, dv.foul_kind, gender, plan.spd, false, &mut vr_v);
-            let (kt, _) = pools.pick_defender_clip(dt.outcome, dt.foul_kind, gender, plan.spd, true, &mut vr_t);
-            if kv != kt { return true; }
+#[derive(Default)]
+struct PairCounts {
+    gates: [u32; 5],
+    first: [u32; 5],
+    rare: u32,
+    clip_5098: u32,
+}
+
+impl PairCounts {
+    fn record(&mut self, tuned: &TrialEvalResult, diffs: [bool; 5]) {
+        self.rare += u32::from(tuned.chosen_branch == DecisionBranch::Rare);
+        self.clip_5098 += u32::from(tuned.matched_clip_id == Some(5098));
+        if let Some(gate) = first_gate(&diffs) {
+            self.first[usize::from(gate - 1)] += 1;
+            for (count, diff) in self.gates.iter_mut().zip(diffs) {
+                *count += u32::from(diff);
+            }
         }
     }
-    false
+
+    fn merge(&mut self, other: Self) {
+        self.rare += other.rare;
+        self.clip_5098 += other.clip_5098;
+        for i in 0..5 {
+            self.gates[i] += other.gates[i];
+            self.first[i] += other.first[i];
+        }
+    }
+}
+
+fn skipped_kick(res: &TrialEvalResult) -> bool {
+    res.final_action_id == 1 && res.telemetry.attempted_skill && res.chosen_clip_key.is_empty()
+}
+
+pub(crate) fn resolve_defender_clips(
+    pools: &ChoreographyPools,
+    envs: (&TrialEnv<'_>, &TrialEnv<'_>),
+    results: (&mut TrialEvalResult, &mut TrialEvalResult),
+    seed: u32,
+    tid: u32,
+    streams: (Pcg32, Pcg32),
+    scan_action1: bool,
+    allow_5253: bool,
+) {
+    for (env, res, allow_5253) in [(envs.0, results.0, false), (envs.1, results.1, allow_5253)] {
+        if !scan_action1 && skipped_kick(res) {
+            let (mut rng, mut query) = streams;
+            *res = evaluate_trial_with_kick1(env, &mut rng, &mut query, tid, true);
+        }
+        let (_, _, mut visual) = paired_seed_rngs(seed);
+        let gender = env.player.gender;
+        if res.chosen_clip_key.is_empty() || has_offstage_action1_clip(pools, res) {
+            let picked = pools.pick_attacker_clip(res.chosen_branch, res.dispossessing_foul, gender, &mut visual);
+            if !res.chosen_clip_key.is_empty() {
+                apply_attacker_clip(res, picked);
+            }
+        }
+        for (outcome, plan) in res.defender_outcomes.iter_mut().zip(&env.pod_layout.def_plans) {
+            (outcome.clip_key, _) = pools.pick_defender_clip(
+                outcome.outcome, outcome.foul_kind, gender, plan.spd, allow_5253, &mut visual,
+            );
+        }
+    }
+}
+
+pub(super) fn evaluate_fast_pair(
+    pools: Option<&ChoreographyPools>,
+    envs: (&TrialEnv<'_>, &TrialEnv<'_>),
+    seed: u32,
+    tid: u32,
+    streams: (Pcg32, Pcg32),
+    scan_action1: bool,
+    allow_5253: bool,
+    attrs_diff: bool,
+) -> (TrialEvalResult, TrialEvalResult, [bool; 5]) {
+    let (mut rv, mut qv) = streams;
+    let (mut rt, mut qt) = streams;
+    let mut van = evaluate_trial_with_kick1(envs.0, &mut rv, &mut qv, tid, scan_action1);
+    let mut tun = evaluate_trial_with_kick1(envs.1, &mut rt, &mut qt, tid, scan_action1);
+    let same_gender = envs.0.player.gender == envs.1.player.gender;
+    let mut div = is_eval_pair_divergent_for_genders(&van, &tun, same_gender);
+    let same_branch = van.chosen_branch == tun.chosen_branch;
+    let asymmetric_skip = !scan_action1 && skipped_kick(&van) != skipped_kick(&tun);
+    let downstream_match = div && same_gender && asymmetric_skip && van.demoted == tun.demoted;
+    let shifted_visual_rng = div && same_gender && same_branch
+        && (asymmetric_skip || van.chosen_clip_key.is_empty() != tun.chosen_clip_key.is_empty());
+    if let Some(p) = pools
+        && ((scan_action1 && (has_offstage_action1_clip(p, &van) || has_offstage_action1_clip(p, &tun)))
+            || (allow_5253 && tun.had_tackle_lunge && (!div || same_branch))
+            || downstream_match || shifted_visual_rng)
+    {
+        resolve_defender_clips(p, envs, (&mut van, &mut tun), seed, tid, streams, scan_action1, allow_5253);
+        div = is_eval_pair_divergent_for_genders(&van, &tun, same_gender);
+        van.telemetry.defender_outcomes = std::mem::take(&mut van.defender_outcomes);
+        tun.telemetry.defender_outcomes = std::mem::take(&mut tun.defender_outcomes);
+    }
+    let diffs = if div {
+        gate_differences(attrs_diff, same_gender, &van.telemetry, &tun.telemetry)
+    } else {
+        [false; 5]
+    };
+    (van, tun, diffs)
 }
 
 /// Runs `rayon`-parallel paired Monte Carlo trials (`default 10,000`) plus 4-tier and Hero Arena tables.
@@ -225,13 +312,24 @@ pub fn run_simulation_with_pools(
     pools: Option<&ChoreographyPools>,
     req: &SimRequest<'_>,
 ) -> SimResult {
+    run_simulation_paired(bank, pools, req, None)
+}
+
+/// Runs paired Monte Carlo simulation supporting an independent Tuned player profile (Dual-Player PK).
+pub fn run_simulation_paired(
+    bank: &MotionMatcherBank,
+    pools: Option<&ChoreographyPools>,
+    req: &SimRequest<'_>,
+    tuned_profile_override: Option<&SandboxPlayerProfile>,
+) -> SimResult {
     let t0 = Instant::now();
     let trials = req.trials.clamp(200, 200_000);
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
     let no_hero = SandboxHeroEvalTarget::default();
+    let tuned_profile = tuned_profile_override.unwrap_or(req.profile);
 
     let van_p = resolve_player_state(&PlayerEvalInput { profile: req.profile, levers: &van_levers, hero: None, hero_target: &no_hero, is_watched_match: req.is_watched_match });
-    let tun_p = resolve_player_state(&PlayerEvalInput { profile: req.profile, levers: req.tuned_levers, hero: req.tuned_hero, hero_target: req.hero_target, is_watched_match: req.is_watched_match });
+    let tun_p = resolve_player_state(&PlayerEvalInput { profile: tuned_profile, levers: req.tuned_levers, hero: req.tuned_hero, hero_target: req.hero_target, is_watched_match: req.is_watched_match });
     let defenders: Vec<DefenderEffective> = req.scenario.defenders.iter().map(build_defender_effective).collect();
     let pressure = compute_multi_defender_pressure(&req.scenario.defenders, req.scenario.exit_angle_deg, req.scenario.danger_zone);
     let pod_layout = compute_pod_layout(req.scenario.approach_sec, req.scenario.carry_speed, req.scenario.mode == ScenarioMode::OverheadShot, &defenders);
@@ -244,39 +342,26 @@ pub fn run_simulation_with_pools(
     let env_v = TrialEnv { player: &van_p, scenario: req.scenario, defenders: &defenders, pressure: &pressure, pod_layout: &pod_layout, action_sets: van_sets, female_scale: bank.female_scale(), detailed: false, lang: req.lang };
     let env_t = TrialEnv { player: &tun_p, scenario: req.scenario, defenders: &defenders, pressure: &pressure, pod_layout: &pod_layout, action_sets: &tun_sets, female_scale: bank.female_scale(), detailed: false, lang: req.lang };
 
-    let (acc_v, acc_t, div_cnt) = (0..trials).into_par_iter()
-        .fold(|| (BucketAcc::default(), BucketAcc::default(), 0u64), |mut st, t| {
-            let (mut rv, mut qv) = trial_rngs(t);
-            let (mut rt, mut qt) = trial_rngs(t);
-            let res_v = evaluate_trial_with_kick1(&env_v, &mut rv, &mut qv, t, scan_action1);
-            let res_t = evaluate_trial_with_kick1(&env_t, &mut rt, &mut qt, t, scan_action1);
-            let mut div = is_eval_pair_divergent(&res_v, &res_t);
-            if !div && allow_5253 && res_t.had_tackle_lunge && let Some(p) = pools {
-                let need_k1 = !scan_action1
-                    && ((res_v.final_action_id == 1 && res_v.chosen_clip_key.is_empty())
-                        || (res_t.final_action_id == 1 && res_t.chosen_clip_key.is_empty()));
-                div = if need_k1 {
-                    let (mut rv2, mut qv2) = trial_rngs(t);
-                    let (mut rt2, mut qt2) = trial_rngs(t);
-                    let ev_v = evaluate_trial_with_kick1(&env_v, &mut rv2, &mut qv2, t, true);
-                    let ev_t = evaluate_trial_with_kick1(&env_t, &mut rt2, &mut qt2, t, true);
-                    defender_5253_diverges(p, &ev_v, &ev_t, &pod_layout.def_plans, req.profile.gender, t)
-                } else {
-                    defender_5253_diverges(p, &res_v, &res_t, &pod_layout.def_plans, req.profile.gender, t)
-                };
-            }
-            if div { st.2 += 1; }
-            st.0.record(&res_v);
-            st.1.record(&res_t);
+    let attrs_diff = attrs_differ(&van_p, &tun_p);
+    let empty = || (BucketAcc::default(), BucketAcc::default(), PairCounts::default());
+    let (acc_v, acc_t, counts) = (0..trials).into_par_iter()
+        .fold(empty, |mut st, t| {
+            let (van, tun, diffs) = evaluate_fast_pair(
+                pools, (&env_v, &env_t), t, t, trial_rngs(t), scan_action1, allow_5253, attrs_diff,
+            );
+            st.0.record(&van);
+            st.1.record(&tun);
+            st.2.record(&tun, diffs);
             st
         })
-        .reduce(|| (BucketAcc::default(), BucketAcc::default(), 0u64), |mut a, b| {
-            a.0.merge(b.0); a.1.merge(b.1); a.2 += b.2; a
+        .reduce(empty, |mut a, b| {
+            a.0.merge(b.0); a.1.merge(b.1); a.2.merge(b.2); a
         });
 
     let vanilla = acc_v.finalize(trials);
     let tuned = acc_t.finalize(trials);
-    let div_pct = round_dec((div_cnt as f64 / f64::from(trials)) * 100.0, 2);
+    let div_cnt: u32 = counts.first.iter().sum();
+    let div_pct = round_dec((f64::from(div_cnt) / f64::from(trials)) * 100.0, 2);
     let multipliers = SimMultipliers {
         rare: ratio_mult(vanilla.rare_pct, tuned.rare_pct),
         flair_plus: ratio_mult(vanilla.rare_pct + vanilla.flair_pct, tuned.rare_pct + tuned.flair_pct),
@@ -285,7 +370,7 @@ pub fn run_simulation_with_pools(
     };
 
     let sh = SharedSimEnv {
-        profile: req.profile, scenario: req.scenario, tuned_levers: req.tuned_levers,
+        profile: tuned_profile, scenario: req.scenario, tuned_levers: req.tuned_levers,
         tuned_hero: req.tuned_hero, hero_target: req.hero_target, is_watched_match: req.is_watched_match,
         defenders: &defenders, pressure: &pressure, pod_layout: &pod_layout,
         van_sets, tun_sets: &tun_sets, female_scale: bank.female_scale(), lang: req.lang,
@@ -303,6 +388,8 @@ pub fn run_simulation_with_pools(
         vanilla_eff_flair: van_p.eff_flair, tuned_eff_flair: tun_p.eff_flair,
         tier_comparison, hero_arena_comparison, renorm_paradox_warning, vanilla, tuned, multipliers,
         single_duel_divergence_pct: div_pct, star_gate_effective_delta: tun_p.star_gate_effective_delta,
+        gate_diff_counts: counts.gates, first_gate_counts: counts.first,
+        tuned_rare_count: counts.rare, tuned_5098_count: counts.clip_5098,
         no_op_reason: tun_p.no_op_reason.map(|r| r.describe(req.lang)),
         scenario_divergence_note: build_scenario_note(&van_p, &tun_p, hero_mode, div_pct, req.patch_cfg.has_any_changes(), req.lang),
         rva_note_count: RVA_REFERENCE_NOTES.len(),

@@ -33,7 +33,7 @@ impl TunerApp {
 
     fn hero_completed(&mut self, completion: Completion, cx: &mut Context<Self>) {
         match completion {
-            Completion::Ignored => {}
+            Completion::Ignored => self.sianim_prompt.pending_hero_trigger = false,
             Completion::Done => {
                 self.finish_edit_for_hero_modal();
                 self.hero_expire_transient(cx);
@@ -41,6 +41,12 @@ impl TunerApp {
                     self.ws.hero.refresh_deploy(self.lang);
                 }
                 self.sandbox_on_hero_settled(cx);
+                if std::mem::take(&mut self.sianim_prompt.pending_hero_trigger)
+                    && self.ws.hero.config().is_some_and(|cfg| cfg.mode == fm27_tuner_core::HeroMode::On)
+                    && self.ws.hero.feedback.dialog.is_none()
+                {
+                    self.maybe_open_sianim_prompt(crate::ui_sianim_prompt::SianimPromptTrigger::HeroMode, cx);
+                }
                 cx.notify();
             }
             Completion::Read(read) => self.read_heroes(read, cx),
@@ -84,6 +90,7 @@ impl TunerApp {
         cx.spawn(async move |this, cx| {
             let (job, result) = task.await;
             this.update(cx, |app, cx| {
+                if result.is_err() { app.sianim_prompt.pending_hero_trigger = false; }
                 let completion = app.ws.hero.finish_write(&job, result);
                 advance_hero_toast_gen(&mut app.hero_toast_gen, &completion);
                 app.hero_completed(completion, cx);
