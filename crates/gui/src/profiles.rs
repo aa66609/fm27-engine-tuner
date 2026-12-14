@@ -66,6 +66,11 @@ pub fn sanitize_filename(name: &str) -> String {
 /// Default persistent storage file: `%APPDATA%\FM27EngineTuner\profiles.json`
 /// (falls back to `<exe_dir>\fm27-engine-tuner-profiles.json`).
 pub fn default_profiles_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library/Application Support/FM27EngineTuner/profiles.json");
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = PathBuf::from(appdata).join("FM27EngineTuner");
         return dir.join("profiles.json");

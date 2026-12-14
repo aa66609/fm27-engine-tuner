@@ -35,7 +35,14 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
         .unwrap_or_else(|| workspace_root.join("target"));
     let stage_dir = target_root.join("plugin-stage");
     let plugin_dll = stage_dir.join("FM27EngineTuner.dll");
-    let hook_dll = stage_dir.join("fm27_engine_hook.dll");
+    let hook_name = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        "libfm27_engine_hook.dylib"
+    } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        "fm27_engine_hook.dll"
+    } else {
+        "libfm27_engine_hook.so"
+    };
+    let hook_dll = stage_dir.join(hook_name);
     let readme_md = workspace_root.join("README.md");
     let license_txt = workspace_root.join("LICENSE");
 

@@ -9,16 +9,43 @@ include!(concat!(env!("OUT_DIR"), "/bundled_plugin.rs"));
 
 pub const PLUGIN_DIR_NAME: &str = "FM27EngineTuner";
 pub const FILE_CSHARP_DLL: &str = "FM27EngineTuner.dll";
+#[cfg(target_os = "macos")]
+pub const FILE_NATIVE_DLL: &str = "libfm27_engine_hook.dylib";
+#[cfg(target_os = "windows")]
 pub const FILE_NATIVE_DLL: &str = "fm27_engine_hook.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const FILE_NATIVE_DLL: &str = "libfm27_engine_hook.so";
 pub const FILE_LEVERS_CFG: &str = "levers.cfg";
 #[allow(dead_code)]
 pub const FILE_LOG_NAME: &str = "FM27EngineTuner.log";
 
 pub const REL_CSHARP_DLL: &str = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll";
+#[cfg(target_os = "macos")]
+pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/libfm27_engine_hook.dylib";
+#[cfg(target_os = "windows")]
 pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/libfm27_engine_hook.so";
 pub const REL_LEVERS_CFG: &str = "BepInEx/plugins/FM27EngineTuner/levers.cfg";
 pub const REL_README_MD: &str = "README.md";
 pub const REL_LICENSE: &str = "LICENSE";
+
+fn bepinex_root(game_dir: &Path) -> PathBuf {
+    let nested = game_dir.join("FM27-BepInEx").join("BepInEx");
+    if cfg!(target_os = "macos") && nested.is_dir() {
+        nested
+    } else {
+        game_dir.join("BepInEx")
+    }
+}
+
+fn mod_asset_path(root: &Path, rel: &str) -> PathBuf {
+    if let Some(rest) = rel.strip_prefix("BepInEx/") {
+        bepinex_root(root).join(rest)
+    } else {
+        root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+    }
+}
 
 /// Returns `true` when both self-owned plugin DLLs were embedded at build time
 /// (`--features bundle-plugin` or staged in `target/plugin-stage/`).
@@ -120,7 +147,7 @@ impl ModSourceStatus {
 
     pub fn levers_path(&self) -> Option<PathBuf> {
         self.external_root().map(|root| {
-            root.join("BepInEx")
+            bepinex_root(root)
                 .join("plugins")
                 .join(PLUGIN_DIR_NAME)
                 .join(FILE_LEVERS_CFG)
@@ -129,13 +156,13 @@ impl ModSourceStatus {
 
     pub fn plugin_dir(&self) -> Option<PathBuf> {
         self.external_root()
-            .map(|root| root.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME))
+            .map(|root| bepinex_root(root).join("plugins").join(PLUGIN_DIR_NAME))
     }
 }
 
 #[allow(dead_code)]
 pub fn is_valid_mod_root(dir: &Path) -> bool {
-    let plugin = dir.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
+    let plugin = bepinex_root(dir).join("plugins").join(PLUGIN_DIR_NAME);
     plugin.join(FILE_CSHARP_DLL).is_file() && plugin.join(FILE_NATIVE_DLL).is_file()
 }
 
@@ -177,7 +204,7 @@ pub fn inspect_external_mod_source(mod_root: &Path) -> ModSourceStatus {
     let files = entries
         .iter()
         .map(|&(rel, required)| {
-            let full = mod_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let full = mod_asset_path(mod_root, rel);
             match fs::metadata(&full) {
                 Ok(meta) if meta.is_file() => BundleFileStatus {
                     rel_path: rel,
@@ -217,7 +244,7 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
             Ok(slice.map(|s| s.to_vec()))
         }
         ModAssetOrigin::External(mod_root) => {
-            let src = mod_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let src = mod_asset_path(mod_root, rel);
             if !src.is_file() {
                 // Fallback to embedded workspace docs for README.md / LICENSE when external folder omits them
                 if rel == REL_README_MD {
@@ -261,10 +288,7 @@ pub fn export_levers_to_path(target_path: &Path, cfg_text: &str) -> Result<PathB
 /// Saves `levers.cfg` directly into an external mod root (atomically overwriting any existing file).
 #[allow(dead_code)]
 pub fn save_levers_in_place(mod_root: &Path, cfg_text: &str) -> Result<PathBuf> {
-    let plugin_dir = mod_root
-        .join("BepInEx")
-        .join("plugins")
-        .join(PLUGIN_DIR_NAME);
+    let plugin_dir = bepinex_root(mod_root).join("plugins").join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&plugin_dir)
         .with_context(|| format!("Failed to create directory {}", plugin_dir.display()))?;
 
@@ -394,12 +418,21 @@ pub fn target_dir_has_incompatible_hook(target_cfg_path: &Path, cfg_text: &str) 
 /// Checks whether BepInEx 6 (IL2CPP) is genuinely installed in `dir`
 /// (requires both the Doorstop proxy `winhttp.dll` and `BepInEx/core/BepInEx.Unity.IL2CPP.dll`).
 pub fn has_bepinex_il2cpp(dir: &Path) -> bool {
-    dir.join("winhttp.dll").is_file()
-        && dir
-            .join("BepInEx")
+    #[cfg(target_os = "macos")]
+    {
+        return bepinex_root(dir)
             .join("core")
             .join("BepInEx.Unity.IL2CPP.dll")
-            .is_file()
+            .is_file();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        dir.join("winhttp.dll").is_file()
+            && bepinex_root(dir)
+                .join("core")
+                .join("BepInEx.Unity.IL2CPP.dll")
+                .is_file()
+    }
 }
 
 /// Deploys `FM27EngineTuner` (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and custom `levers.cfg`)
@@ -419,8 +452,7 @@ pub fn deploy_to_fm27_folder(
 ) -> Result<DeployOutcome> {
     let has_bepinex_core = has_bepinex_il2cpp(fm27_game_dir);
 
-    let dest_plugin_dir = fm27_game_dir
-        .join("BepInEx")
+    let dest_plugin_dir = bepinex_root(fm27_game_dir)
         .join("plugins")
         .join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&dest_plugin_dir)
@@ -510,6 +542,15 @@ pub fn open_in_explorer(path: &Path) {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = std::process::Command::new("open");
+            if path.is_file() {
+                cmd.arg("-R");
+            }
+            let _ = cmd.arg(path).spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
         let _ = path;
     }
 }
@@ -552,7 +593,10 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
         }
     }
     let has_game_files = dir.join("fm.exe").is_file()
-        || (dir.join("GameAssembly.dll").is_file() && dir.join("fm_Data").is_dir());
+        || (dir.join("GameAssembly.dll").is_file() && dir.join("fm_Data").is_dir())
+        || (cfg!(target_os = "macos")
+            && dir.join("fm.app").is_dir()
+            && dir.join("FM27-BepInEx").join("BepInEx").is_dir());
     if !has_game_files {
         return false;
     }
@@ -600,7 +644,7 @@ pub fn normalize_fm27_dir(selected: &Path) -> PathBuf {
 /// Inspects an FM27 directory for BepInEx 6 (IL2CPP) and `FM27EngineTuner` install state.
 pub fn inspect_fm27_dir(dir: &Path, source: Fm27DetectSource) -> Fm27InstallInfo {
     let has_bepinex = has_bepinex_il2cpp(dir);
-    let plugins_root = dir.join("BepInEx").join("plugins");
+    let plugins_root = bepinex_root(dir).join("plugins");
     let plugin_dir = plugins_root.join(PLUGIN_DIR_NAME);
     let has_mod_installed =
         plugin_dir.join(FILE_CSHARP_DLL).is_file() && plugin_dir.join(FILE_NATIVE_DLL).is_file();
@@ -814,7 +858,12 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
     let mut steam_libs: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]
     let steam_roots = steam_roots_from_registry();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    let steam_roots = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| vec![home.join("Library/Application Support/Steam")])
+        .unwrap_or_default();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let steam_roots: Vec<PathBuf> = Vec::new();
 
     for root in steam_roots {
@@ -934,6 +983,31 @@ mod tests {
         fs::write(plugin_dir.join(FILE_CSHARP_DLL), b"MZ_MOCK_CSHARP_PLUGIN_DLL").unwrap();
         fs::write(plugin_dir.join(FILE_NATIVE_DLL), b"MZ_MOCK_NATIVE_HOOK_DLL").unwrap();
         root
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finds_bepinex_in_macos_launcher_subfolder() {
+        let root = std::env::temp_dir().join("fm27_tuner_macos_layout_test");
+        let _ = fs::remove_dir_all(&root);
+        let bepinex = root.join("FM27-BepInEx/BepInEx");
+        fs::create_dir_all(bepinex.join("core")).unwrap();
+        fs::write(bepinex.join("core/BepInEx.Unity.IL2CPP.dll"), b"test").unwrap();
+        fs::create_dir_all(root.join("fm.app")).unwrap();
+        assert!(has_bepinex_il2cpp(&root));
+        assert!(is_valid_fm27_dir(&root));
+        let output = deploy_to_fm27_folder(
+            &ModAssetOrigin::External(root.join("missing-release")),
+            "remap 53 0.85 9.0 1 100\n",
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            output.plugin_dir,
+            root.join("FM27-BepInEx/BepInEx/plugins/FM27EngineTuner")
+        );
+        assert!(output.plugin_dir.join("levers.cfg").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

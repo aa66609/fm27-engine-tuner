@@ -1,4 +1,4 @@
-//! FM27 Engine Tuner — Native x64 match-engine attribute hook DLL (`fm27_engine_hook.dll`).
+//! FM27 Engine Tuner — Platform-native match-engine attribute hook library.
 //!
 //! Exports a UTF-8 C ABI consumed by the thin BepInEx 6 IL2CPP loader (`FM27EngineTuner.dll`):
 //! - [`fm27_hook_start`]
@@ -200,7 +200,29 @@ fn worker_main() {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let target = match rtti::wait_and_locate_vtable20_macos() {
+            Ok(target) => target,
+            Err(diag) => {
+                logger::error(&format!("Mach-O RTTI discovery failed safely: {diag}"));
+                return;
+            }
+        };
+        logger::info(&format!(
+            "Located GAME_MATCH_BUILDER Mach-O RTTI (typeinfo={:#x}, vtable={:#x}, slot20={:#x}, target={:#x})",
+            target.col_rva, target.vtable_addr, target.vtable20_slot_addr, target.orig_fn_addr
+        ));
+        if let (Some(fn_addr), Some(flag_offset)) = (target.vtable1_fn_addr, target.vtable1_flag_offset) {
+            hook::set_vtable1_getter(Some(fn_addr), Some(flag_offset));
+        }
+        match unsafe { hook::install_vtable20_hook(target.vtable20_slot_addr, target.orig_fn_addr) } {
+            Ok(()) => logger::info("Hook installed on macOS GAME_MATCH_BUILDER vtable[20]."),
+            Err(e) => logger::error(&format!("Failed to install macOS vtable hook: {e}")),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         logger::error("fm27_engine_hook only supports Windows x64 targets");
     }

@@ -91,7 +91,7 @@ Values below show exact FM 27.2.0 two-stage main-curve outputs (excluding tempor
 
 ## What's in the tool
 
-Both the desktop app (`fm27-engine-tuner.exe`) and the in-game native hook (`fm27_engine_hook.dll`) share the same pure-Rust core (`fm27-tuner-core`), so the curve you preview in the GUI matches what runs in matches. Everything in this repo is written from scratch in Rust and minimal C# with no bundled third-party binaries.
+The Windows and macOS desktop apps share `fm27-tuner-core` with their in-game native hooks. The Windows files are `fm27-engine-tuner.exe` and `fm27_engine_hook.dll`. The macOS files are `fm27-engine-tuner-macos-arm64` and `libfm27_engine_hook.dylib`.
 
 - **Four built-in FM 27.2.0 presets**: `Balanced` aligns Technical, Vision/Composure, and Mental onto the same clean scale (`FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50`) with 13 normalized (`1.000`) cross-attribute mixes. `Gentle 50%` cuts the adjustment in half, `Vanilla Pace` leaves speed alone, and `Mod Off` clears `levers.cfg`.
 - **Opt-in `Watched Only` Match Scope (`scope watched_only`)**: toggle the topbar **Watched Only** pill (or the switch in the Deploy dialog) to keep background unwatched Full Detail AI vs AI matches, pre-kickoff Instant Result, and Holiday sims 100% vanilla while remapping only live matches you enter to watch (including scheduled spectated AI vs AI). Default remains `All Full Matches` for full backward compatibility.
@@ -107,7 +107,7 @@ Both the desktop app (`fm27-engine-tuner.exe`) and the in-game native hook (`fm2
 ![FM27 Engine Tuner UI Scale popover open above status bar](assets/docs/gui-zoom-popover-en.png)
 *The `Aa` zoom popover above the bottom status bar, showing manual zoom steps, shortcut hints, the window auto-scale toggle, and the live scale breakdown.*
 
-- **Clean deployment**: auto-finds FM27 across Steam, Epic, Xbox / PC Game Pass, and local drives (skipping Pre-Game Editor folders) and installs into `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. If you previously installed any other match-engine-modifying mod, remove it from `BepInEx\plugins\` first to avoid conflicts.
+- **Clean deployment**: finds FM27 in Steam and installs the plugin in the platform's BepInEx folder. Windows uses `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. macOS uses `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`.
 
 ---
 
@@ -173,14 +173,15 @@ fm27-engine-tuner/
 │   └── README.ja.md                   # Japanese
 ├── crates/
 │   ├── core/                          # fm27-tuner-core: parser, simulator, 4 built-in presets (std-only)
-│   ├── native-hook/                   # fm27-engine-hook (cdylib -> fm27_engine_hook.dll)
+│   ├── native-hook/                   # fm27-engine-hook (cdylib -> platform library)
 │   └── gui/                           # fm27-engine-tuner (GPUI desktop workbench & deployer)
 ├── plugin/                            # .NET 6 C# BepInEx 6 (IL2CPP) loader (-> FM27EngineTuner.dll)
 ├── assets/
 │   ├── docs/                          # GUI screenshots used in documentation
 │   └── icons/                         # Windows app icon resources (app.ico / app.rc)
 ├── scripts/
-│   └── build-release.ps1              # Release build, ZIP packager & SHA-256 generator
+│   ├── build-release.ps1              # Windows release build and package
+│   └── build-release-macos.sh         # Apple Silicon release build and package
 └── .github/
     └── workflows/
         └── release.yml                # GitHub Actions CI & release workflow
@@ -188,11 +189,26 @@ fm27-engine-tuner/
 
 ## Local data paths
 
-- Saved profiles: `%APPDATA%\FM27EngineTuner\profiles.json`
-- Language and UI zoom settings: `%APPDATA%\FM27EngineTuner\settings.json`
-- Plugin directory: `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, `levers.cfg`, `FM27EngineTuner.log`)
+- Windows app data: `%APPDATA%\FM27EngineTuner\`
+- macOS app data: `~/Library/Application Support/FM27EngineTuner/`
+- Windows plugin: `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`
+- macOS plugin: `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`
 
-## Building from source
+## macOS on Apple Silicon
+
+The macOS build targets Apple Silicon. The app finds FM27 in Steam and deploys to `FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/` when the `FM27-BepInEx` launcher package is installed.
+
+Build on an Apple Silicon Mac with Rust and .NET 6 or newer. A local game install is not required:
+
+```sh
+./scripts/build-release-macos.sh [VERSION]
+```
+
+The optional version overrides the package version. The output includes the GPUI app and a plugin ZIP with a macOS native library. Install the ZIP contents into `FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`.
+
+The macOS hook scans the loaded `game_plugin` Mach-O image for Itanium RTTI. It installs only when it finds one unambiguous `GAME_MATCH_BUILDER` vtable and validates the watched-match getter. The attribute layout guard disables remapping when observed values do not match FM27's expected ranges.
+
+## Building the Windows release
 
 Needs Windows x64 with:
 - **Rust** 1.88+ (Edition 2024, `x86_64-pc-windows-msvc`)

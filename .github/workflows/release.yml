@@ -19,8 +19,8 @@ env:
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
-  build-and-release:
-    name: Windows x64 Build, Test & Release
+  build-windows:
+    name: Windows x64 Build & Test
     runs-on: windows-latest
 
     steps:
@@ -97,12 +97,91 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 14
 
+  build-macos:
+    name: Apple Silicon Build, Test & Release
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install Xcode Metal Toolchain
+        run: |
+          if ! xcrun metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Verify C# BepInEx 6 plugin build
+        run: dotnet build plugin/FM27EngineTuner.Plugin.csproj -c Release
+
+      - name: Build Apple Silicon release and package
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ./scripts/build-release-macos.sh "${GITHUB_REF_NAME}"
+          else
+            ./scripts/build-release-macos.sh
+          fi
+
+      - name: Verify macOS release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          file dist/fm27-engine-tuner-macos-arm64 | grep -q 'Mach-O 64-bit executable arm64'
+          file target/plugin-stage/libfm27_engine_hook.dylib | grep -q 'Mach-O 64-bit dynamically linked shared library arm64'
+          unzip -t dist/FM27EngineTuner-*-macos-arm64.zip
+          (cd dist && shasum -a 256 -c SHA256SUMS-macos.txt)
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm27-engine-tuner-macos-arm64
+          path: |
+            dist/fm27-engine-tuner-macos-arm64
+            dist/FM27EngineTuner-*-macos-arm64.zip
+            dist/SHA256SUMS-macos.txt
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: fm27-engine-tuner-win64
+          path: dist/windows
+
+      - name: Download macOS release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: fm27-engine-tuner-macos-arm64
+          path: dist/macos
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/fm27-engine-tuner.exe
-            dist/FM27EngineTuner-*.zip
-            dist/SHA256SUMS.txt
+            dist/windows/fm27-engine-tuner.exe
+            dist/windows/FM27EngineTuner-*.zip
+            dist/windows/SHA256SUMS.txt
+            dist/macos/fm27-engine-tuner-macos-arm64
+            dist/macos/FM27EngineTuner-*-macos-arm64.zip
+            dist/macos/SHA256SUMS-macos.txt

@@ -9,6 +9,7 @@ use fm27_tuner_core::{LeverConfig, MatchScope};
 
 use crate::hot_reload::HotConfig;
 use crate::logger::{self, Logger};
+#[cfg(windows)]
 use crate::win32;
 
 /// Offset of the 69-byte match player attribute block inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
@@ -428,9 +429,40 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
     Ok(())
 }
 
+/// Installs the same single-slot hook on macOS, where Mach-O constant data uses `mprotect`.
+#[cfg(target_os = "macos")]
+pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn getpagesize() -> i32;
+        fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+    }
+    if slot_addr == 0 || orig_fn == 0 || slot_addr & 7 != 0 {
+        return Err(format!("invalid hook target (slot={slot_addr:#x}, orig={orig_fn:#x})"));
+    }
+    let page_size = unsafe { getpagesize() } as usize;
+    if page_size == 0 { return Err("getpagesize returned 0".into()); }
+    let page = slot_addr & !(page_size - 1);
+    ORIG_VTABLE20.store(orig_fn, Ordering::Release);
+    if unsafe { mprotect(page as *mut c_void, page_size, 1 | 2) } != 0 {
+        return Err(format!("mprotect(PROT_READ|PROT_WRITE) failed for vtable[20] at {slot_addr:#x}"));
+    }
+    let wrapper_addr = vtable20_wrapper as *const () as usize;
+    let prev = unsafe { (&*(slot_addr as *const AtomicUsize)).swap(wrapper_addr, Ordering::AcqRel) };
+    if unsafe { mprotect(page as *mut c_void, page_size, 1) } != 0 {
+        logger::warn(&format!("mprotect(PROT_READ) restore failed for vtable[20] at {slot_addr:#x}"));
+    }
+    if prev != orig_fn && prev != wrapper_addr {
+        ORIG_VTABLE20.store(prev, Ordering::Release);
+        logger::warn(&format!("vtable[20] changed concurrently (expected {orig_fn:#x}, observed {prev:#x})"));
+    }
+    Ok(())
+}
+
 /// Compiler-emitted 10-argument Win64 return wrapper for `GAME_MATCH_BUILDER::vtable[20]`.
 /// Preserves all 4 register arguments and all 6 stack arguments (including byte-only `a10: u8`)
 /// with full SEH `.pdata` unwind metadata and zero shared mutable pointer globals.
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn vtable20_wrapper(
     this: *mut c_void,
     playing_data: *mut u8,

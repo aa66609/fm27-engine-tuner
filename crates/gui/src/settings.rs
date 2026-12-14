@@ -56,6 +56,11 @@ impl Default for AppSettings {
 /// Default settings storage path: `%APPDATA%\FM27EngineTuner\settings.json`
 /// (falls back to `<exe_dir>\fm27-engine-tuner-settings.json`).
 pub fn default_settings_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library/Application Support/FM27EngineTuner/settings.json");
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         if !appdata.trim().is_empty() {
             return PathBuf::from(appdata)

@@ -8,10 +8,13 @@
 use std::thread;
 use std::time::Duration;
 
+#[cfg(windows)]
 use crate::logger;
+#[cfg(windows)]
 use crate::win32;
 
 /// Target PE module hosting the match engine.
+#[cfg(windows)]
 const GAME_PLUGIN_W: &[u16] = &[
     b'g' as u16,
     b'a' as u16,
@@ -32,11 +35,13 @@ const GAME_PLUGIN_W: &[u16] = &[
 ];
 
 /// Decorated MSVC RTTI type name inside `TypeDescriptor::name` (offset `+0x10`).
+#[cfg(windows)]
 const TARGET_TYPE_NAME: &[u8] = b".?AVGAME_MATCH_BUILDER@@\0";
 
 /// Vtable index of `GAME_MATCH_BUILDER::vtable[1]` (`movzx eax, BYTE PTR [rcx + disp32]; ret`),
 /// which returns `1` for live/watched match builds (`0x180cb93b0 -> 0x180e33140(..., 1, 0)`) and
 /// `0` for background `FIXTURE_TO_PLAY_FULL` and non-match `mode 1..5` builds.
+#[cfg(windows)]
 pub const WATCHED_FLAG_VTABLE_INDEX: usize = 1;
 
 /// Vtable index to wrap (`vtable[20]`, byte offset `+0xA0`).
@@ -44,6 +49,7 @@ pub const TARGET_VTABLE_INDEX: usize = 20;
 
 /// Exact byte length of `GAME_MATCH_BUILDER::vtable[1]`'s expected getter sequence:
 /// `0f b6 81 <disp32> c3` (`movzx eax, BYTE PTR [rcx + disp32]; ret`).
+#[cfg(any(windows, test))]
 pub const VTABLE1_PROLOGUE_LEN: usize = 8;
 
 /// Validates the 8-byte x86-64 machine-code sequence of `GAME_MATCH_BUILDER::vtable[1]`:
@@ -51,6 +57,7 @@ pub const VTABLE1_PROLOGUE_LEN: usize = 8;
 ///
 /// Returns `Some(disp32)` when the opcode, `ret`, and plausible struct displacement
 /// (`0 < disp32 < 0x10000`, e.g. `0x1DF` on FM 27.2.0) all match.
+#[cfg(any(windows, test))]
 pub fn validate_vtable1_prologue(bytes: &[u8; VTABLE1_PROLOGUE_LEN]) -> Option<u32> {
     if bytes[0..3] != [0x0F, 0xB6, 0x81] || bytes[7] != 0xC3 {
         return None;
@@ -67,25 +74,38 @@ const MODULE_POLL_ATTEMPTS: usize = 6000;
 const MODULE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // PE section characteristic flags
+#[cfg(windows)]
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
+#[cfg(windows)]
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
+#[cfg(windows)]
 const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
+#[cfg(windows)]
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 
 /// Mask enforcing: InitializedData SET, Code/Execute/Discardable CLEAR.
+#[cfg(windows)]
 const DATA_SECTION_FLAG_MASK: u32 = IMAGE_SCN_CNT_CODE
     | IMAGE_SCN_CNT_INITIALIZED_DATA
     | IMAGE_SCN_MEM_DISCARDABLE
     | IMAGE_SCN_MEM_EXECUTE;
 
+#[cfg(windows)]
 const _: () = assert!(DATA_SECTION_FLAG_MASK == 0x2200_0060);
 
+#[cfg(windows)]
 const DOS_MAGIC: u16 = 0x5A4D; // "MZ"
+#[cfg(windows)]
 const PE_SIGNATURE: u32 = 0x0000_4550; // "PE\0\0"
+#[cfg(windows)]
 const MACHINE_AMD64: u16 = 0x8664;
+#[cfg(windows)]
 const OPT_MAGIC_PE64: u16 = 0x020B;
+#[cfg(windows)]
 const COL_SIG_X64: u32 = 1;
+#[cfg(windows)]
 const TYPE_DESCRIPTOR_NAME_OFFSET: usize = 0x10;
+#[cfg(windows)]
 const COL_SIZE: usize = 24;
 
 /// Verified vtable[20] (and optional prologue-verified vtable[1] watched-match getter) discovered
@@ -104,6 +124,276 @@ pub struct VtableTarget {
     pub vtable1_flag_offset: Option<u32>,
     pub data_sections_scanned: usize,
     pub exec_sections_found: usize,
+}
+
+#[cfg(target_os = "macos")]
+mod macos_rtti {
+    use super::*;
+    use std::ffi::{CStr, c_char};
+
+    const LC_SEGMENT_64: u32 = 0x19;
+    const TARGET_NAME: &[u8] = b"18GAME_MATCH_BUILDER\0";
+    const VTABLE_INDEX: usize = TARGET_VTABLE_INDEX;
+
+    #[repr(C)]
+    struct MachHeader64 {
+        magic: u32,
+        cputype: i32,
+        cpusubtype: i32,
+        filetype: u32,
+        ncmds: u32,
+        sizeofcmds: u32,
+        flags: u32,
+        reserved: u32,
+    }
+
+    #[repr(C)]
+    struct LoadCommand {
+        cmd: u32,
+        cmdsize: u32,
+    }
+
+    #[repr(C)]
+    struct SegmentCommand64 {
+        cmd: u32,
+        cmdsize: u32,
+        segname: [u8; 16],
+        vmaddr: u64,
+        vmsize: u64,
+        fileoff: u64,
+        filesize: u64,
+        maxprot: i32,
+        initprot: i32,
+        nsects: u32,
+        flags: u32,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Segment {
+        start: usize,
+        end: usize,
+        readable: bool,
+        executable: bool,
+    }
+
+    #[link(name = "System")]
+    unsafe extern "C" {
+        fn _dyld_image_count() -> u32;
+        fn _dyld_get_image_name(index: u32) -> *const c_char;
+        fn _dyld_get_image_header(index: u32) -> *const MachHeader64;
+        fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
+    }
+
+    fn read_word(addr: usize) -> usize {
+        unsafe { std::ptr::read_unaligned(addr as *const usize) }
+    }
+
+    fn arm64_byte_getter(bytes: &[u8]) -> Option<u32> {
+        if bytes.len() < 8 { return None; }
+        let insn = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+        let ret = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        (insn & 0xFFC003FF == 0x39400000 && ret == 0xD65F03C0)
+            .then_some((insn >> 10) & 0xFFF)
+            .filter(|offset| *offset > 0 && *offset < 0x10000)
+    }
+
+    fn image_segments(header: *const MachHeader64, slide: isize) -> Vec<Segment> {
+        let mut out = Vec::new();
+        if header.is_null() {
+            return out;
+        }
+        unsafe {
+            let mut cmd = (header as *const u8).add(std::mem::size_of::<MachHeader64>());
+            for _ in 0..(*header).ncmds {
+                let lc = &*(cmd as *const LoadCommand);
+                if lc.cmdsize < std::mem::size_of::<LoadCommand>() as u32 {
+                    break;
+                }
+                if lc.cmd == LC_SEGMENT_64
+                    && lc.cmdsize >= std::mem::size_of::<SegmentCommand64>() as u32
+                {
+                    let seg = &*(cmd as *const SegmentCommand64);
+                    let start = (seg.vmaddr as isize).wrapping_add(slide) as usize;
+                    if let Some(end) = start.checked_add(seg.vmsize as usize) {
+                        out.push(Segment {
+                            start,
+                            end,
+                            readable: seg.initprot & 1 != 0,
+                            executable: seg.initprot & 4 != 0,
+                        });
+                    }
+                }
+                cmd = cmd.add(lc.cmdsize as usize);
+            }
+        }
+        out
+    }
+
+    fn is_in(segments: &[Segment], addr: usize, len: usize, executable: bool) -> bool {
+        let Some(end) = addr.checked_add(len) else { return false };
+        segments.iter().any(|s| {
+            s.readable && (!executable || s.executable) && addr >= s.start && end <= s.end
+        })
+    }
+
+    fn resolve(header: *const MachHeader64, slide: isize) -> Result<VtableTarget, String> {
+        let segments = image_segments(header, slide);
+        let name_addr = segments.iter().filter(|s| s.readable && !s.executable).find_map(|s| {
+            let bytes = unsafe { std::slice::from_raw_parts(s.start as *const u8, s.end - s.start) };
+            bytes.windows(TARGET_NAME.len()).position(|w| w == TARGET_NAME).map(|i| s.start + i)
+        }).ok_or_else(|| "Itanium RTTI name for GAME_MATCH_BUILDER was not found".to_string())?;
+
+        let mut typeinfos = Vec::new();
+        for seg in segments.iter().filter(|s| s.readable && !s.executable) {
+            let mut p = (seg.start + 7) & !7;
+            while p + 16 <= seg.end {
+                if read_word(p + 8) == name_addr {
+                    typeinfos.push(p);
+                }
+                p += 8;
+            }
+        }
+        if typeinfos.len() != 1 {
+            return Err(format!("expected 1 GAME_MATCH_BUILDER typeinfo record, found {}", typeinfos.len()));
+        }
+        let typeinfo = typeinfos[0];
+
+        let mut matches = Vec::new();
+        for seg in segments.iter().filter(|s| s.readable && !s.executable) {
+            let mut p = (seg.start + 7) & !7;
+            while p + (VTABLE_INDEX + 2) * 8 <= seg.end {
+                if read_word(p) == typeinfo {
+                    let vtable = p + 8;
+                    let getter = read_word(vtable + 8);
+                    let target = read_word(vtable + VTABLE_INDEX * 8);
+                    if is_in(&segments, getter, 8, true) && is_in(&segments, target, 4, true) {
+                        let code = unsafe { std::slice::from_raw_parts(getter as *const u8, 8) };
+                        if let Some(flag_offset) = arm64_byte_getter(code) {
+                            matches.push((vtable, getter, target, flag_offset));
+                        }
+                    }
+                }
+                p += 8;
+            }
+        }
+        if matches.len() != 1 {
+            return Err(format!("expected 1 validated GAME_MATCH_BUILDER vtable, found {}", matches.len()));
+        }
+        let (vtable, getter, target, flag_offset) = matches[0];
+        let base = header as usize;
+        Ok(VtableTarget {
+            module_base: base,
+            td_rva: name_addr.wrapping_sub(base) as u32,
+            col_rva: typeinfo.wrapping_sub(base) as u32,
+            vtable_addr: vtable,
+            vtable20_slot_addr: vtable + VTABLE_INDEX * 8,
+            orig_fn_addr: target,
+            orig_fn_rva: target.wrapping_sub(base),
+            vtable1_fn_addr: Some(getter),
+            vtable1_fn_rva: Some(getter.wrapping_sub(base)),
+            vtable1_flag_offset: Some(flag_offset),
+            data_sections_scanned: segments.iter().filter(|s| s.readable && !s.executable).count(),
+            exec_sections_found: segments.iter().filter(|s| s.executable).count(),
+        })
+    }
+
+    pub fn wait_and_locate_vtable20() -> Result<VtableTarget, String> {
+        for _attempt in 0..MODULE_POLL_ATTEMPTS {
+            let count = unsafe { _dyld_image_count() };
+            for index in 0..count {
+                let name = unsafe { _dyld_get_image_name(index) };
+                if name.is_null() { continue; }
+                let path = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+                if path.ends_with("/game_plugin") {
+                    let header = unsafe { _dyld_get_image_header(index) };
+                    let slide = unsafe { _dyld_get_image_vmaddr_slide(index) };
+                    return resolve(header, slide);
+                }
+            }
+            thread::sleep(MODULE_POLL_INTERVAL);
+        }
+        Err("Timed out waiting for the game_plugin Mach-O image".to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{arm64_byte_getter, resolve, MachHeader64, SegmentCommand64, LC_SEGMENT_64, TARGET_NAME};
+
+        fn put_word(image: &mut [u8], offset: usize, value: usize) {
+            image[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+        }
+
+        fn put_segment(image: &mut [u8], offset: usize, vmaddr: u64, vmsize: u64, prot: i32) {
+            let segment = SegmentCommand64 {
+                cmd: LC_SEGMENT_64,
+                cmdsize: std::mem::size_of::<SegmentCommand64>() as u32,
+                segname: [0; 16],
+                vmaddr,
+                vmsize,
+                fileoff: 0,
+                filesize: vmsize,
+                maxprot: prot,
+                initprot: prot,
+                nsects: 0,
+                flags: 0,
+            };
+            unsafe {
+                (image.as_mut_ptr().add(offset) as *mut SegmentCommand64).write(segment);
+            }
+        }
+
+        #[test]
+        fn resolves_a_unique_macho_typeinfo_vtable_and_getter() {
+            let mut image = vec![0u8; 0x5000];
+            let base = image.as_mut_ptr() as usize;
+            let header = MachHeader64 {
+                magic: 0xFEED_FACF,
+                cputype: 0x0100_000C,
+                cpusubtype: 0,
+                filetype: 8,
+                ncmds: 2,
+                sizeofcmds: (2 * std::mem::size_of::<SegmentCommand64>()) as u32,
+                flags: 0,
+                reserved: 0,
+            };
+            unsafe { (image.as_mut_ptr() as *mut MachHeader64).write(header); }
+            put_segment(&mut image, 32, 0x1000, 0x1000, 5);
+            put_segment(&mut image, 32 + std::mem::size_of::<SegmentCommand64>(), 0x2000, 0x1000, 3);
+
+            image[0x2010..0x2010 + TARGET_NAME.len()].copy_from_slice(TARGET_NAME);
+            put_word(&mut image, 0x2108, base + 0x2010);
+            put_word(&mut image, 0x21F8, base + 0x2100);
+            put_word(&mut image, 0x2208, base + 0x1100);
+            put_word(&mut image, 0x2200 + 20 * 8, base + 0x1200);
+            let getter = 0x3940_0000u32 | (0x1DF << 10);
+            image[0x1100..0x1104].copy_from_slice(&getter.to_le_bytes());
+            image[0x1104..0x1108].copy_from_slice(&0xD65F_03C0u32.to_le_bytes());
+
+            let target = resolve(image.as_ptr() as *const MachHeader64, base as isize)
+                .expect("synthetic Mach-O image should resolve safely");
+            assert_eq!(target.td_rva, 0x2010);
+            assert_eq!(target.col_rva, 0x2100);
+            assert_eq!(target.vtable_addr, base + 0x2200);
+            assert_eq!(target.vtable20_slot_addr, base + 0x2200 + 20 * 8);
+            assert_eq!(target.orig_fn_addr, base + 0x1200);
+            assert_eq!(target.vtable1_flag_offset, Some(0x1DF));
+        }
+
+        #[test]
+        fn accepts_only_byte_load_of_this_plus_offset_followed_by_ret() {
+            let instruction = 0x3940_0000u32 | (0x1DF << 10);
+            let mut bytes = instruction.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+            assert_eq!(arm64_byte_getter(&bytes), Some(0x1DF));
+            bytes[7] = 0;
+            assert_eq!(arm64_byte_getter(&bytes), None);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn wait_and_locate_vtable20_macos() -> Result<VtableTarget, String> {
+    macos_rtti::wait_and_locate_vtable20()
 }
 
 /// Polls for `game_plugin.dll` (up to 5 minutes) and resolves `GAME_MATCH_BUILDER::vtable[20]`.
@@ -459,17 +749,20 @@ where
 }
 
 #[inline]
+#[cfg(windows)]
 unsafe fn read_u16_le(addr: usize) -> u16 {
     let bytes = unsafe { *(addr as *const [u8; 2]) };
     u16::from_le_bytes(bytes)
 }
 
 #[inline]
+#[cfg(windows)]
 unsafe fn read_u32_le(addr: usize) -> u32 {
     let bytes = unsafe { *(addr as *const [u8; 4]) };
     u32::from_le_bytes(bytes)
 }
 
+#[cfg(windows)]
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
