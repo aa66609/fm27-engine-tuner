@@ -3,7 +3,8 @@
 use crate::patch::specs::{
     BACKUP_SUBDIR_REL, BytePatch, EXPECTED_PACK_SHA256, EXPECTED_PACK_SIZE, HIDDEN_PATCH_SPECS,
     HiddenPatchSpec, PassSkillTarget, ROOT_POS_DIR_FEATURE_INDEX, ROOT_POS_DIR_FEATURE_NAME,
-    SIANIM_REL_DIR, SchemaTier, SkillSchema, SkillsLongMode, builtin_vanilla_schema,
+    SIANIM_REL_DIR, SIANIM_REL_DIR_MACOS_APP, SIANIM_REL_DIR_MACOS_INNER, SchemaTier,
+    SkillSchema, SkillsLongMode, builtin_vanilla_schema,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -170,15 +171,54 @@ impl BackupStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SianimDiskStatus {
     MissingSianim,
+    CodeSignedReadOnly,
     Vanilla2720,
     PatchedByTuner { backup_valid: bool, patched_clips: Vec<u32> },
     UnsupportedVersionLocked { observed_sha256: String },
 }
 
-pub fn sianim_dir(fm27_dir: &Path) -> PathBuf { fm27_dir.join(SIANIM_REL_DIR) }
+/// Prefers loose resources, then accepts either the Steam depot or the app as the root.
+pub fn sianim_dir(fm27_dir: &Path) -> PathBuf {
+    [SIANIM_REL_DIR, SIANIM_REL_DIR_MACOS_APP, SIANIM_REL_DIR_MACOS_INNER]
+        .into_iter()
+        .map(|rel| fm27_dir.join(rel))
+        .find(|dir| dir.is_dir())
+        .unwrap_or_else(|| fm27_dir.join(SIANIM_REL_DIR))
+}
+
+fn inside_macos_bundle(dir: &Path) -> bool {
+    dir.ancestors().any(|ancestor| {
+        ancestor.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("bundle"))
+    })
+}
+
+/// Protects bundled resources even when accessed through a symlink or a copied app without its seal.
+pub fn is_code_signed_sianim(fm27_dir: &Path) -> bool {
+    let dir = sianim_dir(fm27_dir);
+    inside_macos_bundle(&dir)
+        || dir.canonicalize().is_ok_and(|resolved| inside_macos_bundle(&resolved))
+        || dir.ancestors().take_while(|path| path.starts_with(fm27_dir))
+            .any(|path| path.join("_CodeSignature/CodeResources").is_file())
+}
+
 pub fn pack_cat_path(fm27_dir: &Path) -> PathBuf { sianim_dir(fm27_dir).join("animations").join("pack.cat") }
 pub fn schemas_dir(fm27_dir: &Path) -> PathBuf { sianim_dir(fm27_dir).join("schemas") }
-pub fn backup_dir(fm27_dir: &Path) -> PathBuf { fm27_dir.join(BACKUP_SUBDIR_REL) }
+
+/// Uses the macOS launcher root when installed, including before its first BepInEx run.
+pub fn backup_dir_for_platform(fm27_dir: &Path, is_macos: bool) -> PathBuf {
+    if is_macos {
+        let launcher = fm27_dir.join("FM27-BepInEx");
+        if launcher.join("BepInEx").is_dir() || launcher.is_dir() {
+            return launcher.join(BACKUP_SUBDIR_REL);
+        }
+    }
+    fm27_dir.join(BACKUP_SUBDIR_REL)
+}
+
+/// Resolves the native `sianim` backup directory for this installation.
+pub fn backup_dir(fm27_dir: &Path) -> PathBuf {
+    backup_dir_for_platform(fm27_dir, cfg!(target_os = "macos"))
+}
 
 pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -281,6 +321,7 @@ pub fn inspect_sianim_disk_status_with_baseline(fm27_dir: &Path, baseline: &Pack
     let pack = pack_cat_path(fm27_dir);
     let Ok(meta) = fs::metadata(&pack) else { return SianimDiskStatus::MissingSianim; };
     if !meta.is_file() { return SianimDiskStatus::MissingSianim; }
+    if is_code_signed_sianim(fm27_dir) { return SianimDiskStatus::CodeSignedReadOnly; }
     let Ok(sha) = compute_file_sha256(&pack) else { return SianimDiskStatus::MissingSianim; };
     let backup_valid = inspect_backup_status_with_baseline(fm27_dir, baseline).is_valid();
     if meta.len() == baseline.expected_size && sha == baseline.expected_sha256 {

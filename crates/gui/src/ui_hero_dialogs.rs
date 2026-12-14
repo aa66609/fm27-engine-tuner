@@ -111,11 +111,8 @@ impl TunerApp {
             Act::Close => desk.close_dialog(),
             Act::Retry => {
                 let removal = matches!(desk.feedback.dialog, Some(HeroDialog { edit: Edit::Remove(_), .. }));
-                if let Some(job) = desk.retry_busy() {
-                    self.run_hero_op(job, cx);
-                    if removal {
-                        self.hero_expire_readd(cx);
-                    }
+                if self.run_hero_op(|desk| desk.retry_busy(), cx) && removal {
+                    self.hero_expire_readd(cx);
                 }
                 None
             }
@@ -145,9 +142,7 @@ impl TunerApp {
                 }
             }
             Act::Readd => {
-                if let Some(job) = desk.readd_op() {
-                    self.run_hero_op(job, cx);
-                }
+                self.run_hero_op(|desk| desk.readd_op(), cx);
                 None
             }
             Act::Reveal => {

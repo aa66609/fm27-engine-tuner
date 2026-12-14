@@ -23,8 +23,8 @@ use fm27_tuner_core::{
 
 use crate::hook::{ATTR_BLOCK_LEN, ATTR_BLOCK_OFFSET, LayoutCheck, check_attr_block_layout};
 use crate::logger::{self, Logger};
-#[cfg(windows)]
-use crate::win32;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::memory;
 
 /// Attribute indices inside the 69-byte block at `playing_data + 0x1A0`.
 pub const ATTR_IDX_GK_POS: usize = STAR_ATTR_IDX_GK_POS;
@@ -118,10 +118,10 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
     let rep_ptr = unsafe { playing_data.add(CURRENT_REPUTATION_OFFSET) };
     let ca_ptr = unsafe { playing_data.add(CA_OFFSET) };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let meta_span = CA_OFFSET + std::mem::size_of::<u16>() - PA_OFFSET;
-        if !win32::is_range_readable(pa_ptr as usize, meta_span) {
+        if !memory::is_range_readable(pa_ptr as usize, meta_span) {
             return (StarTier::None, false);
         }
     }
@@ -147,10 +147,10 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
     let flair_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR) };
     let ppm_ptr = unsafe { playing_data.add(PPM_BITMASK_OFFSET) };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        if !win32::is_range_writable(flair_ptr as usize, 1)
-            || !win32::is_range_writable(ppm_ptr as usize, std::mem::size_of::<u64>())
+        if !memory::is_range_writable(flair_ptr as usize, 1)
+            || !memory::is_range_writable(ppm_ptr as usize, std::mem::size_of::<u64>())
         {
             return (StarTier::None, false);
         }

@@ -21,17 +21,18 @@ pub use specs::{
     BACKUP_SUBDIR_REL, BytePatch, EXPECTED_PACK_SHA256, EXPECTED_PACK_SIZE, FM27_TARGET_VERSION,
     HIDDEN_PATCH_SPECS, HiddenClipCategory, HiddenPatchSpec, LocalizedText, PassSkillTarget,
     ROOT_POS_DIR_FEATURE_INDEX, ROOT_POS_DIR_FEATURE_NAME, SCHEMA_FEATURE_COUNT,
-    SCHEMA_FEATURE_NAMES, SIANIM_REL_DIR, SchemaTier, SkillFeature, SkillSchema, SkillsLongMode,
+    SCHEMA_FEATURE_NAMES, SIANIM_REL_DIR, SIANIM_REL_DIR_MACOS_APP, SIANIM_REL_DIR_MACOS_INNER,
+    SchemaTier, SkillFeature, SkillSchema, SkillsLongMode,
     VANILLA_BASIC_WEIGHTS, VANILLA_FALLBACK_COST_THRESHOLD, VANILLA_FLAIR_WEIGHTS,
     VANILLA_RARE_WEIGHTS, builtin_vanilla_schema, format_fm27_schema_json, format_json_float,
     hidden_patch_spec,
 };
 pub use state::{
     BackupStatus, PackBaseline, ResolvedBytePatch, ResolvedHiddenClip, SchemaOverride,
-    SianimDiskStatus, SianimPatchConfig, backup_dir, compute_bytes_sha256, compute_file_sha256,
+    SianimDiskStatus, SianimPatchConfig, backup_dir, backup_dir_for_platform, compute_bytes_sha256, compute_file_sha256,
     inspect_backup_status, inspect_backup_status_with_baseline, inspect_live_sianim_patch,
     inspect_live_sianim_patch_with_baseline, inspect_sianim_disk_status,
-    inspect_sianim_disk_status_with_baseline, pack_cat_path, schemas_dir,
+    inspect_sianim_disk_status_with_baseline, is_code_signed_sianim, pack_cat_path, schemas_dir,
     schemas_numerically_differ, sianim_dir,
 };
 pub use zip_bundle::{
@@ -94,6 +95,13 @@ mod tests {
             Self { root, vanilla_pack, vanilla_sha }
         }
 
+        fn move_into_app(&self) -> PathBuf {
+            let bundled = self.root.join(SIANIM_REL_DIR_MACOS_APP);
+            fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+            fs::rename(self.root.join(SIANIM_REL_DIR), &bundled).unwrap();
+            bundled
+        }
+
         fn baseline(&self) -> PackBaseline<'_> {
             PackBaseline { expected_sha256: &self.vanilla_sha, expected_size: self.vanilla_pack.len() as u64, specs: MOCK_SPECS }
         }
@@ -149,6 +157,110 @@ mod tests {
         assert!(detect_renorm_paradox(&cfg).is_none());
         let diffs = build_schema_diffs(&cfg, None);
         assert!(diffs[2].changed && diffs[2].lines.iter().any(|l| l.kind == DiffLineKind::Added && l.text.contains("9999.0")));
+    }
+
+    #[test]
+    fn windows_backup_ignores_macos_launcher() {
+        let fx = MockInstall::new("windows_backup");
+        let root = fx.path();
+        fs::create_dir_all(root.join("FM27-BepInEx/BepInEx")).unwrap();
+        assert_eq!(backup_dir_for_platform(root, false), root.join(BACKUP_SUBDIR_REL));
+    }
+
+    #[test]
+    fn macos_backup_follows_launcher_without_moving_sianim() {
+        let fx = MockInstall::new("macos_backup");
+        let bundled = fx.move_into_app();
+        let root = fx.path();
+        let launcher = root.join("FM27-BepInEx");
+        let expected = launcher.join(BACKUP_SUBDIR_REL);
+        assert_eq!(backup_dir_for_platform(root, true), root.join(BACKUP_SUBDIR_REL));
+        fs::create_dir(&launcher).unwrap();
+        assert_eq!(backup_dir_for_platform(root, true), expected);
+        fs::create_dir(launcher.join("BepInEx")).unwrap();
+        assert_eq!(backup_dir_for_platform(root, true), expected);
+        assert_eq!(sianim_dir(root), bundled);
+        assert!(is_code_signed_sianim(root));
+        assert_eq!(backup_dir(root), if cfg!(target_os = "macos") { expected } else { root.join(BACKUP_SUBDIR_REL) });
+    }
+
+    fn snapshot_tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(snapshot_tree(&path));
+                files.insert(path, None);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.insert(path, Some(bytes));
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn signed_macos_sianim_rejects_all_writes_in_five_languages() {
+        let fx = MockInstall::new("signed");
+        let bundled = fx.move_into_app();
+        let contents = fx.path().join("fm.app/Contents");
+        for dir in [contents.clone(), contents.join("PlugIns/game_plugin.bundle/Contents")] {
+            fs::create_dir(dir.join("_CodeSignature")).unwrap();
+            fs::write(dir.join("_CodeSignature/CodeResources"), b"seal").unwrap();
+        }
+        fs::create_dir(fx.path().join("FM27-BepInEx")).unwrap();
+        let before = snapshot_tree(fx.path());
+        let mut cfg = SianimPatchConfig::default();
+        cfg.apply_recommended(true, true);
+        let app = fx.path().join("fm.app");
+        for root in [fx.path(), app.as_path()] {
+            assert_eq!(sianim_dir(root), bundled);
+            assert!(is_code_signed_sianim(root));
+            assert_eq!(inspect_sianim_disk_status(root), SianimDiskStatus::CodeSignedReadOnly);
+            assert_eq!(inspect_sianim_disk_status_with_baseline(root, &fx.baseline()), SianimDiskStatus::CodeSignedReadOnly);
+            assert_5lang("signed_sianim", |lang| {
+                let msg = apply_sianim_patches(root, &cfg, lang).unwrap_err().to_string();
+                assert!(msg.contains("Apple") && msg.contains("fm.app") && msg.contains("sianim"));
+                assert_eq!(apply_recommended_sianim_patches(root, &cfg, true, true, lang).unwrap_err().to_string(), msg);
+                assert_eq!(revert_sianim_to_vanilla(root, lang).unwrap_err().to_string(), msg);
+                assert_eq!(ensure_vanilla_backup_with_baseline(root, &fx.baseline(), lang).unwrap_err().to_string(), msg);
+                msg
+            });
+            assert!(!backup_dir_for_platform(root, false).exists());
+            assert!(!backup_dir_for_platform(root, true).exists());
+        }
+        assert_eq!(snapshot_tree(fx.path()), before);
+        fs::remove_file(pack_cat_path(fx.path())).unwrap();
+        assert_eq!(inspect_sianim_disk_status(fx.path()), SianimDiskStatus::MissingSianim);
+        assert!(revert_sianim_to_vanilla(fx.path(), Lang::En).unwrap_err().to_string().contains("Apple"));
+    }
+
+    #[test]
+    fn loose_sianim_takes_priority_and_honors_signature_markers() {
+        let fx = MockInstall::new("loose");
+        let root = fx.path();
+        fs::create_dir_all(root.join(SIANIM_REL_DIR_MACOS_APP)).unwrap();
+        assert_eq!(sianim_dir(root), root.join(SIANIM_REL_DIR));
+        assert!(!is_code_signed_sianim(root));
+        for dir in [root.to_path_buf(), root.join("shared/data"), sianim_dir(root)] {
+            let marker = dir.join("_CodeSignature/CodeResources");
+            fs::create_dir(marker.parent().unwrap()).unwrap();
+            fs::write(&marker, b"seal").unwrap();
+            assert!(is_code_signed_sianim(root));
+            assert_eq!(inspect_sianim_disk_status(root), SianimDiskStatus::CodeSignedReadOnly);
+            fs::remove_file(marker).unwrap();
+            assert!(!is_code_signed_sianim(root));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loose_symlink_into_an_app_is_read_only() {
+        let fx = MockInstall::new("linked");
+        let bundled = fx.move_into_app();
+        std::os::unix::fs::symlink(bundled, fx.path().join(SIANIM_REL_DIR)).unwrap();
+        assert_eq!(sianim_dir(fx.path()), fx.path().join(SIANIM_REL_DIR));
+        assert!(is_code_signed_sianim(fx.path()));
     }
 
     #[test]

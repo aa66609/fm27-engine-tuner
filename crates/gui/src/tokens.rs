@@ -265,6 +265,9 @@ pub const FONT_ZH_CN: &str = "Microsoft YaHei UI";
 pub const FONT_KO: &str = "Malgun Gothic";
 #[allow(dead_code)]
 pub const FONT_JA: &str = "Yu Gothic UI";
+#[cfg(target_os = "macos")]
+pub const FONT_MONO: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
 pub const FONT_MONO: &str = "Cascadia Mono";
 
 pub fn c(hex: u32) -> Hsla {

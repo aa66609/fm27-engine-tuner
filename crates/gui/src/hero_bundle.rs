@@ -1,6 +1,5 @@
 use crate::deploy_text::{self, DeployText};
 use crate::hero_text::{self, HeroText};
-use crate::pe_exports::pe_export_names;
 use fm27_tuner_core::{
     HeroConfig, HeroFileError, HeroFileFingerprint, HeroFileSnapshot, HeroFileState, HeroMode,
     Lang, LeverConfig, StarFlairMode, read_snapshot,
@@ -9,7 +8,12 @@ use std::fs;
 use std::path::Path;
 
 pub const REL_HEROES_IMPORT: &str = "BepInEx/plugins/FM27EngineTuner/heroes.import.cfg";
+#[cfg(target_os = "macos")]
+pub const FILE_NATIVE_DLL: &str = "libfm27_engine_hook.dylib";
+#[cfg(target_os = "windows")]
 pub const FILE_NATIVE_DLL: &str = "fm27_engine_hook.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const FILE_NATIVE_DLL: &str = "libfm27_engine_hook.so";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HookHeroSupport {
@@ -22,7 +26,7 @@ pub fn hook_supports_heroes(plugin_dir: &Path) -> HookHeroSupport {
     let Ok(bytes) = fs::read(plugin_dir.join(FILE_NATIVE_DLL)) else {
         return HookHeroSupport::Unknown;
     };
-    match pe_export_names(&bytes) {
+    match crate::pe_exports::hook_export_names(&bytes) {
         Ok(names) if names.iter().any(|name| name == "fm27_hook_hero_boosts") => {
             HookHeroSupport::Supported
         }

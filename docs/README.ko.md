@@ -2,7 +2,7 @@
 
 [English](../README.md) · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md) · **한국어** · [日本語](README.ja.md)
 
-Football Manager 27(FM 27.2.0+)용 오픈소스 경기 엔진 튜닝 도구(`fm27-engine-tuner.exe`)이자 BepInEx 6 플러그인(`FM27EngineTuner.dll`, 선택형 일상 화면 애드온 `FM27EngineTuner.Panel.dll`, 네이티브 **매치 플러그인** `fm27_engine_hook.dll`)입니다. 바닐라 FM27에서 주력과 점프 거리가 지나치게 강하게 작동하는 구조를 손보고, 기술과 판단력이 경기 내용에 자연스럽게 드러나도록 만들었습니다. Rust + GPUI 데스크톱 앱과 네이티브 **매치 플러그인**이 동일한 순수 Rust 계산 코어를 공유하므로 미리보기 수치와 실제 경기 결과가 그대로 일치하며, 능력치 곡선·연계 혼합, **스타 부스트**, **히어로 모드**, 게임 내 일상 화면 **히어로 패널**, 3D 자유 무대 기반 **1vN 분기 샌드박스**, 공식 **`sianim` 동작 라이브러리**, 선택형 **`sianim` 동작 파일 패치·원본 백업·원클릭 복원** 기능을 함께 제공합니다. 변경 사항은 게임을 재시작하지 않고도 바로 반영할 수 있으며 세이브 파일은 건드리지 않습니다.
+FM27 Engine Tuner는 Football Manager 27(FM 27.2.0+)의 경기 엔진을 조정하는 오픈소스 데스크톱 앱과 BepInEx 6 플러그인으로 구성됩니다. **Windows x64**와 **macOS(Apple Silicon, v2.3+)**를 지원합니다. 바닐라 FM27에서 주력과 점프 거리가 지나치게 강하게 작동하는 구조를 손보고, 기술과 판단력이 경기 내용에 자연스럽게 드러나도록 만들었습니다. Rust + GPUI 데스크톱 앱과 네이티브 **매치 플러그인**이 동일한 순수 Rust 계산 코어를 공유하므로 미리보기 수치와 실제 경기 결과가 그대로 일치하며, 능력치 곡선·연계 혼합, **스타 부스트**, **히어로 모드**, 게임 내 일상 화면 **히어로 패널**, 3D 자유 무대 기반 **1vN 분기 샌드박스**, 공식 **`sianim` 동작 라이브러리**, 선택형 **`sianim` 동작 파일 패치·원본 백업·원클릭 복원** 기능을 함께 제공합니다. 변경 사항은 게임을 재시작하지 않고도 바로 반영할 수 있으며 세이브 파일은 건드리지 않습니다.
 
 ![FM27 Engine Tuner — 기술 #38 개인기 화면](../assets/docs/gui-technical-en.png)
 *`밸런스` 프리셋에서 `#38 개인기`를 선택한 화면. 왼쪽에서 수정 가능한 54개 능력치를 고르고, 가운데에서 바닐라 대비 곡선과 연계 혼합 비중을 조절하며, 오른쪽에서 해당 능력치가 실제 경기 판정에 어떻게 쓰이는지 바로 확인할 수 있습니다.*
@@ -235,7 +235,7 @@ v2.3.0에서 추가된 **샌드박스**는 현재 작업대의 능력치 곡선,
 
 ## 도구에 들어 있는 기능
 
-데스크톱 앱(`fm27-engine-tuner.exe`)과 네이티브 **매치 플러그인**(`fm27_engine_hook.dll`)은 동일한 순수 Rust 코어(`fm27-tuner-core`)를 공유하며, 외부 서드파티 바이너리 없이 순수 Rust와 최소한의 C# 코드로 처음부터 작성되었습니다.
+Windows와 macOS 모두 데스크톱 앱과 네이티브 **매치 플러그인**이 동일한 순수 Rust 코어(`fm27-tuner-core`)를 공유하며, 외부 서드파티 바이너리 없이 순수 Rust와 최소한의 C# 코드로 처음부터 작성되었습니다.
 
 - **상단 탭 5개와 비교 보기**: 데스크톱 앱 상단 내비게이션 바에서 **능력치**(`Ctrl+1`), **스타**(스타 부스트, `Ctrl+2`), **히어로**(히어로 모드, `Ctrl+3`), **샌드박스**(1vN 분기 시뮬레이터·3D 자유 무대, `Ctrl+4`), **동작 라이브러리**(공식 `sianim` 뷰어, `Ctrl+5`) 5개 작업 공간을 실시간 상태 점·배지와 함께 전환할 수 있으며, 적용 전 목표 수치를 대조하는 **비교** 보기도 제공합니다.
 - **FM 27.2.0 오리지널 기본 프리셋 4종 (외부 모드 프리셋 미포함)**: **`밸런스`**는 FM 27.2.0의 `<= 100` 상한에 맞춰 기술, 시야·침착성, 정신을 `FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50` 선형 척도에 맞추고 13개 연계 혼합(가중치 합 `1.000`)을 얹은 기본안입니다. **`완화 50%`**는 변화를 절반으로 줄이면서 재매핑 하한을 `>= -27`로 유지하고, **`스피드 원복`**은 주력·가속도를 바닐라로 두며, **`모드 끄기`**는 `levers.cfg`의 능력치 조정 규칙만 비웁니다.
@@ -248,7 +248,7 @@ v2.3.0에서 추가된 **샌드박스**는 현재 작업대의 능력치 곡선,
 
 - **핫 리로드, AI 역할 격리 및 런타임 안전 가드**: 매치 플러그인은 `levers.cfg`와 `heroes.cfg`의 변경 여부를 감시하고 **히어로 패널** 저장 직후 즉시 다시 읽으므로, FM27을 켜둔 채 수치를 바꾸거나 `모드 끄기`로 전환해 다시 **FM27에 적용**하거나 히어로 명단을 수정해도 재시작 없이 반영됩니다(능력치 곡선은 다음 경기부터 적용되며, **스타 부스트**·**히어로 모드**는 경기 도중 변경을 피하는 것이 좋습니다). 파일이 저장 중이거나 문법이 틀린 경우에는 직전 정상 설정을 그대로 유지합니다. 또한 재매핑 전 능력치 블록 구조를 검증하고, 경기 중 볼 소유·비소유 89개 AI 역할 평가기를 바닐라 `1–100` 스냅샷으로 격리합니다. `realfootball_native.dll`과의 충돌은 시작 시, 훅 설치 직전, 실행 중 세 단계에 걸쳐 검사합니다. 해당 DLL이 로드되거나 외부 훅이 동일한 vtable 슬롯을 점유한 경우 중복 재매핑을 막기 위해 충돌 DLL 이름을 명시한 `[ERROR]` 로그를 남기고 자동으로 안전 비활성화됩니다. *(참고: `#55 리더십` 커스텀 규칙은 경기 중 실시간 판정에만 적용되며, 경기 시작 전 미리 계산되는 리더십 등급은 바닐라 값 그대로입니다.)*
 - **54개 능력치 편집과 실전 공식 해설**: 포지션 숙련도 슬롯은 실수로 건드리지 못하도록 잠겨 있고, 나머지 54개 능력치마다 FM 27.2.0 상한 등급 배지, 한계 경고, 곡선 차트, 안정 발휘·주사위 비율, 실전 공식 17개, 용어 사전 16개를 같이 볼 수 있습니다.
-- **5개 언어 지원**: **한국어**, **영어**, **번체 중국어**, **간체 중국어**, **일본어**를 지원합니다. 처음 실행할 때 Windows 표시 언어를 자동으로 읽어오며, 메뉴 맨 위의 **시스템 언어 (Auto)**나 수동 선택값은 `%APPDATA%\FM27EngineTuner\settings.json`에 저장됩니다.
+- **5개 언어 지원**: **한국어**, **영어**, **번체 중국어**, **간체 중국어**, **일본어**를 지원합니다. 처음 실행할 때 Windows 표시 언어나 macOS 시스템 언어를 자동으로 감지합니다. 메뉴에서 **시스템 언어 (Auto)**를 선택하거나 언어를 직접 지정하면 `settings.json`에 저장됩니다.
 - **창 크기 자동 확대와 UI 배율 조절**: 하단 오른쪽의 **`Aa 100%`** 버튼이나 **`Ctrl +` / `Ctrl −` / `Ctrl 0`**, **`Ctrl + 마우스 휠`**로 `90%–150%` 수동 배율과 **창 크기에 맞춰 자동 확대**를 조절할 수 있습니다. Windows DPI와 중복 확대되지 않도록 논리 픽셀 기준으로만 계산하며, 작은 창에서는 `1200 × 740` 최소 캔버스를 지켜 버튼이 잘리지 않게 막아두고 창을 다시 키우면 원래 목표 배율로 돌아갑니다.
 
 ![FM27 Engine Tuner — UI 배율 팝오버](../assets/docs/gui-zoom-popover-en.png)
@@ -261,22 +261,35 @@ v2.3.0에서 추가된 **샌드박스**는 현재 작업대의 능력치 곡선,
 
 ## 설치 및 동작 확인
 
+### macOS(Apple Silicon, v2.3+)
+
+네이티브 GPUI 앱은 FM27의 `StandaloneOSX` 리소스를 불러와 Metal로 3D 샌드박스를 렌더링합니다. 네이티브 훅 `libfm27_engine_hook.dylib`은 **경기 전 스타 게이트**, **경기 중 스타 부스트와 히어로 모드**, **Option C 엔진 수준 AI 역할 격리** 등 v2.3의 모든 훅 기능을 지원합니다.
+
+macOS에서는 **동작 라이브러리**와 **1vN 샌드박스**가 `fm.app`에서 동작을 읽기 전용으로 직접 불러옵니다. Apple 코드 서명이 앱 번들을 보호하므로 디스크의 `sianim` 파일 패치와 내보낸 ZIP의 `.ps1` 스크립트 실행은 **Windows에서만 지원합니다**.
+
+1. macOS용 BepInEx 6(IL2CPP, arm64)를 설치합니다. 앱이 Steam 라이브러리에서 게임을 자동으로 찾습니다. 직접 지정할 때는 `fm.app` 자체가 아니라 **`fm.app`이 들어 있는 폴더**를 선택하세요.
+2. `fm27-engine-tuner-macos-arm64`를 다운로드합니다. 터미널에서 다운로드 폴더로 이동한 뒤 `chmod +x fm27-engine-tuner-macos-arm64`와 `./fm27-engine-tuner-macos-arm64`를 차례로 실행하세요. 프리셋을 고르고 **FM27에 적용**을 누릅니다.
+   macOS에서 실행을 차단하면 먼저 `SHA256SUMS-macos.txt`로 다운로드한 파일을 검증한 후 `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`를 실행하고 다시 시도하세요.
+3. 수동으로 설치하려면 `FM27EngineTuner-v2.3.0-macos-arm64.zip`을 `<FM27_GAME_DIR>/FM27-BepInEx/`에 푸세요. BepInEx를 게임 폴더에 직접 설치했다면 `<FM27_GAME_DIR>/`에 풉니다. ZIP에 `BepInEx/plugins/FM27EngineTuner/` 경로가 이미 포함되어 있습니다. BepInEx 런처로 FM27을 시작한 다음 플러그인 폴더에서 `FM27EngineTuner.log`를 확인하세요. Mac 배포판에는 게임 내 히어로 패널이 포함되지 않습니다.
+
+### Windows x64
+
 먼저 `<FM27_GAME_DIR>` 폴더에 **BepInEx 6 (IL2CPP x64)**가 설치되어 있어야 합니다.
 
-### 방법 A. 데스크톱 앱으로 설치 (권장)
+#### 방법 A. 데스크톱 앱으로 설치 (권장)
 
 1. **`fm27-engine-tuner.exe`**를 열고 **능력치**(`Ctrl+1`: `밸런스`, `완화 50%`, `스피드 원복`, `모드 끄기`)와 **스타**(`Ctrl+2`, 스타 부스트)에서 원하는 설정을 맞춥니다. 필요하면 **샌드박스**(`Ctrl+4`)와 **동작 라이브러리**(`Ctrl+5`)에서 1vN 분기 시뮬레이션·동작 프리뷰·선택형 `sianim` 패치도 미리 테스트할 수 있습니다.
 2. 오른쪽 아래 **FM27에 적용**을 누르면 확인 창이 `BepInEx\plugins\`에서 `realfootball_native.dll` 등 충돌하는 `levers` 플러그인을 자동 검사해 경고와 폴더 열기 버튼을 표시합니다(충돌 파일이 있다면 먼저 삭제하세요). `shared/data/sianim/` 패치도 적용하려면 먼저 FM27을 종료하고 확인 창에서 **게임 동작 파일 패치도 함께 적용**을 체크하세요. 원본은 자동으로 백업됩니다. 확인하면 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`에 플러그인 DLL(`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, 선택형 `FM27EngineTuner.Panel.dll`)과 `levers.cfg`가 원자적으로 설치됩니다(`heroes.cfg`는 별도 파일로 관리되며 덮어쓰지 않습니다). 설치 후에는 데스크톱 **히어로**(`Ctrl+3`, 히어로 모드) 작업 공간에서 `heroes.cfg`도 바로 설정할 수 있습니다.
 3. 처음 설치했거나 잠긴 DLL을 업데이트했을 때만 FM27을 실행(또는 재시작)하면 됩니다. 이후부터는 데스크톱 앱에서 다시 **FM27에 적용**하거나 데스크톱 **히어로** 작업 공간·게임 내 일상 화면 **히어로 패널**에서 `heroes.cfg`를 저장하면 재시작 없이 자동으로 다시 읽습니다.
 
-### 방법 B. 단품 ZIP으로 수동 설치
+#### 방법 B. 단품 ZIP으로 수동 설치
 
 1. **`FM27EngineTuner-v2.3.0-win64.zip`**을 `<FM27_GAME_DIR>`에 풀어 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` 안에 파일이 들어가게 합니다.
 2. `levers.cfg`와 선택형 `heroes.cfg`를 텍스트 편집기로 직접 수정하거나(`levers.cfg`를 비우거나 지우면 능력치 재매핑이 바닐라로 복귀), 게임 내 일상 화면 **히어로 패널**에서 히어로 모드를 바로 관리할 수 있습니다. 데스크톱 앱에서 동작 패치를 활성화해 내보낸 ZIP에는 선택형 `sianim_patches/` 폴더(`apply_sianim_patches.ps1` / `revert_sianim_patches.ps1`)도 함께 들어 있습니다. 동작 여부는 플러그인 폴더의 `FM27EngineTuner.log`에서 확인합니다.
 
 ### 제대로 켜졌는지 로그로 확인하기
 
-FM27에서 경기에 한 번 들어간 뒤 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`를 열어 아래 문구가 찍혀 있으면 정상입니다.
+FM27에서 경기에 한 번 들어간 뒤 플러그인 폴더의 `FM27EngineTuner.log`를 열어 아래 문구가 있는지 확인하세요.
 
 - `Hook installed`: 게임 시작 시 경기 전 네이티브 훅이 로드되고 핫 리로드 감시가 켜졌습니다.
 - `In-match pressing hook installed` / `In-match commentary fallback hook installed`: 경기 중 **스타 부스트**(`상한 돌파`)와 **히어로 모드**용 이중 훅이 활성화되었습니다.
@@ -347,7 +360,7 @@ fm27-engine-tuner/
 │   └── README.ja.md                   # 일본어 문서
 ├── crates/
 │   ├── core/                          # fm27-tuner-core: 파서, 시뮬레이터, 4개 프리셋, 스타 부스트·히어로 모드 및 패널 i18n (std 전용)
-│   ├── native-hook/                   # fm27-engine-hook (cdylib -> fm27_engine_hook.dll)
+│   ├── native-hook/                   # fm27-engine-hook (fm27_engine_hook.dll / libfm27_engine_hook.dylib)
 │   ├── sandbox/                       # fm27-sandbox: 1vN 분기 시뮬레이터, 16-D 모션 매처, sianim 카탈로그·86본 포즈 솔버, SHA-256 패치·백업·복원 엔진
 │   ├── stage3d/                       # fm27-stage3d: 로컬 FM27 모델 추출과 86본 3D 렌더링(wgpu)
 │   └── gui/                           # fm27-engine-tuner (GPUI 탭 5개, 자유 무대 및 원자적 배포기)
@@ -358,13 +371,22 @@ fm27-engine-tuner/
 │   └── icons/                         # Windows 앱 아이콘 (app.ico / app.rc)
 ├── scripts/
 │   ├── build-panel.ps1                # 선택형 히어로 패널 빌드 헬퍼 (로컬 FM27 interop 어셈블리 자동 감지)
-│   └── build-release.ps1              # 릴리스 빌드, ZIP 패키징, SHA-256 생성 스크립트
+│   ├── build-release.ps1              # Windows 빌드, ZIP 패키징, SHA-256 체크섬 생성
+│   └── build-release-macos.sh         # Apple Silicon 빌드, ZIP 패키징, SHA-256 체크섬 생성
 └── .github/
     └── workflows/
         └── release.yml                # GitHub Actions CI 및 태그 릴리스 워크플로
 ```
 
 ## 로컬 데이터 경로
+
+**macOS**
+
+- `~/Library/Application Support/FM27EngineTuner/` — `profiles.json`, `settings.json`, `sandbox.json`
+- `~/Library/Caches/FM27EngineTuner/` — 3D 리소스 캐시
+- `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/` — 로더, 네이티브 훅, 설정 파일, 로그. `FM27-BepInEx/` 폴더가 없으면 경로에서 이 부분을 생략합니다.
+
+**Windows**
 
 - 저장된 사용자 프리셋: `%APPDATA%\FM27EngineTuner\profiles.json`
 - 언어 및 UI 배율 설정: `%APPDATA%\FM27EngineTuner\settings.json`
@@ -375,7 +397,13 @@ fm27-engine-tuner/
 
 ## 소스에서 빌드하기
 
-Windows x64 기준으로 아래 환경이 필요합니다.
+### macOS(Apple Silicon)
+
+Metal 도구 체인이 포함된 Xcode, Rust 안정 버전, .NET 8 SDK, Python 3을 설치하세요. 저장소 루트에서 `./scripts/build-release-macos.sh [VERSION]`을 실행합니다. `VERSION`을 생략하면 GUI 크레이트의 버전을 사용합니다. 스크립트는 플러그인을 내장한 상태로 테스트를 실행하고 `dist/`에 실행 파일, 플러그인 ZIP, `SHA256SUMS-macos.txt`를 생성합니다.
+
+### Windows x64
+
+다음 도구가 필요합니다.
 
 - Rust 1.88+ / Edition 2024 (`x86_64-pc-windows-msvc`)
 - Windows 10/11 SDK (`assets/icons/app.ico` 내장용 `rc.exe`)

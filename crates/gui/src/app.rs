@@ -25,7 +25,7 @@ use crate::model::{
 };
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder_with_sianim,
-    discover_fm27_install, export_share_json, inspect_fm27_dir, is_valid_fm27_dir,
+    discover_fm27_install, display_plugin_rel_dir, export_share_json, inspect_fm27_dir, is_valid_fm27_dir,
     normalize_fm27_dir, package_mod_zip_with_sianim, target_dir_missing_hook_features,
 };
 use crate::profiles::{
@@ -626,9 +626,10 @@ fn submit_drafts(app: &mut TunerApp, scope: Option<MatchScope>) -> (LeverConfig,
     (cfg, report)
 }
 
+const GAME_EXE_LABEL: &str = if cfg!(target_os = "macos") { "fm.app" } else { "fm.exe" };
+
 pub(crate) fn installed_levers_path(game_dir: &Path) -> PathBuf {
-    game_dir
-        .join("BepInEx")
+    crate::packager::bepinex_root(game_dir)
         .join("plugins")
         .join(crate::packager::PLUGIN_DIR_NAME)
         .join(crate::packager::FILE_LEVERS_CFG)
@@ -1300,8 +1301,6 @@ impl TunerApp {
         cx.notify();
     }
 
-    /* ---------- Preset, Profile & Import Actions ---------- */
-
     /// If `profiles.json` failed to load at startup without creating a backup (e.g. transient
     /// Windows file lock), reload from disk before permitting any overwrite so existing saved
     /// profiles are never clobbered.
@@ -1914,8 +1913,6 @@ impl TunerApp {
         cx.notify();
     }
 
-    /* ---------- Bottom Bar Export / Deploy / Zip Actions ---------- */
-
     fn action_export_cfg(&mut self, cx: &mut Context<Self>) {
         let Some((_, rep)) = checked_output(self, None, cx) else { return };
         let Some(out_path) = rfd::FileDialog::new()
@@ -1933,13 +1930,7 @@ impl TunerApp {
                     .fm27_info
                     .as_ref()
                     .map(|info| {
-                        let expected = info
-                            .path
-                            .join("BepInEx")
-                            .join("plugins")
-                            .join(crate::packager::PLUGIN_DIR_NAME)
-                            .join(crate::packager::FILE_LEVERS_CFG);
-                        expected
+                        installed_levers_path(&info.path)
                             .to_string_lossy()
                             .eq_ignore_ascii_case(&p.to_string_lossy())
                     })
@@ -1975,6 +1966,9 @@ impl TunerApp {
         self.dismiss_stale_toast();
         if let Some(ref info) = self.fm27_info {
             self.fm27_info = Some(inspect_fm27_dir(&info.path, info.source));
+        }
+        if let Some(job) = self.ws.hero.sync_and_reload() {
+            self.read_heroes(job, cx);
         }
         self.ws.hero.refresh_deploy(self.lang);
         self.prepare_deploy_sianim(cx);
@@ -2046,7 +2040,7 @@ impl TunerApp {
                 "Selected folder is not a valid FM27 game installation (fm.exe not found; Pre-Game Editor and Documents folders are excluded)",
                 "선택한 폴더는 유효한 FM27 설치 경로가 아닙니다 (fm.exe 없음, Pre-Game Editor 및 문서 폴더 제외)",
                 "選択したフォルダは有効な FM27 インストール先ではありません（fm.exe が見つかりません。Editor やドキュメントフォルダは対象外）",
-            );
+            ).replace("fm.exe", GAME_EXE_LABEL);
             self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
             return;
@@ -2070,44 +2064,52 @@ impl TunerApp {
         cx.notify();
     }
 
-    pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
-        if self.ws.anim.deploy.revert_busy { return; }
-        let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
+    fn checked_deploy_folder(&mut self, cx: &mut Context<Self>) -> Option<(PathBuf, Fm27DetectSource)> {
         if self.fm27_info.is_none() {
             self.pick_fm27_folder(cx);
         }
-        let Some(info) = &self.fm27_info else { return };
-        let (game_dir, detect_src) = (info.path.clone(), info.source);
-        if !is_valid_fm27_dir(&game_dir) {
+        let info = self.fm27_info.as_ref()?;
+        if !is_valid_fm27_dir(&info.path) {
             let msg = self.t(
                 "目標資料夾不是有效的 FM27 遊戲安裝目錄（找不到 fm.exe），請重新指定遊戲安裝路徑",
                 "目标文件夹不是有效的 FM27 游戏安装目录（找不到 fm.exe），请重新指定游戏安装路径",
                 "Target folder is not a valid FM27 installation (fm.exe not found). Please select the FM27 install directory.",
                 "대상 폴더가 유효한 FM27 설치 경로가 아닙니다 (fm.exe 없음). 게임 설치 폴더를 다시 지정해 주세요.",
                 "対象フォルダが有効な FM27 インストール先ではありません（fm.exe が見つかりません）。フォルダを再指定してください。",
-            );
+            ).replace("fm.exe", GAME_EXE_LABEL);
             self.set_toast(ToastKind::Error, msg, None, cx);
             cx.notify();
-            return;
+            return None;
         }
+        Some((info.path.clone(), info.source))
+    }
+
+    fn preflight_deploy_patch(&mut self, game_dir: &Path, cx: &mut Context<Self>) -> bool {
+        let disk = fm27_sandbox::patch::inspect_sianim_disk_status(game_dir);
+        let backup = fm27_sandbox::patch::inspect_backup_status(game_dir);
+        if crate::ws::is_sianim_preflight_ready(&disk, &backup) {
+            return true;
+        }
+        let pre = crate::deploy_commit::commit_opt_in_sianim(Some(crate::deploy_commit::SianimOptIn {
+            fm27_game_dir: game_dir, patch_cfg: &self.ws.sianim_patch, lang: self.lang,
+        }));
+        if let Err(e) = pre {
+            self.refresh_sianim_disk_status(cx);
+            self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
+        if self.ws.anim.deploy.revert_busy { return; }
+        let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
+        let Some((game_dir, detect_src)) = self.checked_deploy_folder(cx) else { return };
         let text = deploy_cfg.serialize();
         let opt_in_sianim = (self.ws.anim.deploy_opt_in() && self.ws.sianim_patch.has_any_changes())
             .then(|| self.ws.sianim_patch.clone());
-        if let Some(patch_cfg) = opt_in_sianim.as_ref() {
-            let disk = fm27_sandbox::patch::inspect_sianim_disk_status(&game_dir);
-            let backup = fm27_sandbox::patch::inspect_backup_status(&game_dir);
-            if !crate::ws::is_sianim_preflight_ready(&disk, &backup) {
-                let pre = crate::deploy_commit::commit_opt_in_sianim(Some(crate::deploy_commit::SianimOptIn {
-                    fm27_game_dir: &game_dir, patch_cfg, lang: self.lang,
-                }));
-                if let Err(e) = pre {
-                    self.refresh_sianim_disk_status(cx);
-                    self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
-                    cx.notify();
-                    return;
-                }
-            }
-        }
+        if opt_in_sianim.is_some() && !self.preflight_deploy_patch(&game_dir, cx) { return; }
         let result = deploy_to_fm27_folder_with_sianim(&self.mod_status.origin, &text, &game_dir, None, self.lang);
         if let Some(read) = self.ws.hero.after_deploy(self.lang) { self.read_heroes(read, cx); }
         match result {
@@ -2164,23 +2166,23 @@ impl TunerApp {
                     self.set_toast(ToastKind::Warning, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
                 } else if !outcome.has_bepinex_core {
                     let msg = self.t(
-                        "已套用至 BepInEx/plugins/FM27EngineTuner/，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入引擎外掛",
-                        "已应用至 BepInEx/plugins/FM27EngineTuner/，但尚未在游戏目录检测到 BepInEx 6 (IL2CPP)；请先安装 BepInEx 6 才能在游戏内加载引擎插件",
-                        "Applied to BepInEx/plugins/FM27EngineTuner/, but BepInEx 6 (IL2CPP) was not detected in the game root. Install BepInEx 6 IL2CPP so FM27 loads the Match Plugin.",
-                        "BepInEx/plugins/FM27EngineTuner/에 적용되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
-                        "BepInEx/plugins/FM27EngineTuner/ へ配置しましたが、ゲームフォルダに BepInEx 6 (IL2CPP) が未検出です。読み込みには BepInEx 6 の導入が必要です。",
-                    );
-                    self.set_toast(ToastKind::Warning, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
+                        "已套用至 {plugin_dir}，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入引擎外掛",
+                        "已应用至 {plugin_dir}，但尚未在游戏目录检测到 BepInEx 6 (IL2CPP)；请先安装 BepInEx 6 才能在游戏内加载引擎插件",
+                        "Applied to {plugin_dir}, but BepInEx 6 (IL2CPP) was not detected in the game root. Install BepInEx 6 IL2CPP so FM27 loads the Match Plugin.",
+                        "{plugin_dir}에 적용되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
+                        "{plugin_dir} へ配置しましたが、ゲームフォルダに BepInEx 6 (IL2CPP) が未検出です。読み込みには BepInEx 6 の導入が必要です。",
+                    ).replace("{plugin_dir}", display_plugin_rel_dir(&outcome.plugin_dir));
+                    self.set_toast(ToastKind::Warning, with_sianim(msg), Some(outcome.plugin_dir), cx);
                 } else {
                     let msg = self.t(
-                        "已套用至 BepInEx/plugins/FM27EngineTuner/ · 比賽間自動熱重載生效，首次安裝請重開 FM27",
-                        "已应用至 BepInEx/plugins/FM27EngineTuner/ · 比赛间自动热重载生效，首次安装请重开 FM27",
-                        "Applied to BepInEx/plugins/FM27EngineTuner/ — hot-reloads between matches (restart FM27 on first install)",
-                        "BepInEx/plugins/FM27EngineTuner/ 적용 완료 — 경기 간 자동 핫 리로드 (최초 설치 시 FM27 재시작)",
-                        "BepInEx/plugins/FM27EngineTuner/ へ反映済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
-                    );
+                        "已套用至 {plugin_dir} · 比賽間自動熱重載生效，首次安裝請重開 FM27",
+                        "已应用至 {plugin_dir} · 比赛间自动热重载生效，首次安装请重开 FM27",
+                        "Applied to {plugin_dir} — hot-reloads between matches (restart FM27 on first install)",
+                        "{plugin_dir} 적용 완료 — 경기 간 자동 핫 리로드 (최초 설치 시 FM27 재시작)",
+                        "{plugin_dir} へ反映済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
+                    ).replace("{plugin_dir}", display_plugin_rel_dir(&outcome.plugin_dir));
                     if rep.warnings.is_empty() {
-                        self.set_toast(ToastKind::Success, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
+                        self.set_toast(ToastKind::Success, with_sianim(msg), Some(outcome.plugin_dir), cx);
                     } else {
                         let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
                         self.set_toast(ToastKind::Warning, with_sianim(format!("{msg}\n{warn_s}")), Some(outcome.plugin_dir), cx);
@@ -2224,7 +2226,7 @@ impl TunerApp {
                 "Match Plugin DLLs are not bundled in this source-only build. Run scripts/build-release.ps1 (or --features bundle-plugin) to package a full Mod .zip, or use Export levers.cfg.",
                 "이 개발 빌드에는 매치 플러그인 DLL이 포함되어 있지 않아 Mod .zip을 생성할 수 없습니다 (scripts/build-release.ps1로 빌드하거나 levers.cfg 내보내기 사용).",
                 "この開発ビルドには試合プラグイン DLL が同梱されていないため Mod .zip を作成できません（scripts/build-release.ps1 でビルドするか levers.cfg 出力を使用）。",
-            );
+            ).replace("scripts/build-release.ps1", crate::packager::RELEASE_SCRIPT);
             self.set_toast(ToastKind::Warning, msg, None, cx);
             cx.notify();
             return;
@@ -2255,6 +2257,9 @@ impl TunerApp {
             return;
         };
         let text = self.config.serialize();
+        if let Some(job) = self.ws.hero.sync_and_reload() {
+            self.read_heroes(job, cx);
+        }
         let edits = self.ws.hero.edit_status();
         let sianim_patch = self.ws.sianim_patch.has_any_changes().then_some(&self.ws.sianim_patch);
         match package_mod_zip_with_sianim(
@@ -2281,8 +2286,6 @@ impl TunerApp {
         }
         cx.notify();
     }
-
-    /* ---------- Slider Drag Mechanics ---------- */
 
     fn apply_drag(&mut self, drag: ActiveDrag, pos: Point<Pixels>) {
         let px_x: f32 = pos.x.into();
@@ -2558,8 +2561,6 @@ impl TunerApp {
             )
             .into_any_element()
     }
-
-    /* ---------- Column 1: Left Rail (236px) ---------- */
 
     pub(crate) fn render_left_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let ids = self.visible_attr_ids();
@@ -2918,8 +2919,6 @@ impl TunerApp {
     fn mult_badge(&self, id: i32) -> (String, u32) {
         channel_mult_badge(&self.config, id, self.lang)
     }
-
-    /* ---------- Column 2: Center Workbench (flex-1) ---------- */
 
     pub(crate) fn render_workbench(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.selected_id;
@@ -3529,7 +3528,6 @@ impl TunerApp {
                             ),
                     ),
             )
-            // Compact single-row (24px) MatchStatePreview toggle bar
             .child({
                 let oop_m = oop_multiplier(id);
                 let state_hint: Option<(u32, u32, SharedString)> = if id == 41 {
@@ -4981,8 +4979,6 @@ impl TunerApp {
             .into_any_element()
     }
 
-    /* ---------- Bottom Action Bar (52px) ---------- */
-
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let dirty = !self.config.has_same_config(&self.saved_config);
         let ch_n = self.config.active_channel_count();
@@ -5239,7 +5235,6 @@ impl TunerApp {
     }
 }
 
-/* ---------- Windows IME / Text Input Handler ---------- */
 
 impl EntityInputHandler for TunerApp {
     fn text_for_range(
@@ -5333,7 +5328,6 @@ impl EntityInputHandler for TunerApp {
     }
 }
 
-/* ---------- Ctrl+ScrollWheel Deadzone Accumulator ---------- */
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollZoomStep {
@@ -5366,7 +5360,6 @@ fn advance_scroll_zoom_accum(accum: &mut f32, delta: ScrollDelta, scale: f32) ->
     }
 }
 
-/* ---------- Root Render (3 Columns + Bottom Bar + Overlays) ---------- */
 
 impl Render for TunerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5863,7 +5856,6 @@ mod tests {
 
     #[test]
     fn headroom_toggle_allows_upgrading_and_downgrading_intermediate_imported_caps() {
-        // M6: imported intermediate cap 101..=126 must allow BOTH Cap 127 (upgrade) and Cap 100 (downgrade)
         assert!(!TunerApp::headroom_toggle_should_noop(110, true));
         assert!(!TunerApp::headroom_toggle_should_noop(110, false));
         assert!(TunerApp::headroom_toggle_should_noop(127, true));
@@ -5879,7 +5871,6 @@ mod tests {
         assert!(cfg2.set_headroom_127(41, false));
         assert_eq!(cfg2.channel(41).remap.unwrap().hi, 100);
 
-        // M9: #41 Flair Cap 127 feel gap matches Comparator Feel mode (22.0 - 5.2 = 16.8)
         let f18 = feel_effective_raw(41, cfg.eval_channel_curve(41, 90.0)) as f64 / 5.0;
         let f8 = feel_effective_raw(41, cfg.eval_channel_curve(41, 40.0)) as f64 / 5.0;
         assert!((f18 - 22.0).abs() < 1e-6);
@@ -5925,7 +5916,6 @@ mod tests {
         let mut undo_stack = Vec::new();
         let mut redo_stack = Vec::new();
 
-        // VanillaOff: banner never shown, action is a strict no-op with 0 undo entries
         let off = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
         assert!(off.preview_option_c_optimization().is_empty());
         let mut off_state = UndoSnapshot {
@@ -5941,7 +5931,6 @@ mod tests {
         assert!(undo_stack.is_empty());
         assert_eq!(off_state.active_preset, Some(BuiltinPreset::VanillaOff));
 
-        // Balanced: enables 10 safe-127 slots, pushes 1 undo snapshot, then becomes idempotent
         let bal = LeverConfig::balanced();
         let mut state = UndoSnapshot {
             config: bal.clone(),
@@ -5962,12 +5951,10 @@ mod tests {
         assert!(state.active_preset.is_none());
         assert!(state.config.preview_option_c_optimization().is_empty());
 
-        // Second click is a complete no-op (no duplicate undo entry)
         let second = apply_option_c_with_undo(&mut state, &mut undo_stack, &mut redo_stack);
         assert!(second.is_empty());
         assert_eq!(undo_stack.len(), 1);
 
-        // Ctrl+Z restores exact Balanced config & preset
         let restored = undo_stack.pop().unwrap();
         assert!(restored.config.has_same_config(&bal));
         assert_eq!(restored.active_preset, Some(BuiltinPreset::Balanced));
@@ -5987,8 +5974,6 @@ mod tests {
         let mut undo_stack = Vec::new();
         let mut redo_stack = vec![state.clone()];
 
-        // Legacy external levers.cfg with non-127 hi=127 (#38, #53), non-unit mix sum (0.82 + 0.19 = 1.01),
-        // flat #41 Flair, custom scope & Star Boost mode.
         let raw_text = "\
 scope watched_only
 star_flair_mode vanilla_cap
@@ -6009,14 +5994,12 @@ remap 41 1.0 0.0 1 110
             "LegacyExternal",
         );
 
-        // Auto-optimized cleanly across all 3 dimensions
         assert!(report.upgraded_to_127 >= 10, "{report:?}");
         assert_eq!(report.capped_to_100, 2, "{report:?}");
         assert_eq!(report.normalized_mixes, 1, "{report:?}");
         assert!(state.config.preview_option_c_optimization().is_empty());
         assert!(redo_stack.is_empty());
 
-        // Preserves custom mixes (normalized to 1.000), scope, and star_flair
         let ch38 = state.config.channel(38);
         assert_eq!(ch38.mixes.len(), 2);
         assert_eq!(ch38.mixes[0].src, 38);
@@ -6028,8 +6011,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.config.scope, MatchScope::WatchedOnly);
         assert_eq!(state.config.star_flair.mode, crate::model::StarFlairMode::VanillaCap);
 
-        // 2-step undo invariant:
-        // Ctrl+Z #1 -> exact untouched raw imported file (including original unnormalized mixes & hi=127)
         assert_eq!(undo_stack.len(), 2);
         let undo_1 = undo_stack.pop().unwrap();
         assert!(undo_1.config.has_same_config(&raw_imported));
@@ -6038,7 +6019,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(undo_1.active_profile_name.as_deref(), Some("LegacyExternal"));
         assert!(undo_1.active_profile_id.is_none());
 
-        // Ctrl+Z #2 -> exact pre-import Balanced workbench state
         let undo_2 = undo_stack.pop().unwrap();
         assert!(undo_2.config.has_same_config(&before_cfg));
         assert_eq!(undo_2.active_preset, Some(BuiltinPreset::Balanced));
@@ -6079,7 +6059,6 @@ remap 41 1.0 0.0 1 110
         assert!(!opt_report.is_empty());
         let opt_cfg = state.config.clone();
 
-        // Simulate Apply & Save with custom import_save_name = "CustomRF"
         let mut profiles: Vec<SavedProfile> = Vec::new();
         let (saved, _) = upsert_profile_lang(&mut profiles, "CustomRF", "", &state.config, Lang::En);
         link_saved_profile_after_external_import(&mut state, &mut undo_stack, opt_report, &saved);
@@ -6090,7 +6069,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
         assert_eq!(undo_stack.len(), 2);
 
-        // Ctrl+Z #1 -> reverts to untouched raw_imported while keeping saved profile linkage & non-zero diffs
         let prev1 = undo_stack.pop().unwrap();
         redo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(prev1, &profiles, &before_cfg);
@@ -6106,7 +6084,6 @@ remap 41 1.0 0.0 1 110
             && (diff_count > 0 || state.config.setting_diff_count(&state.baseline_config) > 0);
         assert!(prof_edited, "prof_edited must be true after Ctrl+Z #1");
 
-        // Ctrl+Z #2 -> restores exact before_import state (Balanced) untouched
         let prev2 = undo_stack.pop().unwrap();
         redo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
@@ -6117,7 +6094,6 @@ remap 41 1.0 0.0 1 110
         assert!(state.active_profile_id.is_none());
         assert!(state.active_profile_name.is_none());
 
-        // Redo #1 -> back to raw_imported (still linked to CustomRF with nonzero diffs)
         let next1 = redo_stack.pop().unwrap();
         undo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(next1, &profiles, &before_cfg);
@@ -6125,7 +6101,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
         assert!(state.config.modified_channel_count(&state.baseline_config) > 0);
 
-        // Redo #2 -> restores opt_cfg with modified_channel_count == 0
         let next2 = redo_stack.pop().unwrap();
         undo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(next2, &profiles, &before_cfg);
@@ -6134,7 +6109,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.active_profile_name.as_deref(), Some("CustomRF"));
         assert_eq!(state.config.modified_channel_count(&state.baseline_config), 0);
 
-        // Already-aligned Apply & Save must NOT touch before_import (undo_stack[0])
         let mut aligned_state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
@@ -6206,8 +6180,6 @@ remap 41 1.0 0.0 1 110
 
     #[test]
     fn apply_saved_profile_auto_optimizes_legacy_warning_profile_with_two_step_undo() {
-        // Construct an "AirMetro"-like 22-channel / 41+-mix legacy saved profile containing
-        // 9 FlatTop hi=127 rules + 2 non-unit 1.001 mix sums.
         let mut raw_saved = LeverConfig::balanced();
         for flat_id in [15, 16, 17, 18, 19, 22, 24, 37, 38] {
             raw_saved.ensure_channel(flat_id).remap = Some(RemapRule {
@@ -6217,8 +6189,8 @@ remap 41 1.0 0.0 1 110
                 hi: 127,
             });
         }
-        raw_saved.ensure_channel(15).mixes[0].weight = 0.801; // 1.001 sum
-        raw_saved.ensure_channel(25).mixes[0].weight = 0.551; // 1.001 sum
+        raw_saved.ensure_channel(15).mixes[0].weight = 0.801;
+        raw_saved.ensure_channel(25).mixes[0].weight = 0.551;
         assert_eq!(raw_saved.active_channel_count(), 22);
         let raw_mix_count: usize = raw_saved.channels.values().map(|c| c.mixes.len()).sum();
         assert!(raw_mix_count >= 41, "expected 41+ mixes, got {raw_mix_count}");
@@ -6261,13 +6233,11 @@ remap 41 1.0 0.0 1 110
         assert!(state.config.preview_option_c_optimization().is_empty());
         assert!(redo_stack.is_empty());
 
-        // All mixes preserved with normalized 1.000 sums
         let post_mix_count: usize = state.config.channels.values().map(|c| c.mixes.len()).sum();
         assert_eq!(post_mix_count, raw_mix_count);
         assert!((state.config.channel(15).mix_weight_sum() - 1.0).abs() <= 1e-4);
         assert!((state.config.channel(25).mix_weight_sum() - 1.0).abs() <= 1e-4);
 
-        // Baseline stays at the raw saved profile on disk so Diffs marks it Edited -> Update works
         assert_eq!(state.active_profile_id.as_deref(), Some(saved.id.as_str()));
         assert_eq!(state.active_profile_name.as_deref(), Some("AirMetro"));
         assert!(state.active_preset.is_none());
@@ -6276,7 +6246,6 @@ remap 41 1.0 0.0 1 110
         assert!(state.config.modified_channel_count(&state.baseline_config) > 0);
         assert_eq!(undo_stack.len(), 2);
 
-        // Ctrl+Z #1 -> restores exact raw saved profile with active_profile_id & 0 diffs vs profile
         let prev1 = undo_stack.pop().unwrap();
         redo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(prev1, &profiles, &before_cfg);
@@ -6288,7 +6257,6 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.config.channel(38).remap.unwrap().hi, 127);
         assert!((state.config.channel(15).mix_weight_sum() - 1.001).abs() < 1e-6);
 
-        // Ctrl+Z #2 -> restores exact pre-apply Balanced state
         let prev2 = undo_stack.pop().unwrap();
         redo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
@@ -6301,7 +6269,6 @@ remap 41 1.0 0.0 1 110
 
     #[test]
     fn apply_saved_profile_preserves_clean_custom_profile_without_forced_127() {
-        // Clean user-customized profile: 0 warnings, 0 non-unit mixes, intentionally leaves #25 at hi=100
         let mut custom = LeverConfig::balanced();
         let _ = custom.apply_option_c_recommended();
         assert!(custom.set_headroom_127(25, false));
@@ -6344,8 +6311,6 @@ remap 41 1.0 0.0 1 110
         assert!(restored.config.has_same_config(&before_cfg));
         assert_eq!(restored.active_preset, Some(BuiltinPreset::Gentle50));
 
-        // Even if the user also enabled Star Boost PMRO (which emits a Star Boost warning while
-        // all attribute caps & mixes are clean), do not overwrite their deliberate #25 hi=100.
         let mut custom_pmro = custom.clone();
         custom_pmro.star_flair.mode = crate::model::StarFlairMode::VanillaCap;
         custom_pmro.star_flair.t1.ppm_mask |= fm27_tuner_core::PPM_BIT_PMRO;
@@ -6396,13 +6361,11 @@ remap 41 1.0 0.0 1 110
         assert_eq!(rep.capped_to_100, 1);
         assert_eq!(state.config.channel(38).remap.unwrap().hi, 100);
         assert_eq!(undo_stack.len(), 2);
-        // Zero-mix 0.000 cannot be normalized -> post-apply warnings remain non-empty (Warning toast)
         assert!(!state.config.validate_lang(Lang::En).warnings.is_empty());
     }
 
     #[test]
     fn comparator_anchor_header_merges_past_065_and_preserves_engine_anchor_value() {
-        // #38 Technique in Engine mode: anchor=38, max=50 -> frac=0.76 > 0.65 -> merges cleanly
         let tech_frac = 38.0_f32 / 50.0_f32;
         for lang in Lang::ALL {
             let hdr = comparator_anchor_header_merged(tech_frac, true, 12, 38, 50, lang)
@@ -6411,19 +6374,16 @@ remap 41 1.0 0.0 1 110
                 hdr.contains("12") && hdr.contains("38") && hdr.contains("50"),
                 "{lang:?} merged engine header missing pivot/anchor/max: {hdr}"
             );
-            // Feel mode standard 12/20 = 0.60 <= 0.65 stays separate
             assert!(
                 comparator_anchor_header_merged(12.0 / 20.0, false, 12, 12, 20, lang).is_none(),
                 "{lang:?} 0.60 should stay separate"
             );
-            // Exact threshold 0.65 stays separate; 0.66 merges
             assert!(
                 comparator_anchor_header_merged(0.65, true, 12, 32, 50, lang).is_none()
             );
             assert!(
                 comparator_anchor_header_merged(0.66, true, 12, 33, 50, lang).is_some()
             );
-            // Feel mode anchor at 20/20 = 1.0 merges without repeating engine score
             let feel_hdr = comparator_anchor_header_merged(1.0, false, 20, 20, 20, lang)
                 .expect("1.0 must merge");
             assert!(feel_hdr.contains("20"), "{lang:?} feel merged header: {feel_hdr}");
@@ -6476,18 +6436,6 @@ remap 41 1.0 0.0 1 110
             }
         };
 
-        // Combined test fixture covering all badge/subtitle states:
-        // - #49: nerfed remap + mix (0.772 #49 + 0.228 #21, remap 0.819)
-        // - #21: amplified remap + mix (0.80 #21 + 0.20 #15, remap 1.45)
-        // - #30: custom offset/bounds (a=1.0) + mix
-        // - #52: mix only (0.75 #52 + 0.25 #44, no remap)
-        // - #44: vanilla, feeds #52
-        // - #16: amplified remap only (no mix)
-        // - #17: nerfed remap only (no mix)
-        // - #18: custom offset/bounds only (a=1.0, no mix)
-        // - #41: off-unit scaled mix only (1.001, catches 1e-4 threshold vs old 0.005)
-        // - #42: self-only unit mix (1.000, inactive)
-        // - #43: pure vanilla
         let cfg = LeverConfig::parse_strict(
             "\
 mix 49 49 0.772
@@ -6510,59 +6458,47 @@ mix 42 42 1.000
         )
         .unwrap();
 
-        // #49: mix + nerfed remap -> pill shown, badge is ×0.82, subtitle indicates mix
         assert!(channel_has_active_mix(&cfg, 49));
         assert!(rail_show_mix_pill(&cfg, 49));
         assert_eq!(channel_mult_badge(&cfg, 49, Lang::ZhTw).0, "×0.82");
         assert_eq!(channel_mult_badge(&cfg, 49, Lang::En).0, "×0.82");
 
-        // #21: mix + amplified remap -> pill shown, badge is ×1.45
         assert!(channel_has_active_mix(&cfg, 21));
         assert!(rail_show_mix_pill(&cfg, 21));
         assert_eq!(channel_mult_badge(&cfg, 21, Lang::En).0, "×1.45");
 
-        // #30: mix + non-default remap (a=1.0) -> pill shown, badge is Custom/微調
         assert!(channel_has_active_mix(&cfg, 30));
         assert!(rail_show_mix_pill(&cfg, 30));
 
-        // #52: mix only -> NO duplicate pill, badge is 融合 / Mix
         assert!(channel_has_active_mix(&cfg, 52));
         assert!(!rail_show_mix_pill(&cfg, 52));
         assert_eq!(channel_mult_badge(&cfg, 52, Lang::ZhTw).0, "融合");
         assert_eq!(channel_mult_badge(&cfg, 52, Lang::En).0, "Mix");
 
-        // #16, #17, #18: remap only -> NO mix pill
         for id in [16, 17, 18] {
             assert!(!channel_has_active_mix(&cfg, id), "id={id}");
             assert!(!rail_show_mix_pill(&cfg, id), "id={id}");
         }
 
-        // #41: 1.001 scaled mix (> 1e-4, previously missed by 0.005) -> active mix, mix-only badge
         assert!(channel_has_active_mix(&cfg, 41));
         assert!(!rail_show_mix_pill(&cfg, 41));
         assert_eq!(channel_mult_badge(&cfg, 41, Lang::En).0, "Mix");
 
-        // #42: self-only unit mix (1.000) -> inactive
         assert!(!channel_has_active_mix(&cfg, 42));
         assert!(!rail_show_mix_pill(&cfg, 42));
 
-        // #44 (feeds #52) & #43 (pure vanilla) -> inactive
         assert!(!channel_has_active_mix(&cfg, 44));
         assert!(!rail_show_mix_pill(&cfg, 44));
         assert!(!channel_has_active_mix(&cfg, 43));
         assert!(!rail_show_mix_pill(&cfg, 43));
 
-        // Verify all 5 languages + hygiene + mix-indicator presence across every branch
         let all_ids = [49, 21, 30, 52, 44, 16, 17, 18, 41, 42, 43];
         for lang in Lang::ALL {
             let pill = rail_mix_pill_label(lang);
             check_hygiene(lang, "rail_mix_pill", pill);
 
-            // Mix-only #52 badge matches pill text, and pill itself is suppressed (zero duplication)
             assert_eq!(channel_mult_badge(&cfg, 52, lang).0, pill);
 
-            // Mixed + remapped channels (#49, #21, #30) include mix indicator in workbench_mult_sub
-            // and differ from their non-mixed counterparts (#17, #16, #18)
             for (mixed_id, plain_id) in [(49, 17), (21, 16), (30, 18)] {
                 let sub_mix = workbench_mult_sub(&cfg, mixed_id, lang);
                 let sub_plain = workbench_mult_sub(&cfg, plain_id, lang);

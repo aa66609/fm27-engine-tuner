@@ -49,26 +49,21 @@ impl TunerApp {
         self.commit_active_edit_buffer();
         let roster = &self.ws.hero.roster;
         let (uid, note, preset) = (roster.uid_input.clone(), roster.note_input.clone(), roster.add_preset);
-        if let Some(job) = self.ws.hero.plan_add(&uid, &note, preset) {
-            self.run_hero_op(job, cx);
-        }
+        self.run_hero_op(|desk| desk.plan_add(&uid, &note, preset), cx);
     }
 
     pub(crate) fn hero_save_note(&mut self, uid: u32, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         let draft = self.ws.hero.roster.row_note.clone().filter(|(id, _)| *id == uid);
-        if let Some((_, note)) = draft
-            && let Some(job) = self.ws.hero.plan_set_note(uid, &note)
-        {
-            self.run_hero_op(job, cx);
+        if let Some((_, note)) = draft {
+            self.run_hero_op(|desk| desk.plan_set_note(uid, &note), cx);
         }
     }
 
     fn hero_press_remove(&mut self, uid: u32, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
         let now = Instant::now();
-        if let Some(job) = self.ws.hero.press_remove(uid, now) {
-            self.run_hero_op(job, cx);
+        if self.run_hero_op(|desk| desk.press_remove(uid, now), cx) {
             self.hero_expire_readd(cx);
         } else if self.ws.hero.roster.armed.as_ref().is_some_and(|a| a.at == now) {
             cx.spawn(async move |this, cx| {

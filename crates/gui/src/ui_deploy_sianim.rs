@@ -61,6 +61,7 @@ fn sianim_status_chip(status: &SianimDiskStatus, backup_corrupted: bool, loading
         SianimDiskStatus::PatchedByTuner { backup_valid: true, .. } => status_chip(StatusChipKind::Patched, anim_text::text(AnimText::StatusPatched, lang)),
         SianimDiskStatus::PatchedByTuner { backup_valid: false, .. } => status_chip(StatusChipKind::Warning, anim_text::text(AnimText::StatusPatched, lang)),
         SianimDiskStatus::UnsupportedVersionLocked { .. } => status_chip_with_icon(StatusChipKind::Locked, icon_canvas(IconKind::IconLock, 10., tok::ERR), anim_text::text(AnimText::StatusLocked, lang)),
+        SianimDiskStatus::CodeSignedReadOnly => status_chip(StatusChipKind::Neutral, anim_text::text(AnimText::StatusReadOnly, lang)),
         SianimDiskStatus::MissingSianim => status_chip(StatusChipKind::Neutral, anim_text::text(AnimText::StatusMissing, lang)),
     }
 }
@@ -117,6 +118,9 @@ impl TunerApp {
         cx.spawn(async move |this, cx| {
             let (status, backup_corrupted, modified_schemas) = cx.background_executor().spawn(async move {
                 let status = inspect_sianim_disk_status(&game_dir);
+                if matches!(status, SianimDiskStatus::CodeSignedReadOnly) {
+                    return (status, false, [false; 3]);
+                }
                 let corrupted = !matches!(status, SianimDiskStatus::PatchedByTuner { backup_valid: true, .. })
                     && matches!(inspect_backup_status(&game_dir), BackupStatus::Corrupted { .. });
                 let mods = inspect_disk_modified_schemas(&game_dir, &status);
@@ -252,10 +256,17 @@ impl TunerApp {
     pub(crate) fn render_deploy_sianim(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let has_changes = self.ws.sianim_patch.has_any_changes();
         let deploy = &self.ws.anim.deploy;
+        let lang = self.lang;
+        if deploy.is_read_only() && !deploy.disk_status_loading {
+            return Some(div().flex_none().flex().flex_col().gap(u(7.)).p(u(10.)).rounded(u(8.))
+                .bg(c(tok::SURFACE_SUBTLE))
+                .child(sianim_status_chip(&deploy.disk_status, false, false, lang))
+                .child(note(anim_text::text(AnimText::ReadOnlyDetail, lang).to_owned(), tok::MUTED))
+                .into_any_element());
+        }
         if !has_changes && !deploy.is_patched() {
             return None;
         }
-        let lang = self.lang;
         let can_toggle = has_changes && deploy.can_opt_in();
         let checked = can_toggle && deploy.opt_in;
         let clips = self.ws.sianim_patch.resolved_hidden_clips();

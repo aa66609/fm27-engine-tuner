@@ -1,3 +1,4 @@
+use crate::anim_text::{self, AnimText};
 use crate::app::TunerApp;
 use crate::sandbox_text::{SandboxText, fill, text};
 use crate::stage25d::{IconKind, icon_canvas};
@@ -35,6 +36,9 @@ impl TunerApp {
                 icon_canvas(IconKind::IconLock, 10., tok::ERR),
                 text(SandboxText::DiskLocked, lang),
             ),
+            SianimDiskStatus::CodeSignedReadOnly => {
+                status_chip(StatusChipKind::Neutral, anim_text::text(AnimText::StatusReadOnly, lang))
+            }
             SianimDiskStatus::MissingSianim => {
                 status_chip(StatusChipKind::Neutral, text(SandboxText::DiskMissing, lang))
             }
@@ -60,6 +64,7 @@ impl TunerApp {
         let disk_card = card()
             .child(card_title(text(SandboxText::DiskStatusTitle, lang).to_owned(), None))
             .child(div().flex().flex_wrap().items_center().gap(u(6.)).child(chip).children(extra_disk).child(div().flex_1()).child(recheck_btn))
+            .when(self.ws.anim.deploy.is_read_only(), |d| d.child(note(anim_text::text(AnimText::ReadOnlyDetail, lang).to_owned(), tok::MUTED)))
             .children(self.render_sianim_revert("sbx-diff-revert", cx));
 
         let has_changes = self.ws.sianim_patch.has_any_changes();

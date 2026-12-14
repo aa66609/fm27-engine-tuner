@@ -270,9 +270,7 @@ impl TunerApp {
                     |d| {
                         d.on_click(cx.listener(|this, _, _, cx| {
                             this.commit_active_edit_buffer();
-                            if let Some(job) = this.ws.hero.plan_save_tune() {
-                                this.run_hero_op(job, cx);
-                            }
+                            this.run_hero_op(|desk| desk.plan_save_tune(), cx);
                             cx.notify();
                         }))
                     },

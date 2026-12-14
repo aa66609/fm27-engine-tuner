@@ -4,14 +4,14 @@ use crate::deploy_text::{self, DeployText};
 use crate::hero_bundle::{DeployHeroesRow, HeroActivity, HeroEditStatus, HookHeroSupport, NotScopeLimited};
 use crate::hero_text::{self, HeroText};
 use crate::i18n::match_scope_desc;
-use crate::packager::{Fm27InstallInfo, has_bundled_plugin};
+use crate::packager::{Fm27InstallInfo, display_plugin_rel_dir, has_bundled_plugin};
 use crate::star_text::{self, StarText, star_mode_chip};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{TraitTone, allm_pill, note, trait_tag};
 use fm27_tuner_core::{Lang, MatchScope, vocab};
 use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, div, prelude::*};
+use std::path::Path;
 
-const PLUGIN_DIR: &str = "BepInEx/plugins/FM27EngineTuner/";
 const MAX_LEVER_WARNINGS: usize = 4;
 
 impl OpenModal {
@@ -181,7 +181,7 @@ pub(crate) fn scope_notes(scope: MatchScope, lang: Lang) -> Div {
         .child(line(match_scope_desc(scope, lang).to_owned(), tok::MUTED))
 }
 
-fn write_list_head(lang: Lang) -> Div {
+fn write_list_head(lang: Lang, plugin_dir: &Path) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -198,7 +198,7 @@ fn write_list_head(lang: Lang) -> Div {
                 .text_size(u(11.))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(c(tok::MUTED))
-                .child(PLUGIN_DIR),
+                .child(display_plugin_rel_dir(plugin_dir)),
         )
 }
 
@@ -239,19 +239,20 @@ impl TunerApp {
         let mut rows = Vec::new();
         if writes_hook_dll() {
             rows.push(file_row("FM27EngineTuner.dll", plain(DeployText::LoaderDll), tok::MUTED));
-            rows.push(file_row("fm27_engine_hook.dll", plain(DeployText::HookDll), tok::MUTED));
+            rows.push(file_row(crate::packager::FILE_NATIVE_DLL, plain(DeployText::HookDll), tok::MUTED));
         }
         rows.push(file_row("levers.cfg", plain(DeployText::Levers), tok::MUTED));
         let deploy = self.ws.hero.deploy.as_ref();
         if let Some((line, ink)) = deploy.map(|d| heroes_file_line(&d.row, lang)) {
             rows.push(file_row("heroes.cfg", line, ink));
         }
+        let plugin_dir = self.ws.hero.path().and_then(Path::parent).unwrap_or_else(|| Path::new(""));
         let mut out = vec![
             div()
                 .flex_none()
                 .flex()
                 .flex_col()
-                .child(write_list_head(lang))
+                .child(write_list_head(lang, plugin_dir))
                 .children(rows)
                 .child(note(plain(DeployText::ApplyNotes), tok::MUTED).pt(u(4.)))
                 .into_any_element(),

@@ -162,6 +162,14 @@ anim_strings! {
     StatusVanilla => ["27.2.0 原版", "27.2.0 原版", "27.2.0 Vanilla", "27.2.0 원본", "27.2.0 標準"],
     StatusPatched => ["已修補", "已修补", "Patched", "패치됨", "パッチ適用済"],
     StatusLocked => ["版本不符 · 已鎖定", "版本不符 · 已锁定", "Mismatch · Locked", "버전 불일치 · 잠금", "不一致・ロック"],
+    StatusReadOnly => ["macOS 唯讀簽章", "macOS 只读签名", "macOS Read-Only", "macOS 읽기 전용", "macOS 読取専用"],
+    ReadOnlyDetail => [
+        "Apple 程式碼簽章保護 macOS 的 fm.app 內的 sianim。動作庫與沙盒可直接唯讀預覽，僅 Windows 可套用動作檔補丁。",
+        "macOS 上，Apple 代码签名保护 fm.app 内的 sianim。动作库和沙盒可直接只读预览，仅 Windows 支持修改磁盘上的动作文件。",
+        "Apple code signing protects sianim inside fm.app on macOS. Move Library and Sandbox previews are read-only. Only Windows can patch files on disk.",
+        "macOS에서는 Apple 코드 서명이 fm.app 안의 sianim을 보호합니다. 동작 라이브러리와 샌드박스에서 읽기 전용으로 미리 볼 수 있으며, 파일 패치는 Windows에서만 가능합니다.",
+        "macOS では Apple のコード署名が fm.app 内の sianim を保護しています。動作ライブラリとサンドボックスでは読み取り専用でプレビューできます。ファイルへのパッチ適用は Windows のみです。",
+    ],
     StatusMissing => ["未偵測到 sianim", "未检测到 sianim", "sianim Missing", "sianim 미감지", "sianim 未検出"],
     StatusChecking => ["驗證 SHA-256 中…", "验证 SHA-256 中…", "Verifying SHA-256…", "SHA-256 검증 중…", "SHA-256 検証中…"],
     UncheckedHint => [

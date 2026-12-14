@@ -11,7 +11,7 @@ use crate::ui_anim_rail::clear_anim_search_editor;
 use crate::ui_ws_switch::bench_frame;
 use crate::ws::Workspace;
 use fm27_sandbox::pose::{RenderJoint, RenderSkeletonFrame, SolvedFrameResult};
-use fm27_sandbox::sianim::{AnimCatalog, AnimClipData, DEFAULT_SIANIM_REL_PATH};
+use fm27_sandbox::sianim::{AnimCatalog, AnimClipData};
 use fm27_sandbox::sim::DangerZone;
 use fm27_stage3d::{
     ActorRender3d, BallRender3d, OverlayRender3d, Stage3dEngine, StageRenderRequest,
@@ -87,7 +87,7 @@ impl TunerApp {
         self.refresh_sianim_disk_status(cx);
         self.ensure_stage3d_load(force_stage3d, cx);
         let gen_id = self.ws.anim.begin_catalog_load();
-        let Some(sianim_dir) = self.fm27_info.as_ref().map(|i| i.path.join(DEFAULT_SIANIM_REL_PATH)) else {
+        let Some(sianim_dir) = self.fm27_info.as_ref().map(|i| fm27_sandbox::patch::sianim_dir(&i.path)) else {
             let empty = AnimCatalog::load_from_sianim_dir(std::path::Path::new(""));
             self.ws.anim.finish_catalog_load(gen_id, empty);
             self.on_anim_catalog_ready(cx);

@@ -20,7 +20,7 @@ namespace FM27EngineTuner;
 
 /// <summary>
 /// Thin BepInEx 6 (IL2CPP / .NET 6) loader that resolves sibling paths as UTF-8 and hands off
-/// match-engine hooking to <c>fm27_engine_hook.dll</c>.
+/// match-engine hooking to the platform's native library.
 /// </summary>
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
 public sealed class Plugin : BasePlugin
@@ -43,7 +43,9 @@ public sealed class Plugin : BasePlugin
         }
         PluginDirectory = pluginDir;
 
-        string hookDllPath = Path.Combine(pluginDir, "fm27_engine_hook.dll");
+        string hookName = OperatingSystem.IsMacOS() ? "libfm27_engine_hook.dylib"
+            : OperatingSystem.IsLinux() ? "libfm27_engine_hook.so" : "fm27_engine_hook.dll";
+        string hookDllPath = Path.Combine(pluginDir, hookName);
         string cfgPath = Path.Combine(pluginDir, "levers.cfg");
         string logPath = Path.Combine(pluginDir, "FM27EngineTuner.log");
 

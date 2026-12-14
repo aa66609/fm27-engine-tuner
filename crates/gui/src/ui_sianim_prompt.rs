@@ -1,5 +1,6 @@
 //! One recommendation per session, with separate local and verified game installation paths.
 
+use crate::anim_text::{self, AnimText};
 use crate::app::{OpenModal, ToastKind, TunerApp};
 use crate::settings::{AppSettings, default_sandbox_path, save_sandbox_patch_to_path, save_settings_to_path};
 use crate::sianim_prompt_text::{PromptText as CopyKey, text};
@@ -121,7 +122,8 @@ impl TunerApp {
             if self.ws.sandbox.run.initialized || self.ws.active == Workspace::Sandbox {
                 self.sandbox_refresh_preserving_handoff(cx);
             }
-            self.set_toast(ToastKind::Success, text(CopyKey::LocalSaved, lang), None, cx);
+            let saved = if self.ws.anim.deploy.is_read_only() { CopyKey::PreviewSaved } else { CopyKey::LocalSaved };
+            self.set_toast(ToastKind::Success, text(saved, lang), None, cx);
             cx.notify();
             return;
         }
@@ -239,6 +241,12 @@ impl TunerApp {
 
     fn prompt_safety(&self) -> Div {
         let deploy = &self.ws.anim.deploy;
+        let lang = self.lang;
+        let panel = div().flex_none().flex().flex_col().gap(u(3.)).rounded(u(8.)).p(u(10.))
+            .bg(c(tok::SURFACE_SUBTLE)).text_size(u(11.5)).line_height(u(16.)).text_color(c(tok::MUTED));
+        if deploy.is_read_only() {
+            return panel.child(anim_text::text(AnimText::ReadOnlyDetail, lang));
+        }
         let reason = if self.fm27_info.is_none() {
             Some(CopyKey::Missing)
         } else if deploy.disk_status_loading {
@@ -254,10 +262,7 @@ impl TunerApp {
         } else {
             Some(CopyKey::Mismatch)
         };
-        let lang = self.lang;
-        div().flex_none().flex().flex_col().gap(u(3.)).rounded(u(8.)).p(u(10.))
-            .bg(c(tok::SURFACE_SUBTLE)).text_size(u(11.5)).line_height(u(16.)).text_color(c(tok::MUTED))
-            .child(text(CopyKey::Safety, lang))
+        panel.child(text(CopyKey::Safety, lang))
             .child(div().font_family(FONT_MONO).text_size(u(11.)).child(format!("{}/", fm27_sandbox::patch::BACKUP_SUBDIR_REL)))
             .when_some(reason, |d, key| d.child(div().text_color(c(tok::GOLD_INK))
                 .child(format!("{} {}", text(key, lang), text(CopyKey::LocalReady, lang)))))
@@ -269,7 +274,10 @@ impl TunerApp {
         let (id, label, enabled) = match action {
             Action::Close => ("prompt-close", "✕", !prompt.apply_busy),
             Action::Later => ("prompt-later", text(CopyKey::Later, self.lang), !prompt.apply_busy),
-            Action::Local => ("prompt-local", text(CopyKey::Local, self.lang), prompt.can_apply()),
+            Action::Local => {
+                let key = if deploy.is_read_only() { CopyKey::PreviewOnly } else { CopyKey::Local };
+                ("prompt-local", text(key, self.lang), prompt.can_apply())
+            }
             Action::Install => {
                 let key = if prompt.apply_busy { CopyKey::Installing }
                     else if deploy.disk_status_loading { CopyKey::Checking } else { CopyKey::Install };
@@ -277,7 +285,7 @@ impl TunerApp {
                 ("prompt-install", text(key, self.lang), ready)
             }
         };
-        let primary = action == Action::Install && enabled;
+        let primary = enabled && (action == Action::Install || (action == Action::Local && deploy.is_read_only()));
         div().id(id).flex_none().flex().justify_center().items_center().h(u(30.)).px(u(8.))
             .whitespace_nowrap().rounded(u(6.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::MUTED))
             .when(action == Action::Local, |d| d.border_1().border_color(c(tok::LINE_STRONG)).text_color(c(tok::INK)))
@@ -304,7 +312,8 @@ impl TunerApp {
                 .child(text(CopyKey::Title, self.lang)))
             .child(self.prompt_action(Action::Close, cx));
         let body = div().id("prompt-body").min_h_0().overflow_y_scroll().flex().flex_col().gap(u(10.))
-            .child(div().flex_none().line_height(u(17.)).text_color(c(tok::MUTED)).child(text(subtitle, self.lang)))
+            .when(!self.ws.anim.deploy.is_read_only(), |d| d.child(
+                div().flex_none().line_height(u(17.)).text_color(c(tok::MUTED)).child(text(subtitle, self.lang))))
             .child(self.prompt_choice(Choice::Hidden, cx))
             .child(self.prompt_choice(Choice::Schema, cx))
             .child(self.prompt_safety());

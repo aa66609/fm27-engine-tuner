@@ -4,7 +4,8 @@
 
 use fm27_sandbox::patch::{
     EXPECTED_PACK_SHA256, EXPECTED_PACK_SIZE, HIDDEN_PATCH_SPECS, SianimDiskStatus,
-    SianimPatchConfig, compute_bytes_sha256, inspect_sianim_disk_status,
+    SIANIM_REL_DIR_MACOS_APP, SianimPatchConfig, compute_bytes_sha256, compute_file_sha256,
+    inspect_sianim_disk_status, is_code_signed_sianim, sianim_dir,
 };
 use fm27_sandbox::pose::{
     AnimPlaybackOptions, RenderJoint, SianimPoseSolver, Vec3, v_len, v_sub,
@@ -262,6 +263,27 @@ fn pose_solver_matches_sianim_player_ts_bones_and_contacts() {
 }
 
 #[test]
+fn live_macos_depot_loads_signed_sianim_read_only() {
+    let Some(root) = std::env::var_os("FM27_MACOS_APP_DIR") else {
+        eprintln!("skipping macOS depot test: set FM27_MACOS_APP_DIR to run");
+        return;
+    };
+    let root = Path::new(&root);
+    let dir = sianim_dir(root);
+    assert!(dir.ends_with(SIANIM_REL_DIR_MACOS_APP), "{}", dir.display());
+    let pack = dir.join("animations/pack.cat");
+    assert_eq!(fs::metadata(&pack).unwrap().len(), 29_806_868);
+    assert_eq!(compute_file_sha256(&pack).unwrap(), EXPECTED_PACK_SHA256);
+    assert!(is_code_signed_sianim(root));
+    assert_eq!(inspect_sianim_disk_status(root), SianimDiskStatus::CodeSignedReadOnly);
+    let cat = AnimCatalog::load_from_sianim_dir(&dir);
+    assert_eq!(cat.status(), CatalogLoadStatus::Loaded);
+    assert_eq!(cat.pack_count(), 5822);
+    assert_eq!(cat.locomotion_count(), 127);
+    assert_eq!(cat.clips().len(), 5949);
+}
+
+#[test]
 fn hidden_patch_specs_match_readonly_pack_cat_and_expected_vanilla_sha256() {
     let Some(root) = live_fm27_root() else { return; };
     let dir = root.join("shared").join("data").join("sianim");
@@ -272,7 +294,8 @@ fn hidden_patch_specs_match_readonly_pack_cat_and_expected_vanilla_sha256() {
 
     let disk_status = inspect_sianim_disk_status(&root);
     assert!(
-        matches!(disk_status, SianimDiskStatus::Vanilla2720 | SianimDiskStatus::PatchedByTuner { .. }),
+        matches!(disk_status, SianimDiskStatus::Vanilla2720 | SianimDiskStatus::PatchedByTuner { .. })
+            || (disk_status == SianimDiskStatus::CodeSignedReadOnly && is_code_signed_sianim(&root)),
         "unexpected disk status: {disk_status:?}"
     );
 

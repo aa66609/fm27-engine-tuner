@@ -59,9 +59,7 @@ impl TunerApp {
             "up" | "down" => {}
             "escape" => roster.menu = None,
             "enter" => {
-                if let Some(job) = self.ws.hero.choose_preset() {
-                    self.run_hero_op(job, cx);
-                }
+                self.run_hero_op(|desk| desk.choose_preset(), cx);
             }
             _ => return false,
         }
@@ -145,9 +143,7 @@ impl TunerApp {
                     if let Some(menu) = this.ws.hero.roster.menu.as_mut().filter(|_| !locked) {
                         menu.highlighted = kind;
                     }
-                    if let Some(job) = this.ws.hero.choose_preset() {
-                        this.run_hero_op(job, cx);
-                    }
+                    this.run_hero_op(|desk| desk.choose_preset(), cx);
                     cx.notify();
                 }))
                 .child(

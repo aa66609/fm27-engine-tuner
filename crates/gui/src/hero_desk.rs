@@ -21,6 +21,9 @@ pub(crate) enum HeroModal {
 }
 
 pub struct HeroDesk<F = HeroFileFingerprint> {
+    game_dir: Option<PathBuf>,
+    #[cfg(test)]
+    path_resolver: fn(&Path) -> PathBuf,
     path: Option<PathBuf>,
     view: HeroFileView<F>,
     active: Option<Request>,
@@ -47,6 +50,7 @@ impl HeroDesk {
     }
 
     pub fn refresh_deploy(&mut self, lang: Lang) {
+        self.sync_game_dir_path();
         let previous = self.view.version.as_ref().map(|(fingerprint, at)| {
             let secs = at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let stamp = format_short_time(secs);
@@ -57,6 +61,7 @@ impl HeroDesk {
 
     #[must_use]
     pub fn after_deploy(&mut self, lang: Lang) -> Option<ReadJob> {
+        self.sync_game_dir_path();
         let path = self.path()?;
         let read = match self.view.state {
             DeskFile::NoPluginDir | DeskFile::Pending if path.parent()?.is_dir() => {
@@ -72,6 +77,9 @@ impl HeroDesk {
 impl<F: Clone> HeroDesk<F> {
     pub fn for_game_dir(game_dir: Option<&Path>) -> Self {
         Self {
+            game_dir: game_dir.map(Path::to_path_buf),
+            #[cfg(test)]
+            path_resolver: heroes_path,
             path: game_dir.map(heroes_path),
             view: HeroFileView::unread(if game_dir.is_some() {
                 DeskFile::Pending
@@ -85,6 +93,38 @@ impl<F: Clone> HeroDesk<F> {
             feedback: Feedback::default(),
             deploy: None,
         }
+    }
+
+    /// Re-resolves the plugin directory after the macOS launcher is installed or removed.
+    pub fn sync_game_dir_path(&mut self) -> bool {
+        #[cfg(test)]
+        let resolve = self.path_resolver;
+        #[cfg(not(test))]
+        let resolve = heroes_path;
+        self.sync_game_dir_path_with(resolve)
+    }
+
+    fn sync_game_dir_path_with(&mut self, resolve: impl FnOnce(&Path) -> PathBuf) -> bool {
+        if self.input_locked() {
+            return false;
+        }
+        let Some(dir) = self.game_dir.as_deref() else { return false };
+        let expected = resolve(dir);
+        if self.path.as_deref() == Some(expected.as_path()) {
+            return false;
+        }
+        self.path = Some(expected);
+        self.view = HeroFileView::unread(DeskFile::Pending);
+        self.deploy = None;
+        true
+    }
+
+    #[must_use]
+    pub fn sync_and_reload(&mut self) -> Option<ReadJob> {
+        if self.sync_game_dir_path() && !self.blocked() {
+            return self.begin_reload();
+        }
+        None
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -310,7 +350,7 @@ impl<F: Clone> HeroDesk<F> {
     }
 
     fn begin(&mut self, edit: Edit) -> Option<WriteJob<F>> {
-        if self.blocked() {
+        if self.blocked() || self.sync_game_dir_path() {
             return None;
         }
         let base = match self.file() {
@@ -368,8 +408,9 @@ impl<F: Clone> HeroDesk<F> {
         if self.active.is_some() || self.pending_folder.is_some() {
             return None;
         }
-        let path = self.path.clone()?;
         self.start();
+        self.sync_game_dir_path();
+        let path = self.path.clone()?;
         self.roster.menu = None;
         Some(self.read(path, ReadReason::Reload))
     }

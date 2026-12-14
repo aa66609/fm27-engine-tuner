@@ -27,13 +27,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::hook;
 use crate::hook::ATTR_BLOCK_LEN;
 use crate::match_cache::MbiCache;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::rtti::PlayingDataVtableTarget;
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 use crate::win32;
 
 /// Exact Win64 x64 ABI of `simatch::MATCH_PLAYING_DATA::vt[1]`/`vt[2]` and
@@ -57,13 +57,13 @@ pub const ATTR_IDX_FLAIR: usize = 41;
 /// Length of the non-Flair primary content key (`attrs[0..41] || attrs[42..69]`).
 pub const NON_FLAIR_KEY_LEN: usize = ATTR_BLOCK_LEN - 1;
 
-/// Distance from `MATCH_PLAYING_DATA*` (`MP + 0x478`) back to `MP + 0x50` (player UID).
+/// Distance from the role data vptr to the UID; both move back eight bytes on Darwin.
 pub const MATCH_PLAYING_DATA_UID_BACK_OFFSET: usize = 0x428;
 /// Minimum plausible `this` address permitting subtraction of [`MATCH_PLAYING_DATA_UID_BACK_OFFSET`].
 pub const MATCH_PLAYING_DATA_MIN_UID_ADDR: usize = 0x10000 + MATCH_PLAYING_DATA_UID_BACK_OFFSET;
-/// Verified `vtable[20]` invariant: `playing_data (MP + 0x2E0) - a3 (MP + 0x10) == 0x2D0`.
+/// Both player builders pass `playing_data - a3 == 0x2D0`.
 pub const VT20_PLAYING_DATA_MINUS_A3: usize = 0x2D0;
-/// Offset of player UID (`MP + 0x50`) relative to `vtable[20]` argument `a3` (`MP + 0x10`).
+/// Offset of the player UID from argument `a3` on both platforms.
 pub const VT20_A3_UID_OFFSET: usize = 0x40;
 
 /// Number of independent `RwLock` shards in [`SnapshotRegistry`] (power of 2).
@@ -109,11 +109,11 @@ const _: () = {
     assert!(std::mem::offset_of!(BasePlayingDataShadow, attrs) == PLAYING_DATA_ATTRS_OFFSET);
 };
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos"))]
 static BASE_PLAYING_VTABLE: AtomicUsize = AtomicUsize::new(0);
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos"))]
 static ORIG_BASE_PLAYING_VT1: AtomicUsize = AtomicUsize::new(0);
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos"))]
 static ORIG_BASE_PLAYING_VT2: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MATCH_PLAYING_VT1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MATCH_PLAYING_VT2: AtomicUsize = AtomicUsize::new(0);
@@ -192,8 +192,8 @@ pub(crate) unsafe fn read_uid_from_vt20_a3(playing_data: *const u8, a3: usize) -
     let Some(uid_addr) = a3.checked_add(VT20_A3_UID_OFFSET) else {
         return 0;
     };
-    #[cfg(windows)]
-    if !win32::is_range_readable(uid_addr, std::mem::size_of::<u32>()) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if !crate::memory::is_range_readable(uid_addr, std::mem::size_of::<u32>()) {
         return 0;
     }
     normalize_uid(unsafe { std::ptr::read_unaligned(uid_addr as *const u32) })
@@ -220,32 +220,13 @@ fn is_range_readable_at_epoch(start: usize, len: usize, cur_epoch: u64) -> bool 
                 state.remaining_budget -= 1;
                 state.cache.is_readable(start, len)
             }
-            Err(_) => {
-                #[cfg(windows)]
-                {
-                    win32::is_range_readable(start, len)
-                }
-                #[cfg(not(windows))]
-                {
-                    start >= 0x10000 && len > 0 && start.checked_add(len).is_some()
-                }
-            }
+            Err(_) => MbiCache::new().is_readable(start, len),
         })
-        .unwrap_or_else(|_| {
-            #[cfg(windows)]
-            {
-                win32::is_range_readable(start, len)
-            }
-            #[cfg(not(windows))]
-            {
-                start >= 0x10000 && len > 0 && start.checked_add(len).is_some()
-            }
-        })
+        .unwrap_or_else(|_| MbiCache::new().is_readable(start, len))
 }
 
-/// Reads the optional `MATCH_PLAYER + 0x50` UID at `this - 0x428` on Windows using the per-thread
-/// [`MbiCache`] (zero repeated `VirtualQuery` syscalls per heap region).
-#[cfg(windows)]
+/// Reads the optional player UID at `this - 0x428` using the per-thread [`MbiCache`].
+#[cfg(any(windows, target_os = "macos"))]
 unsafe fn read_uid_from_match_playing_data(this: *const u8) -> u32 {
     let addr = this as usize;
     if addr < MATCH_PLAYING_DATA_MIN_UID_ADDR {
@@ -1060,7 +1041,7 @@ pub unsafe fn dispatch_role_rating(
 }
 
 /// Compiler-emitted Win64 x64 wrapper for `simatch::MATCH_PLAYING_DATA::vt[1]` (In-Possession).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn match_playing_vt1_wrapper(
     this: *mut u8,
     role_mask: u64,
@@ -1098,7 +1079,7 @@ unsafe extern "system" fn match_playing_vt1_wrapper(
 }
 
 /// Compiler-emitted Win64 x64 wrapper for `simatch::MATCH_PLAYING_DATA::vt[2]` (Out-Of-Possession).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn match_playing_vt2_wrapper(
     this: *mut u8,
     role_mask: u64,
@@ -1135,13 +1116,13 @@ unsafe extern "system" fn match_playing_vt2_wrapper(
     }
 }
 
-/// Stores read-only `BASE_PLAYING_DATA` addresses BEFORE atomically patching
-/// `MATCH_PLAYING_DATA::vt[1]` and `MATCH_PLAYING_DATA::vt[2]`. Never patches `BASE_PLAYING_DATA`.
+/// Publishes the read-only base targets before patching the two match role slots
+/// (Windows 1/2, macOS 2/3). Never patches `BASE_PLAYING_DATA`.
 ///
 /// # Safety
-/// `base_vt` and `match_vt` must be verified RTTI results from `game_plugin.dll` (or synthetic
-/// test vtables with valid executable function pointers).
-#[cfg(windows)]
+/// `base_vt` and `match_vt` must be verified primary vtables from the loaded game plugin
+/// or synthetic test vtables with valid executable function pointers.
+#[cfg(any(windows, target_os = "macos"))]
 pub unsafe fn install_role_isolation_hooks(
     base_vt: &PlayingDataVtableTarget,
     match_vt: &PlayingDataVtableTarget,
@@ -1169,13 +1150,13 @@ pub unsafe fn install_role_isolation_hooks(
             match_vt.vt1_fn_addr,
             &ORIG_MATCH_PLAYING_VT1,
             match_playing_vt1_wrapper as *const () as usize,
-            "MATCH_PLAYING_DATA::vtable[1]",
+            "MATCH_PLAYING_DATA::IP",
         )
     };
     if hook::is_disabled() {
         return (
             res_vt1,
-            Err("skipped MATCH_PLAYING_DATA::vtable[2]: hook disabled by coexistence guard".into()),
+            Err("skipped MATCH_PLAYING_DATA::OOP: hook disabled by coexistence guard".into()),
         );
     }
     let res_vt2 = unsafe {
@@ -1184,7 +1165,7 @@ pub unsafe fn install_role_isolation_hooks(
             match_vt.vt2_fn_addr,
             &ORIG_MATCH_PLAYING_VT2,
             match_playing_vt2_wrapper as *const () as usize,
-            "MATCH_PLAYING_DATA::vtable[2]",
+            "MATCH_PLAYING_DATA::OOP",
         )
     };
 
@@ -2062,7 +2043,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn installed_vt1_and_vt2_wrappers_divert_ip_and_oop_and_read_mp_uid() {
         static BASE_IP_CALLS: AtomicUsize = AtomicUsize::new(0);

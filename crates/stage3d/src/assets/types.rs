@@ -68,5 +68,11 @@ pub struct Fm27Assets3d {
     pub pitch_grass: TextureRgba8,
 }
 
-/// Relative directory inside an FM27 installation containing Unity Addressables bundles.
+/// Unity Addressables directory relative to a Windows installation.
 pub const FM27_AA_REL_PATH: &str = "fm_Data/StreamingAssets/aa/StandaloneWindows64";
+
+/// Unity Addressables directory relative to the macOS installation containing `fm.app`.
+pub const FM27_AA_REL_PATH_MACOS: &str = "fm.app/Contents/Resources/Data/StreamingAssets/aa/StandaloneOSX";
+
+/// Unity Addressables directory relative to `fm.app` itself.
+pub const FM27_AA_BUNDLE_REL_PATH_MACOS: &str = "Contents/Resources/Data/StreamingAssets/aa/StandaloneOSX";

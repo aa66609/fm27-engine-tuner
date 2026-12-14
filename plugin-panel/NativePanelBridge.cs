@@ -50,7 +50,9 @@ public sealed class NativePanelBridge
         }
         if (_handle == IntPtr.Zero)
         {
-            string dllPath = Path.Combine(PluginDir, "fm27_engine_hook.dll");
+            string hookName = OperatingSystem.IsMacOS() ? "libfm27_engine_hook.dylib"
+                : OperatingSystem.IsLinux() ? "libfm27_engine_hook.so" : "fm27_engine_hook.dll";
+            string dllPath = Path.Combine(PluginDir, hookName);
             if (File.Exists(dllPath) && NativeLibrary.TryLoad(dllPath, out IntPtr loaded))
             {
                 _handle = loaded;

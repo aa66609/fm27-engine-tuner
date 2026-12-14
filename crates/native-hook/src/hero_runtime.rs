@@ -39,15 +39,11 @@ use crate::flair_boost::{
 use crate::logger::Logger;
 use crate::match_cache::{self, HandledHeroes, MbiCache, ptr_plausible};
 
-pub const MATCH_CLOCK_OFFSET: usize = 0x15474;
-pub const MATCH_TICK_OFFSET: usize = 0x154FC;
-pub const MP_POS_BLOCK_LEN: usize = 15;
-pub const MP_DRIB_ROLLED_OFFSET: usize = 0x1E74;
-pub const MP_FT_ROLLED_OFFSET: usize = 0x1E78;
-pub const MP_SALT_OFFSET: usize = 0x1EC8;
-pub const MP_BALL_CARRIER_OFFSET: usize = 0x2148;
-pub const MP_CROWD_PRESSURE_OFFSET: usize = 0x2174;
-pub const MP_OPPS_RADIUS_OFFSET: usize = 0x23D5;
+pub use crate::match_cache::layout::{
+    MATCH_CLOCK_OFFSET, MATCH_TICK_OFFSET, MP_BALL_CARRIER_OFFSET, MP_CROWD_PRESSURE_OFFSET,
+    MP_DRIB_ROLLED_OFFSET, MP_FT_ROLLED_OFFSET, MP_OPPS_RADIUS_OFFSET, MP_POS_BLOCK_LEN,
+    MP_SALT_OFFSET,
+};
 
 /// `match_seed` the engine writes into the throwaway `MATCH` clones of its two shadow
 /// simulators (`mov` of `0x020F933B` at `0x184C802AE` in `0x184C80240` and at `0x1832928BD`
@@ -669,31 +665,8 @@ mod tests {
     #[cfg(windows)]
     use crate::win32;
 
-    #[cfg_attr(not(windows), allow(dead_code))]
-    #[inline]
-    fn range_readable(addr: usize, len: usize) -> bool {
-        #[cfg(windows)]
-        {
-            win32::is_range_readable(addr, len)
-        }
-        #[cfg(not(windows))]
-        {
-            addr >= 0x10000 && len > 0
-        }
-    }
-
-    #[cfg_attr(not(windows), allow(dead_code))]
-    #[inline]
-    fn range_writable(addr: usize, len: usize) -> bool {
-        #[cfg(windows)]
-        {
-            win32::is_range_writable(addr, len)
-        }
-        #[cfg(not(windows))]
-        {
-            addr >= 0x10000 && len > 0
-        }
-    }
+    #[cfg(windows)]
+    use crate::memory::{is_range_readable as range_readable, is_range_writable as range_writable};
     use crate::flair_boost::{
         MATCH_AWAY_TEAM_OFFSET, MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET,
         MP_LAST_REFRESH_TICK_OFFSET, MP_PA_OFFSET, MP_STATUS_OFFSET, TEAM_COUNT_OFFSET,
@@ -2926,7 +2899,7 @@ mod tests {
 
         let eval_flair = |p: &mut [u8], uid: u32, role_mask: u64| unsafe {
             dispatch_role_rating(
-                p.as_mut_ptr().add(0x478),
+                p.as_mut_ptr().add(MP_GK_POS_OFFSET - PLAYING_DATA_ATTRS_OFFSET),
                 role_mask,
                 0x10,
                 18,

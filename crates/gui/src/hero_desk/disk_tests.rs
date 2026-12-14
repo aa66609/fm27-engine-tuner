@@ -26,6 +26,18 @@ impl Game {
         self.0.join("BepInEx/plugins/FM27EngineTuner/heroes.cfg")
     }
 
+    fn install_launcher(&self, desk: &mut HeroDesk) -> PathBuf {
+        if !cfg!(target_os = "macos") {
+            desk.path_resolver = |dir| {
+                crate::packager::bepinex_root_for(dir, true).join("plugins/FM27EngineTuner/heroes.cfg")
+            };
+        }
+        assert!(!desk.sync_game_dir_path());
+        let nested = self.0.join("FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/heroes.cfg");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        nested
+    }
+
     fn installed(data: Option<&[u8]>) -> (Self, HeroDesk) {
         let game = Self::new();
         fs::create_dir_all(game.path().parent().unwrap()).unwrap();
@@ -148,6 +160,83 @@ fn only_executable_needs_apply_and_creates_nothing() {
     assert!(desk.fingerprint().is_none());
     assert_eq!(fs::read_dir(&game.0).unwrap().count(), 1);
     assert!(!game.0.join("BepInEx").exists());
+}
+
+#[test]
+fn late_macos_launcher_replaces_stale_missing_plugin_path() {
+    let game = Game::new();
+    let mut desk = game.open();
+    assert_eq!(desk.file(), &DeskFile::NoPluginDir);
+    desk.refresh_deploy(Lang::En);
+    assert!(desk.deploy.is_some());
+    let read = desk.begin_reload().unwrap();
+    let nested = game.install_launcher(&mut desk);
+    assert!(!desk.sync_game_dir_path());
+    assert_eq!(desk.path(), Some(game.path().as_path()));
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.file(), &DeskFile::NoPluginDir);
+    assert!(desk.sync_game_dir_path());
+    assert_eq!(desk.path(), Some(nested.as_path()));
+    assert_eq!(desk.file(), &DeskFile::Pending);
+    assert!(desk.deploy.is_none());
+    let read = desk.after_deploy(Lang::En).unwrap();
+    assert_eq!(read.path, nested);
+    desk.finish_read(&read, read.run(Lang::En), SystemTime::now());
+    assert_eq!(desk.file(), &DeskFile::Missing);
+}
+
+#[test]
+fn dialog_reload_switches_to_the_new_launcher_before_reading() {
+    let (game, mut desk) = busy_tune();
+    let nested = game.install_launcher(&mut desk);
+    assert!(desk.feedback.dialog.is_some());
+    assert!(!desk.sync_game_dir_path());
+    let read = desk.begin_reload().unwrap();
+    assert!(desk.feedback.dialog.is_none());
+    assert_eq!(desk.path(), Some(nested.as_path()));
+    assert_eq!(read.path, nested);
+    assert!(matches!(read.reason, ReadReason::Reload));
+}
+
+#[test]
+fn launcher_change_rejects_write_and_invalidates_the_old_snapshot() {
+    let original = b"hero_mode off";
+    let (game, mut desk) = Game::installed(Some(original));
+    desk.refresh_deploy(Lang::En);
+    let nested = game.install_launcher(&mut desk);
+    assert!(desk.plan_set_mode(HeroMode::On).is_none());
+    assert_eq!(desk.path(), Some(nested.as_path()));
+    assert_eq!(desk.file(), &DeskFile::Pending);
+    assert!(desk.fingerprint().is_none());
+    assert!(desk.deploy.is_none());
+    assert!(desk.busy().is_none());
+    assert_eq!(fs::read(game.path()).unwrap(), original);
+    assert!(!nested.exists());
+}
+
+#[test]
+fn launcher_sync_reloads_once_and_deploy_reads_the_new_path_while_busy() {
+    use crate::hero_bundle::DeployHeroesRow;
+
+    let (game, mut desk) = Game::installed(Some(b"hero_mode off"));
+    assert!(desk.sync_and_reload().is_none());
+    let nested = game.install_launcher(&mut desk);
+    fs::write(&nested, b"hero_mode on\nhero_player 7 steady").unwrap();
+    let read = desk.sync_and_reload().unwrap();
+    assert_eq!(read.path, nested);
+    desk.refresh_deploy(Lang::En);
+    assert_eq!(
+        desk.deploy.as_ref().unwrap().row,
+        DeployHeroesRow::Kept { players: 1, mode: HeroMode::On }
+    );
+    assert!(matches!(desk.busy(), Some(Request::Read(active)) if Arc::ptr_eq(active, &read)));
+    assert!(matches!(
+        desk.finish_read(&read, read.run(Lang::En), UNIX_EPOCH),
+        Completion::Done
+    ));
+    assert_eq!(desk.config().unwrap().mode, HeroMode::On);
+    assert!(desk.sync_and_reload().is_none());
+    assert!(desk.busy().is_none());
 }
 
 #[test]

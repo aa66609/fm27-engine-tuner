@@ -38,6 +38,7 @@ impl Default for SianimDeployState {
 }
 
 impl SianimDeployState {
+    pub fn is_read_only(&self) -> bool { matches!(self.disk_status, SianimDiskStatus::CodeSignedReadOnly) }
     pub fn is_patched(&self) -> bool { matches!(self.disk_status, SianimDiskStatus::PatchedByTuner { .. }) }
     pub fn can_opt_in(&self) -> bool {
         !self.disk_status_loading && !self.revert_busy && !self.backup_corrupted
@@ -441,6 +442,9 @@ mod tests {
     #[test]
     fn deploy_state_arms_and_guards_locked_status() {
         let mut st = SianimDeployState::default();
+        assert!(!st.can_opt_in() && !st.can_revert());
+        st.disk_status = SianimDiskStatus::CodeSignedReadOnly;
+        assert!(st.is_read_only());
         assert!(!st.can_opt_in() && !st.can_revert());
         st.disk_status = SianimDiskStatus::Vanilla2720;
         assert!(st.can_opt_in() && !st.can_revert());

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-/// Bundle filenames inside `<fm27_dir>/fm_Data/StreamingAssets/aa/StandaloneWindows64`.
+/// Bundle filenames shared by `StandaloneWindows64` and `StandaloneOSX`.
 pub const REQUIRED_BUNDLES: [&str; 6] = [
     "art-characters-male-player_assets_all.bundle",
     "art-characters-male-hair_assets_hairshortmale_02.bundle",

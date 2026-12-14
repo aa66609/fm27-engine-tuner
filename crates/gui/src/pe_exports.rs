@@ -1,8 +1,25 @@
-//! Minimal PE export-table reader: lists the exported symbol names of a DLL from its bytes.
-//!
-//! Used by the deploy check to see whether an on-disk `fm27_engine_hook.dll` understands the
-//! directives a `levers.cfg` contains. Every read is bounds-checked; malformed, truncated or
-//! non-PE input returns an error and never panics.
+mod macho;
+
+#[cfg(test)]
+mod macho_tests;
+#[cfg(test)]
+pub(crate) use macho_tests::synthetic_macho;
+
+/// Reads hook capabilities without loading or executing the native library.
+pub fn hook_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if bytes.starts_with(b"MZ") {
+        pe_export_names(bytes)
+    } else if bytes.starts_with(&macho::THIN) || bytes.starts_with(&macho::FAT) {
+        macho_export_names(bytes)
+    } else {
+        Err("unrecognized native library format (neither PE nor Mach-O)".into())
+    }
+}
+
+/// Returns unprefixed C exports from a thin or universal 64-bit Mach-O image.
+pub fn macho_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    macho::exports(bytes)
+}
 
 /// Upper bound on export names read, far above the hook's handful; stops absurd counts early.
 const MAX_EXPORT_NAMES: usize = 4096;

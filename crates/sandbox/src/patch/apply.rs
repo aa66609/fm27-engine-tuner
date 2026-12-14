@@ -7,7 +7,7 @@ use crate::patch::state::{
     BackupStatus, PackBaseline, SianimDiskStatus, SianimPatchConfig, backup_dir,
     compute_bytes_sha256, compute_file_sha256, inspect_backup_status_with_baseline,
     inspect_live_sianim_patch_with_baseline, inspect_sianim_disk_status_with_baseline,
-    pack_cat_path, schemas_dir, schemas_numerically_differ,
+    is_code_signed_sianim, pack_cat_path, schemas_dir, schemas_numerically_differ,
 };
 use anyhow::{Context, Result, bail};
 use fm27_tuner_core::Lang;
@@ -37,6 +37,16 @@ struct PlannedWrite { dst: PathBuf, new_bytes: Vec<u8>, orig_bytes: Option<Vec<u
 struct StagedWrite { dst: PathBuf, staged: PathBuf, recovery: Option<PathBuf>, orig_bytes: Option<Vec<u8>> }
 pub(crate) struct CommittedWrite {
     pub(crate) dst: PathBuf, pub(crate) recovery: Option<PathBuf>, pub(crate) orig_bytes: Option<Vec<u8>>,
+}
+
+fn msg_code_signed_readonly(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhTw => "macOS 的 fm.app 內的 sianim 受 Apple 程式碼簽章保護，已停用磁碟上的動作檔補丁。仍可在動作庫與沙盒中唯讀預覽。",
+        Lang::ZhCn => "macOS 的 fm.app 中的 sianim 受 Apple 代码签名保护，已禁用磁盘上的动作文件补丁。仍可在动作库和沙盒中只读预览。",
+        Lang::En => "Apple code signing protects sianim inside fm.app on macOS. On-disk patching is disabled. Read-only previews remain available in the Move Library and Sandbox.",
+        Lang::Ko => "macOS의 fm.app 안에 있는 sianim은 Apple 코드 서명으로 보호되므로 디스크 패치가 비활성화됩니다. 동작 라이브러리와 샌드박스에서 읽기 전용 미리 보기는 계속 사용할 수 있습니다.",
+        Lang::Ja => "macOS の fm.app 内の sianim は Apple のコード署名で保護されているため、ディスク上のファイルへのパッチ適用は無効です。モーションライブラリとサンドボックスでは引き続き読み取り専用でプレビューできます。",
+    }
 }
 
 fn msg_missing_sianim(lang: Lang) -> &'static str {
@@ -227,6 +237,7 @@ pub fn ensure_vanilla_backup(fm27_dir: &Path, lang: Lang) -> Result<BackupStatus
 pub fn ensure_vanilla_backup_with_baseline(
     fm27_dir: &Path, baseline: &PackBaseline<'_>, lang: Lang,
 ) -> Result<BackupStatus> {
+    if is_code_signed_sianim(fm27_dir) { bail!("{}", msg_code_signed_readonly(lang)); }
     match inspect_backup_status_with_baseline(fm27_dir, baseline) {
         status @ BackupStatus::Valid { .. } => return Ok(status),
         BackupStatus::Corrupted { reason } => bail!("{}", msg_backup_invalid(lang, &reason)),
@@ -271,7 +282,9 @@ pub fn ensure_vanilla_backup_with_baseline(
 }
 
 fn check_live_version_gate(fm27_dir: &Path, baseline: &PackBaseline<'_>, require_backup: bool, lang: Lang) -> Result<()> {
+    if is_code_signed_sianim(fm27_dir) { bail!("{}", msg_code_signed_readonly(lang)); }
     match inspect_sianim_disk_status_with_baseline(fm27_dir, baseline) {
+        SianimDiskStatus::CodeSignedReadOnly => bail!("{}", msg_code_signed_readonly(lang)),
         SianimDiskStatus::MissingSianim => bail!("{}", msg_missing_sianim(lang)),
         SianimDiskStatus::UnsupportedVersionLocked { observed_sha256 } => bail!("{}", msg_unsupported_version(lang, &observed_sha256, baseline.expected_sha256)),
         SianimDiskStatus::PatchedByTuner { backup_valid: false, .. } if require_backup => bail!("{}", msg_backup_invalid(lang, "backup missing for patched sianim files")),

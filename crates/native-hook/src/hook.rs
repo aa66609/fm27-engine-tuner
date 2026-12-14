@@ -17,19 +17,19 @@ use crate::logger::{self, Logger};
 use crate::match_cache;
 use crate::role_isolation;
 use crate::star_gate;
-#[cfg(windows)]
-use crate::win32;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::memory;
 
 pub(crate) mod patch;
 
-/// Offset of the 69-byte match player attribute block inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
+/// Offset inside `playing_data` (`MATCH_PLAYER + 0x2E0` on Windows, `+0x2D8` on macOS).
 pub const ATTR_BLOCK_OFFSET: usize = 0x1a0;
 /// Exact length of the player attribute block (`0..15` locked positions, `15..69` match attributes).
 pub const ATTR_BLOCK_LEN: usize = 69;
 
-/// Exact Win64 x64 ABI of `GAME_MATCH_BUILDER::vtable[20]`:
-/// 4 register args (`rcx`, `rdx`, `r8`, `r9`) + 6 stack args (`[rsp+0x20..=0x48]`),
-/// 0 XMM args, `void` return, and `a10` passed as a raw `u8` (upper 7 bytes uninitialized).
+/// Player builder: Win64 slot 20 or Darwin slot 21. The system ABI places the first
+/// 4 (Win64), 6 (Intel Mac), or 8 (Apple Silicon) integer arguments in registers.
+/// `a10` is a single byte on the stack, not a pointer-sized argument.
 pub type Vtable20Fn = unsafe extern "system" fn(
     this: *mut c_void,
     playing_data: *mut u8,
@@ -73,9 +73,9 @@ static ORIG_COMMENTARY_VT4: AtomicUsize = AtomicUsize::new(0);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static PLAYERS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 static PLAYERS_SKIPPED_SCOPE: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 static WARNED_MISSING_VT1: AtomicBool = AtomicBool::new(false);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 static WARNED_INVALID_VT1_RET: AtomicBool = AtomicBool::new(false);
 static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
 static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
@@ -137,7 +137,7 @@ pub fn init_hot_hero_config(cfg: HotHeroConfig) -> Result<(), HotHeroConfig> {
     HOT_HERO_CONFIG.set(cfg)
 }
 
-/// Registers the prologue-validated `GAME_MATCH_BUILDER::vtable[1]` watched-flag getter.
+/// Registers the validated watched getter (slot 1 on Windows, slot 2 on Darwin).
 ///
 /// Must be called with Release ordering before exposing `vtable20_wrapper`. Passing `None`
 /// leaves the getter unset so `MatchScope::WatchedOnly` fails safe by skipping remaps.
@@ -166,7 +166,7 @@ pub fn set_disabled(disabled: bool) {
 
 /// Atomically latches `DISABLED = true` and returns `true` iff this call performed the
 /// `false -> true` transition (useful for emitting a single runtime coexistence `[ERROR]`).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn latch_disabled() -> bool {
     !DISABLED.swap(true, Ordering::AcqRel)
 }
@@ -190,7 +190,7 @@ pub fn active_levers_config() -> Option<Arc<LeverConfig>> {
 
 pub fn hot_hero_config() -> Option<&'static HotHeroConfig> { HOT_HERO_CONFIG.get() }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn enable_background_config_polling() {
     if let Some(h) = HOT_CONFIG.get() {
         h.set_background_polled(true);
@@ -200,7 +200,7 @@ pub(crate) fn enable_background_config_polling() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn poll_configs_once() {
     if let Some(h) = HOT_CONFIG.get() {
         h.poll_background();
@@ -260,7 +260,7 @@ pub fn check_match_scope(
                 emit_warn(
                     custom_logger,
                     &format!(
-                        "scope=watched_only: GAME_MATCH_BUILDER::vtable[1] returned unexpected value {other} (expected 0 or 1) — failing safe by skipping remaps"
+                        "scope=watched_only: GAME_MATCH_BUILDER watched getter returned unexpected value {other} (expected 0 or 1) — failing safe by skipping remaps"
                     ),
                 );
             }
@@ -270,7 +270,7 @@ pub fn check_match_scope(
             if !warned_missing.swap(true, Ordering::AcqRel) {
                 emit_warn(
                     custom_logger,
-                    "scope=watched_only: validated GAME_MATCH_BUILDER::vtable[1] getter is unavailable — failing safe by skipping remaps (switch to 'scope all' to remap all matches)",
+                    "scope=watched_only: validated GAME_MATCH_BUILDER watched getter is unavailable — failing safe by skipping remaps (switch to 'scope all' to remap all matches)",
                 );
             }
             ScopeCheck::Skip
@@ -535,8 +535,8 @@ unsafe fn evict_unremapped_player_if_needed(
         return;
     }
     let block_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
-    #[cfg(windows)]
-    if !win32::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if !memory::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN) {
         return;
     }
     let mut raw_buf = [0u8; ATTR_BLOCK_LEN];
@@ -692,13 +692,13 @@ pub unsafe fn apply_vtable20_post_call_with_sink(
 
     let block_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let will_remap = scope_skip_total.is_none() && cfg.active_channel_count() > 0;
         let accessible = if will_remap {
-            win32::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN)
+            memory::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN)
         } else {
-            win32::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN)
+            memory::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN)
         };
         if !accessible {
             return None;
@@ -760,12 +760,11 @@ pub unsafe fn apply_vtable20_post_call_with_sink(
     Some(outcome)
 }
 
-/// Atomically patches ONLY `GAME_MATCH_BUILDER::vtable[20]` (8 bytes).
+/// Atomically patches the player builder slot (Windows 20, macOS 21).
 ///
 /// # Safety
-/// `slot_addr` must be the valid 8-byte aligned address of `GAME_MATCH_BUILDER::vtable[20]`,
-/// and `orig_fn` must be its original valid executable function pointer.
-#[cfg(windows)]
+/// `slot_addr` must be the aligned player builder slot and `orig_fn` its executable target.
+#[cfg(any(windows, target_os = "macos"))]
 pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
     unsafe {
         patch::install_vtable_slot_hook(
@@ -773,16 +772,16 @@ pub unsafe fn install_vtable20_hook(slot_addr: usize, orig_fn: usize) -> Result<
             orig_fn,
             &ORIG_VTABLE20,
             vtable20_wrapper as *const () as usize,
-            "GAME_MATCH_BUILDER::vtable[20]",
+            "GAME_MATCH_BUILDER::player_builder",
         )
     }
 }
 
-/// Atomically patches ONLY `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (in-match pressing hook primary).
+/// Atomically patches the pressing slot (Windows 1, macOS 2).
 ///
 /// # Safety
-/// `slot_addr` must be the valid 8-byte aligned address of `vtable[1]`, and `orig_fn` its original target.
-#[cfg(windows)]
+/// `slot_addr` must be the aligned pressing slot and `orig_fn` its executable target.
+#[cfg(any(windows, target_os = "macos"))]
 pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) -> Result<(), String> {
     unsafe {
         patch::install_vtable_slot_hook(
@@ -790,16 +789,16 @@ pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) ->
             orig_fn,
             &ORIG_PRESSING_VT1,
             vtable_pressing1_wrapper as *const () as usize,
-            "MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]",
+            "MATCH_PRESSING_MANAGER_DEFENDER::pressing",
         )
     }
 }
 
-/// Atomically patches ONLY `COMMENTARY_SYSTEM::vtable[4]` (in-match commentary hook watched-match fallback).
+/// Atomically patches the commentary fallback slot (Windows 4, macOS 5).
 ///
 /// # Safety
-/// `slot_addr` must be the valid 8-byte aligned address of `vtable[4]`, and `orig_fn` its original target.
-#[cfg(windows)]
+/// `slot_addr` must be the aligned commentary slot and `orig_fn` its executable target.
+#[cfg(any(windows, target_os = "macos"))]
 pub unsafe fn install_commentary_vtable4_hook(
     slot_addr: usize,
     orig_fn: usize,
@@ -810,15 +809,13 @@ pub unsafe fn install_commentary_vtable4_hook(
             orig_fn,
             &ORIG_COMMENTARY_VT4,
             vtable_commentary4_wrapper as *const () as usize,
-            "COMMENTARY_SYSTEM::vtable[4]",
+            "COMMENTARY_SYSTEM::commentary",
         )
     }
 }
 
-/// Compiler-emitted 10-argument Win64 return wrapper for `GAME_MATCH_BUILDER::vtable[20]`.
-/// Preserves all 4 register arguments and all 6 stack arguments (including byte-only `a10: u8`)
-/// with full SEH `.pdata` unwind metadata and zero shared mutable pointer globals.
-#[cfg(windows)]
+/// Forwards all ten native arguments before applying the pre-match rules.
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn vtable20_wrapper(
     this: *mut c_void,
     playing_data: *mut u8,
@@ -846,7 +843,7 @@ unsafe extern "system" fn vtable20_wrapper(
     }));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn query_vtable1_flag(this: *mut c_void) -> Option<u8> {
     if this.is_null() || (this as usize) < 0x10000 {
         return None;
@@ -861,14 +858,14 @@ fn query_vtable1_flag(this: *mut c_void) -> Option<u8> {
     } else {
         std::mem::size_of::<usize>()
     };
-    if !win32::is_range_readable(this as usize, required_bytes) {
+    if !memory::is_range_readable(this as usize, required_bytes) {
         return None;
     }
     let vt1: Vtable1Fn = unsafe { std::mem::transmute(vt1_addr) };
     Some(unsafe { vt1(this) })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a3: usize, a10: u8) {
     if DISABLED.load(Ordering::Acquire) {
         return;
@@ -906,7 +903,7 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a3: usize, a10
 /// `true` while sibling `heroes.cfg` is active (`HeroMode::On` or `HeroMode::Observe`) and
 /// targets `uid` (or `uid == 0` when unavailable), so pre-match Option C snapshots are already
 /// captured if the user promotes `Observe -> On` mid-match.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn hero_targets_player(uid: u32) -> bool {
     HOT_HERO_CONFIG.get().is_some_and(|h| {
         h.with_active_fast(|_ver, cfg| {
@@ -920,16 +917,15 @@ fn hero_targets_player(uid: u32) -> bool {
 /// `true` while sibling `heroes.cfg` asks Hero Mode to act (`on` or `observe`) on at least one
 /// configured player. Its only caller is the `vtable[20]` passthrough / layout-guard decision;
 /// hero restores never depend on it (the in-match Star Boost hooks run them from `has_active_snapshots`).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn hero_mode_is_active() -> bool {
     HOT_HERO_CONFIG
         .get()
         .is_some_and(|h| h.with_active_fast(|_ver, cfg| cfg.is_runtime_active()))
 }
 
-/// Compiler-emitted 4-register Win64 return wrapper for in-match pressing hook
-/// `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`).
-#[cfg(windows)]
+/// Forwards the native pressing call before reading the manager's match pointer.
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn vtable_pressing1_wrapper(
     this: *mut u8,
     ctx: *mut c_void,
@@ -951,7 +947,7 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
     }));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
     if !match_cache::ptr_plausible(match_ptr) {
         return;
@@ -967,7 +963,7 @@ fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
     run_in_match_post_call(match_ptr, source);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn post_pressing_vtable1_return(this: *mut u8) {
     dispatch_in_match(
         unsafe { match_cache::read_pressing_match_ptr(this) },
@@ -975,9 +971,8 @@ fn post_pressing_vtable1_return(this: *mut u8) {
     );
 }
 
-/// Compiler-emitted 2-register Win64 return wrapper for in-match commentary hook
-/// `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`).
-#[cfg(windows)]
+/// Forwards the native commentary call before using its second argument as the match.
+#[cfg(any(windows, target_os = "macos"))]
 unsafe extern "system" fn vtable_commentary4_wrapper(
     listener: *mut c_void,
     match_ptr: *mut u8,
@@ -997,13 +992,13 @@ unsafe extern "system" fn vtable_commentary4_wrapper(
     }));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn post_commentary_vtable4_return(match_ptr: *mut u8) {
     dispatch_in_match(match_ptr, MatchTickSource::Commentary);
 }
 
 /// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call_with_gen`].
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
     let dispatch = |levers: Option<&LeverConfig>, levers_gen: u64| {
         if let Some(hh) = HOT_HERO_CONFIG.get() {
@@ -1485,7 +1480,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn vtable20_wrapper_forwards_all_10_args_and_patches_only_slot_20() {
         use std::sync::Mutex;
@@ -1639,7 +1634,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn pressing_and_commentary_wrappers_forward_exact_args() {
         use std::sync::Mutex;

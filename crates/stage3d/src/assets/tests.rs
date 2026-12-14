@@ -2,15 +2,50 @@
 
 use super::bcn::{decode_bc1, decode_bc3, flip_vertical_rgba8, resize_rgba8, unpack_dxt5nm_inplace};
 use super::cache::{BundleStamp, load_assets_cache, save_assets_cache};
-use super::extract::extract_fm27_assets;
+use super::extract::{REQUIRED_BUNDLES, extract_fm27_assets};
+use super::resolve_aa_dir;
 use super::serialized::SerializedFile;
 use super::skeleton::{compute_world_and_ibms, mat4_mul, trs_to_mat4};
 use super::unityfs::{UnityFsBundle, lz4_decompress_block};
 use super::types::{
-    CharacterModel3d, Fm27Assets3d, PartKind, SkinnedSubMesh, StaticMesh3d, TextureRgba8,
+    CharacterModel3d, FM27_AA_BUNDLE_REL_PATH_MACOS, FM27_AA_REL_PATH, FM27_AA_REL_PATH_MACOS,
+    Fm27Assets3d, PartKind, SkinnedSubMesh, StaticMesh3d, TextureRgba8,
 };
+use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
+
+#[test]
+fn resolve_aa_dir_accepts_install_app_and_direct_bundle_paths() {
+    let root = std::env::temp_dir().join(format!("fm27_aa_layouts_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for relative in [FM27_AA_REL_PATH, FM27_AA_REL_PATH_MACOS] {
+        let bundles = root.join(relative);
+        fs::create_dir_all(&bundles).unwrap();
+        fs::write(bundles.join(REQUIRED_BUNDLES[0]), []).unwrap();
+        assert_eq!(resolve_aa_dir(&root), bundles);
+        assert_eq!(resolve_aa_dir(&bundles), bundles);
+        if relative == FM27_AA_REL_PATH_MACOS {
+            assert_eq!(resolve_aa_dir(&root.join("fm.app")), bundles);
+        }
+        fs::remove_dir_all(bundles).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn resolve_aa_dir_prefers_native_layout_and_defaults_to_it() {
+    let root = std::env::temp_dir().join(format!("fm27_aa_order_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let native = if cfg!(target_os = "macos") { FM27_AA_REL_PATH_MACOS } else { FM27_AA_REL_PATH };
+    assert_eq!(resolve_aa_dir(&root), root.join(native));
+    fs::create_dir_all(root.join(FM27_AA_BUNDLE_REL_PATH_MACOS)).unwrap();
+    fs::create_dir_all(root.join(FM27_AA_REL_PATH_MACOS)).unwrap();
+    assert_eq!(resolve_aa_dir(&root), root.join(FM27_AA_REL_PATH_MACOS));
+    fs::create_dir_all(root.join(FM27_AA_REL_PATH)).unwrap();
+    assert_eq!(resolve_aa_dir(&root), root.join(native));
+    fs::remove_dir_all(root).unwrap();
+}
 
 #[test]
 fn lz4_decompress_literals_and_overlapping_rle() {
@@ -283,10 +318,19 @@ fn assert_non_uniform_rgba8(tex: &TextureRgba8, w: u32, h: u32, label: &str) {
 
 #[test]
 fn real_fm27_bundle_extract_and_cache_roundtrip() {
-    let Some(aa_raw) = std::env::var_os("FM27_AA_DIR") else {
+    check_real_bundle_extract_and_cache("FM27_AA_DIR");
+}
+
+#[test]
+fn real_macos_standalone_osx_extract_and_cache_roundtrip() {
+    check_real_bundle_extract_and_cache("FM27_MACOS_AA_DIR");
+}
+
+fn check_real_bundle_extract_and_cache(env_key: &str) {
+    let Some(aa_raw) = std::env::var_os(env_key) else {
         return;
     };
-    let aa_dir = PathBuf::from(aa_raw);
+    let aa_dir = resolve_aa_dir(&PathBuf::from(aa_raw));
     let t0 = Instant::now();
     let (assets, diag) = extract_fm27_assets(&aa_dir).expect("real FM27 bundle extraction");
     let extract_ms = t0.elapsed().as_millis();
@@ -344,7 +388,7 @@ fn real_fm27_bundle_extract_and_cache_roundtrip() {
     assert_non_uniform_rgba8(&assets.pitch_grass, 512, 512, "pitch_grass");
 
     let stamps = super::cache::collect_bundle_stamps(&aa_dir).expect("stamps");
-    let cache_path = std::env::temp_dir().join(format!("fm27_real_cache_rt_{}.bin", std::process::id()));
+    let cache_path = std::env::temp_dir().join(format!("fm27_real_cache_rt_{env_key}_{}.bin", std::process::id()));
     let ts = Instant::now();
     save_assets_cache(&cache_path, &stamps, &assets).expect("save real cache");
     let save_ms = ts.elapsed().as_millis();
@@ -360,7 +404,7 @@ fn real_fm27_bundle_extract_and_cache_roundtrip() {
     let fv: usize = assets.female.parts.iter().map(|p| p.positions.len()).sum();
     let ft: usize = assets.female.parts.iter().map(|p| p.indices.len() / 3).sum();
     eprintln!(
-        "FM27 REAL EXTRACT OK: extract={extract_ms}ms save={save_ms}ms load={load_ms}ms cache={}KiB | male({mv}v,{mt}tri,ibm_err={:.2e}/{}) female({fv}v,{ft}tri,ibm_err={:.2e}/{}) ball({}v,{}tri,r={:.4}m)",
+        "FM27 REAL EXTRACT OK ({env_key}): extract={extract_ms}ms save={save_ms}ms load={load_ms}ms cache={}KiB | male({mv}v,{mt}tri,ibm_err={:.2e}/{}) female({fv}v,{ft}tri,ibm_err={:.2e}/{}) ball({}v,{}tri,r={:.4}m)",
         cache_bytes / 1024,
         diag.male_ibm_max_err,
         diag.male_ibm_checked,

@@ -1,5 +1,3 @@
-//! FM27 Engine Tuner — Native x64 match-engine attribute hook DLL (`fm27_engine_hook.dll`).
-//!
 //! Exports a UTF-8 C ABI consumed by the thin BepInEx 6 IL2CPP loader (`FM27EngineTuner.dll`):
 //! - [`fm27_hook_start`]
 //! - [`fm27_hook_players_remapped`]
@@ -13,6 +11,14 @@ pub mod hero_runtime;
 pub mod hook;
 pub mod hot_reload;
 pub mod logger;
+#[cfg(target_os = "macos")]
+mod macos_mem;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos_rtti;
+#[cfg(target_os = "macos")]
+use macos_mem as memory;
+#[cfg(windows)]
+use win32 as memory;
 pub mod match_cache;
 pub mod panel_api;
 pub mod panel_codec;
@@ -59,7 +65,7 @@ fn decode_utf8_path(ptr: *const u8, len: usize) -> Result<PathBuf, &'static str>
 
 /// Initializes the UTF-8 file logger, validates `levers.cfg` via `fm27_tuner_core::LeverConfig::parse_strict`,
 /// and spawns the background `fm27-tuner-hook` worker thread to locate and atomically wrap
-/// `GAME_MATCH_BUILDER::vtable[20]` inside `game_plugin.dll`.
+/// the `GAME_MATCH_BUILDER` player builder inside `game_plugin`.
 ///
 /// # Return Codes
 /// - `0`: Started cleanly (including Mod Off passthrough when `levers.cfg` is missing or has 0 rules).
@@ -92,7 +98,9 @@ pub unsafe extern "C" fn fm27_hook_start(
         let cfg_path = match decode_utf8_path(cfg_path_utf8, cfg_len) {
             Ok(p) => p,
             Err(reason) => {
-                logger::error(&format!("Cannot start hook: invalid config path ({reason})"));
+                logger::error(&format!(
+                    "Cannot start hook: invalid config path ({reason})"
+                ));
                 START_STATUS.store(HOOK_START_INVALID_OR_EMPTY_CONFIG, Ordering::Release);
                 STARTED.store(false, Ordering::Release);
                 return HOOK_START_INVALID_OR_EMPTY_CONFIG;
@@ -166,7 +174,9 @@ pub unsafe extern "C" fn fm27_hook_start(
                 HOOK_START_OK
             }
             Err(e) => {
-                logger::error(&format!("Failed to spawn fm27-tuner-hook worker thread: {e}"));
+                logger::error(&format!(
+                    "Failed to spawn fm27-tuner-hook worker thread: {e}"
+                ));
                 START_STATUS.store(HOOK_START_THREAD_SPAWN_FAILED, Ordering::Release);
                 STARTED.store(false, Ordering::Release);
                 HOOK_START_THREAD_SPAWN_FAILED
@@ -189,7 +199,7 @@ pub unsafe extern "C" fn fm27_hook_players_skipped_scope() -> u64 {
     hook::players_skipped_scope()
 }
 
-/// Returns the total number of star players upgraded by pre-match Star Gate (`vtable[20]`).
+/// Returns the total number of star players upgraded by pre-match Star Gate.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fm27_hook_star_players_gated() -> u64 {
     star_gate::star_players_gated()
@@ -199,7 +209,8 @@ pub unsafe extern "C" fn fm27_hook_star_players_gated() -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fm27_hook_live_flair_boosts() -> u64 {
     let st = flair_boost::live_flair_stats();
-    st.pressing_boosts.saturating_add(st.commentary_fallback_boosts)
+    st.pressing_boosts
+        .saturating_add(st.commentary_fallback_boosts)
 }
 
 /// Returns the total number of Hero Mode per-tick boosts applied across all active heroes.
@@ -208,235 +219,207 @@ pub unsafe extern "C" fn fm27_hook_hero_boosts() -> u64 {
     hero_runtime::hero_boosts()
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
 fn worker_main() {
-    #[cfg(windows)]
-    {
-        // Point 1: Early coexistence guard before polling for `game_plugin.dll` or touching memory.
-        if win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W) {
-            hook::set_disabled(true);
-            logger::error(
-                "Coexistence guard (startup): conflicting module 'realfootball_native.dll' is already loaded — disabling FM27 Engine Tuner cleanly without patching any vtable. Remove either realfootball_native.dll or FM27EngineTuner.",
-            );
-            logger::drain_async();
-            return;
-        }
+    logger::error("fm27_engine_hook supports Windows x64 and macOS ARM64/x86_64");
+}
 
-        let target = match rtti::wait_and_locate_vtable20() {
-            Ok(t) => t,
-            Err(diag) => {
-                logger::error(&format!(
-                    "RTTI discovery failed — exiting cleanly without modifying memory: {diag}"
-                ));
-                logger::drain_async();
-                return;
-            }
-        };
-
-        // Point 2: Pre-patch coexistence re-check after the up-to-5-minute `game_plugin.dll` wait.
-        if win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W) {
-            hook::set_disabled(true);
-            logger::error(
-                "Coexistence guard (pre-patch): conflicting module 'realfootball_native.dll' loaded while waiting for game_plugin.dll — disabling FM27 Engine Tuner cleanly without patching any vtable. Remove either realfootball_native.dll or FM27EngineTuner.",
-            );
-            logger::drain_async();
-            return;
-        }
-
-        logger::info(&format!(
-            "Located GAME_MATCH_BUILDER RTTI (td_rva={:#x}, col_rva={:#x}, vtable={:#x}, slot20={:#x}, orig_rva={:#x}, data_sections={}, exec_sections={})",
-            target.td_rva,
-            target.col_rva,
-            target.vtable_addr,
-            target.vtable20_slot_addr,
-            target.orig_fn_rva,
-            target.data_sections_scanned,
-            target.exec_sections_found
-        ));
-
-        match (
-            target.vtable1_fn_addr,
-            target.vtable1_fn_rva,
-            target.vtable1_flag_offset,
-        ) {
-            (Some(fn_addr), Some(fn_rva), Some(flag_offset)) => {
-                logger::info(&format!(
-                    "Validated GAME_MATCH_BUILDER vtable[1] watched-flag getter (fn={fn_addr:#x}, rva={fn_rva:#x}, flag_offset=+{flag_offset:#x})"
-                ));
-                hook::set_vtable1_getter(Some(fn_addr), Some(flag_offset));
-            }
-            _ => {
-                if let Some(ref ext_diag) = target.vtable1_external_hook {
-                    logger::warn(&format!(
-                        "GAME_MATCH_BUILDER vtable[1] appears externally hooked ({ext_diag}) — 'scope watched_only' will fail safe by skipping levers.cfg remaps in every match ('scope all' remains unaffected)"
-                    ));
-                } else {
-                    logger::warn(
-                        "GAME_MATCH_BUILDER vtable[1] prologue did not match expected watched-flag getter — 'scope watched_only' will fail safe by skipping levers.cfg remaps in every match ('scope all' remains unaffected)",
-                    );
-                }
-                hook::set_vtable1_getter(None, None);
-            }
-        }
-
-        match unsafe { hook::install_vtable20_hook(target.vtable20_slot_addr, target.orig_fn_addr) }
-        {
-            Ok(()) => {
-                logger::info(&format!(
-                    "Hook installed on GAME_MATCH_BUILDER vtable[20] (slot={:#x}, orig={:#x}) — pre-match Star Gate & levers.cfg hot-reload enabled (1000ms)",
-                    target.vtable20_slot_addr, target.orig_fn_addr
-                ));
-            }
-            Err(e) => {
-                logger::error(&format!(
-                    "Failed to install vtable[20] hook — exiting cleanly: {e}"
-                ));
-                logger::drain_async();
-                return;
-            }
-        }
-
-        if hook::is_disabled() {
-            logger::drain_async();
-            return;
-        }
-
-        match unsafe {
-            rtti::locate_pressing_vtable1_in_image(target.module_base, win32::is_address_executable)
-        } {
-            Ok(pressing) => {
-                match unsafe { hook::install_pressing_vtable1_hook(pressing.slot_addr, pressing.orig_fn_addr) }
-                {
-                    Ok(()) => logger::info(&format!(
-                        "In-match pressing hook installed on MATCH_PRESSING_MANAGER_DEFENDER::vtable[1] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
-                        pressing.vtable_addr, pressing.slot_addr, pressing.orig_fn_rva
-                    )),
-                    Err(e) => logger::warn(&format!(
-                        "Optional in-match pressing hook patch failed (pre-match unaffected): {e}"
-                    )),
-                }
-            }
-            Err(diag) => {
-                logger::warn(&format!(
-                    "Optional in-match pressing RTTI not located (pre-match unaffected): {diag}"
-                ));
-            }
-        }
-
-        if hook::is_disabled() {
-            logger::drain_async();
-            return;
-        }
-
-        match unsafe {
-            rtti::locate_commentary_vtable4_in_image(
-                target.module_base,
-                win32::is_address_executable,
-            )
-        } {
-            Ok(commentary) => {
-                match unsafe {
-                    hook::install_commentary_vtable4_hook(commentary.slot_addr, commentary.orig_fn_addr)
-                } {
-                    Ok(()) => logger::info(&format!(
-                        "In-match commentary fallback hook installed on COMMENTARY_SYSTEM::vtable[4] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
-                        commentary.vtable_addr, commentary.slot_addr, commentary.orig_fn_rva
-                    )),
-                    Err(e) => logger::warn(&format!(
-                        "Optional in-match commentary hook patch failed (pre-match unaffected): {e}"
-                    )),
-                }
-            }
-            Err(diag) => {
-                logger::warn(&format!(
-                    "Optional in-match commentary RTTI not located (pre-match unaffected): {diag}"
-                ));
-            }
-        }
-
-        if hook::is_disabled() {
-            logger::drain_async();
-            return;
-        }
-
-        // Option C: Engine-level AI role suitability isolation (non-fatal optional hook).
-        match (
-            unsafe {
-                rtti::locate_base_playing_data_vtables_in_image(
-                    target.module_base,
-                    win32::is_address_executable,
-                )
-            },
-            unsafe {
-                rtti::locate_match_playing_data_vtables_in_image(
-                    target.module_base,
-                    win32::is_address_executable,
-                )
-            },
-        ) {
-            (Ok(base_vt), Ok(match_vt)) => {
-                let (res_ip, res_oop) =
-                    unsafe { role_isolation::install_role_isolation_hooks(&base_vt, &match_vt) };
-                if hook::is_disabled() {
-                    logger::drain_async();
-                    return;
-                }
-                match (res_ip, res_oop) {
-                    (Ok(()), Ok(())) => logger::info(&format!(
-                        "Option C AI role isolation hooks installed on MATCH_PLAYING_DATA::vt[1]/[2] (vtable={:#x}, vt1_rva={:#x}, vt2_rva={:#x}; read-only BASE_PLAYING_DATA vtable={:#x}, vt1_rva={:#x}, vt2_rva={:#x})",
-                        match_vt.vtable_addr,
-                        match_vt.vt1_fn_rva,
-                        match_vt.vt2_fn_rva,
-                        base_vt.vtable_addr,
-                        base_vt.vt1_fn_rva,
-                        base_vt.vt2_fn_rva
-                    )),
-                    (res_ip, res_oop) => {
-                        if let Err(e) = res_ip {
-                            logger::warn(&format!(
-                                "Optional Option C AI role isolation IP vt[1] patch failed (core hooks unaffected): {e}"
-                            ));
-                        }
-                        if let Err(e) = res_oop {
-                            logger::warn(&format!(
-                                "Optional Option C AI role isolation OOP vt[2] patch failed (core hooks unaffected): {e}"
-                            ));
-                        }
-                        let (ip_ok, oop_ok) = role_isolation::role_isolation_hooks_installed();
-                        if ip_ok || oop_ok {
-                            logger::info(&format!(
-                                "Option C AI role isolation partially installed (ip_vt1={ip_ok}, oop_vt2={oop_ok})"
-                            ));
-                        }
-                    }
-                }
-            }
-            (Err(diag), _) => {
-                logger::warn(&format!(
-                    "Optional Option C BASE_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
-                ));
-            }
-            (_, Err(diag)) => {
-                logger::warn(&format!(
-                    "Optional Option C MATCH_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
-                ));
-            }
-        }
-
-        if hook::is_disabled() {
-            logger::drain_async();
-            return;
-        }
-
+#[cfg(any(windows, target_os = "macos"))]
+fn worker_main() {
+    if let Err(reason) = install_hooks() {
+        logger::error(&reason);
+    } else if !hook::is_disabled() {
         run_background_maintenance_loop();
     }
+    logger::drain_async();
+}
 
-    #[cfg(not(windows))]
-    {
-        logger::error("fm27_engine_hook only supports Windows x64 targets");
+#[cfg(any(windows, target_os = "macos"))]
+fn check_coexistence(stage: &str) -> Result<(), String> {
+    if !memory::is_conflicting_module_loaded() {
+        return Ok(());
+    }
+    hook::set_disabled(true);
+    Err(format!(
+        "Coexistence guard ({stage}): realfootball_native loaded — disabling FM27 Engine Tuner before patching"
+    ))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn install_hooks() -> Result<(), String> {
+    check_coexistence("startup")?;
+    #[cfg(windows)]
+    let target = rtti::wait_and_locate_vtable20()?;
+    #[cfg(target_os = "macos")]
+    let (img, target) = macos_rtti::wait_and_locate_vtable20_macos()?;
+    check_coexistence("pre-patch")?;
+    install_builder(&target)?;
+    if hook::is_disabled() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let pressing = unsafe {
+        rtti::locate_pressing_vtable1_in_image(target.module_base, memory::is_address_executable)
+    };
+    #[cfg(target_os = "macos")]
+    let pressing = macos_rtti::locate_pressing_vtable_macos(&img);
+    install_tick("pressing", pressing, hook::install_pressing_vtable1_hook);
+    if hook::is_disabled() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let commentary = unsafe {
+        rtti::locate_commentary_vtable4_in_image(target.module_base, memory::is_address_executable)
+    };
+    #[cfg(target_os = "macos")]
+    let commentary = macos_rtti::locate_commentary_vtable_macos(&img);
+    install_tick(
+        "commentary fallback",
+        commentary,
+        hook::install_commentary_vtable4_hook,
+    );
+    if hook::is_disabled() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    unsafe {
+        install_roles(
+            rtti::locate_base_playing_data_vtables_in_image(
+                target.module_base,
+                memory::is_address_executable,
+            ),
+            rtti::locate_match_playing_data_vtables_in_image(
+                target.module_base,
+                memory::is_address_executable,
+            ),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    install_roles(
+        macos_rtti::locate_base_playing_data_vtables_macos(&img),
+        macos_rtti::locate_match_playing_data_vtables_macos(&img),
+    );
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn install_builder(target: &rtti::VtableTarget) -> Result<(), String> {
+    logger::info(&format!(
+        "Located GAME_MATCH_BUILDER RTTI (td_rva={:#x}, col_rva={:#x}, vtable={:#x}, builder_slot={:#x}, orig_rva={:#x}, data_sections={}, exec_sections={})",
+        target.td_rva,
+        target.col_rva,
+        target.vtable_addr,
+        target.vtable20_slot_addr,
+        target.orig_fn_rva,
+        target.data_sections_scanned,
+        target.exec_sections_found
+    ));
+
+    match (
+        target.vtable1_fn_addr,
+        target.vtable1_fn_rva,
+        target.vtable1_flag_offset,
+    ) {
+        (Some(fn_addr), Some(fn_rva), Some(flag_offset)) => {
+            logger::info(&format!(
+                "Validated GAME_MATCH_BUILDER watched-flag getter (fn={fn_addr:#x}, rva={fn_rva:#x}, flag_offset=+{flag_offset:#x})"
+            ));
+            hook::set_vtable1_getter(Some(fn_addr), Some(flag_offset));
+        }
+        _ => {
+            if let Some(ref ext_diag) = target.vtable1_external_hook {
+                logger::warn(&format!(
+                    "Watched getter appears externally hooked ({ext_diag}) — 'scope watched_only' will skip all remaps"
+                ));
+            } else {
+                logger::warn(
+                    "Watched getter prologue mismatch — 'scope watched_only' will skip all remaps",
+                );
+            }
+            hook::set_vtable1_getter(None, None);
+        }
+    }
+
+    unsafe { hook::install_vtable20_hook(target.vtable20_slot_addr, target.orig_fn_addr) }?;
+    logger::info(
+        "Hook installed on GAME_MATCH_BUILDER — pre-match Star Gate & levers.cfg hot-reload enabled (1000ms)",
+    );
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn install_tick(
+    label: &str,
+    slot: Result<rtti::VtableSlotTarget, String>,
+    install: unsafe fn(usize, usize) -> Result<(), String>,
+) {
+    let result = slot.and_then(|s| {
+        unsafe { install(s.slot_addr, s.orig_fn_addr) }?;
+        logger::info(&format!(
+            "In-match {label} hook installed on vtable[{}] (vtable={:#x}, slot={:#x}, orig_rva={:#x})",
+            s.vtable_index, s.vtable_addr, s.slot_addr, s.orig_fn_rva
+        ));
+        Ok(())
+    });
+    if let Err(e) = result {
+        logger::warn(&format!("Optional in-match {label} hook unavailable: {e}"));
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+fn install_roles(
+    base: Result<rtti::PlayingDataVtableTarget, String>,
+    playing: Result<rtti::PlayingDataVtableTarget, String>,
+) {
+    match (base, playing) {
+        (Ok(base_vt), Ok(match_vt)) => {
+            let (res_ip, res_oop) =
+                unsafe { role_isolation::install_role_isolation_hooks(&base_vt, &match_vt) };
+            match (res_ip, res_oop) {
+                (Ok(()), Ok(())) if hook::is_disabled() => return,
+                (Ok(()), Ok(())) => logger::info(&format!(
+                    "Option C AI role isolation hooks installed on MATCH_PLAYING_DATA (vtable={:#x}, ip_rva={:#x}, oop_rva={:#x}; read-only BASE_PLAYING_DATA vtable={:#x}, ip_rva={:#x}, oop_rva={:#x})",
+                    match_vt.vtable_addr,
+                    match_vt.vt1_fn_rva,
+                    match_vt.vt2_fn_rva,
+                    base_vt.vtable_addr,
+                    base_vt.vt1_fn_rva,
+                    base_vt.vt2_fn_rva
+                )),
+                (res_ip, res_oop) => {
+                    if let Err(e) = res_ip {
+                        logger::warn(&format!(
+                            "Optional Option C AI role isolation IP patch failed (core hooks unaffected): {e}"
+                        ));
+                    }
+                    if let Err(e) = res_oop {
+                        logger::warn(&format!(
+                            "Optional Option C AI role isolation OOP patch failed (core hooks unaffected): {e}"
+                        ));
+                    }
+                    let (ip_ok, oop_ok) = role_isolation::role_isolation_hooks_installed();
+                    if !hook::is_disabled() && (ip_ok || oop_ok) {
+                        logger::info(&format!(
+                            "Option C AI role isolation partially installed (ip={ip_ok}, oop={oop_ok})"
+                        ));
+                    }
+                }
+            }
+        }
+        (Err(diag), _) => {
+            logger::warn(&format!(
+                "Optional Option C BASE_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
+            ));
+        }
+        (_, Err(diag)) => {
+            logger::warn(&format!(
+                "Optional Option C MATCH_PLAYING_DATA RTTI not located (core hooks unaffected): {diag}"
+            ));
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn run_background_maintenance_loop() {
     logger::enable_async_worker();
     hook::enable_background_config_polling();
@@ -446,13 +429,12 @@ fn run_background_maintenance_loop() {
         logger::drain_async();
         tick = tick.wrapping_add(1);
         if tick % 4 == 0 {
-            // Point 3: Runtime coexistence guard for late-loaded `realfootball_native.dll`.
             if !hook::is_disabled()
-                && win32::is_module_loaded(win32::CONFLICTING_NATIVE_DLL_W)
+                && memory::is_conflicting_module_loaded()
                 && hook::latch_disabled()
             {
                 logger::error(
-                    "Coexistence guard (runtime): conflicting module 'realfootball_native.dll' was late-loaded — auto-disabling FM27 Engine Tuner into pure passthrough (active Hero Mode snapshots restore automatically on the next match tick). Remove either realfootball_native.dll or FM27EngineTuner.",
+                    "Coexistence guard (runtime): realfootball_native was late-loaded — disabling FM27 Engine Tuner into pure passthrough (active Hero Mode snapshots restore automatically on the next match tick).",
                 );
             }
             hook::poll_configs_once();
@@ -498,14 +480,8 @@ mod tests {
         let cfg_s = cfg_path.to_string_lossy().into_owned();
         let log_s = log_path.to_string_lossy().into_owned();
 
-        let rc = unsafe {
-            fm27_hook_start(
-                cfg_s.as_ptr(),
-                cfg_s.len(),
-                log_s.as_ptr(),
-                log_s.len(),
-            )
-        };
+        let rc =
+            unsafe { fm27_hook_start(cfg_s.as_ptr(), cfg_s.len(), log_s.as_ptr(), log_s.len()) };
         assert_eq!(rc, HOOK_START_INVALID_OR_EMPTY_CONFIG);
         let _ = unsafe { fm27_hook_players_remapped() };
         let _ = unsafe { fm27_hook_players_skipped_scope() };

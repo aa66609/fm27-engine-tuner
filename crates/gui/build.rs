@@ -35,12 +35,12 @@ fn find_rc_exe() -> Option<PathBuf> {
 
 fn validate_staged_hook_exports(hook_dll: &Path) {
     let hook_bytes = fs::read(hook_dll).unwrap_or_else(|e| {
-        panic!("Failed to read staged native hook DLL at {}: {e}", hook_dll.display())
+        panic!("Failed to read staged native hook at {}: {e}", hook_dll.display())
     });
     for marker in REQUIRED_EXPORT_MARKERS {
         assert!(
             hook_bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-            "Staged {} is outdated (missing `{marker}` export). Rebuild crates/native-hook or run scripts/build-release.ps1.",
+            "Staged {} is outdated (missing `{marker}` export). Rebuild crates/native-hook with the platform release script.",
             hook_dll.display()
         );
     }
@@ -55,7 +55,12 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
     let stage_dir = target_root.join("plugin-stage");
     let plugin_dll = stage_dir.join("FM27EngineTuner.dll");
     let panel_dll = stage_dir.join("FM27EngineTuner.Panel.dll");
-    let hook_dll = stage_dir.join("fm27_engine_hook.dll");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let hook_dll = stage_dir.join(match target_os.as_str() {
+        "macos" => "libfm27_engine_hook.dylib",
+        "windows" => "fm27_engine_hook.dll",
+        _ => "libfm27_engine_hook.so",
+    });
     let readme_md = workspace_root.join("README.md");
     let license_txt = workspace_root.join("LICENSE");
 
@@ -74,7 +79,7 @@ fn generate_bundled_plugin_module(workspace_root: &Path, out_dir: &Path) {
     let require_bundle = env::var_os("CARGO_FEATURE_BUNDLE_PLUGIN").is_some();
     let require_panel = env::var_os("FM27_REQUIRE_PANEL_DLL").is_some_and(|v| v == "1");
     let plugin_exists = plugin_dll.is_file();
-    let panel_exists = panel_dll.is_file();
+    let panel_exists = panel_dll.is_file() && (target_os != "macos" || require_panel);
     let hook_exists = hook_dll.is_file();
     let both_staged = plugin_exists && hook_exists;
 

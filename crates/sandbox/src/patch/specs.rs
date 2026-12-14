@@ -14,6 +14,10 @@ pub const SCHEMA_FEATURE_COUNT: usize = 16;
 pub const VANILLA_FALLBACK_COST_THRESHOLD: f64 = 150.0;
 pub const BACKUP_SUBDIR_REL: &str = "BepInEx/plugins/FM27EngineTuner/backups/sianim-vanilla";
 pub const SIANIM_REL_DIR: &str = "shared/data/sianim";
+pub const SIANIM_REL_DIR_MACOS_APP: &str =
+    "fm.app/Contents/PlugIns/game_plugin.bundle/Contents/Resources/shared/data/sianim";
+pub const SIANIM_REL_DIR_MACOS_INNER: &str =
+    "Contents/PlugIns/game_plugin.bundle/Contents/Resources/shared/data/sianim";
 
 pub const SCHEMA_FEATURE_NAMES: [&str; SCHEMA_FEATURE_COUNT] = [
     "Ball Height", "Ball Incoming Speed", "Ball Incoming Direction", "Ball Outgoing Speed",

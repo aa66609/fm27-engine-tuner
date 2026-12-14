@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_plugin.rs"));
 
+pub const RELEASE_SCRIPT: &str = if cfg!(target_os = "macos") {
+    "scripts/build-release-macos.sh"
+} else {
+    "scripts/build-release.ps1"
+};
 pub const PLUGIN_DIR_NAME: &str = "FM27EngineTuner";
 pub const FILE_CSHARP_DLL: &str = "FM27EngineTuner.dll";
 pub const FILE_PANEL_DLL: &str = "FM27EngineTuner.Panel.dll";
@@ -21,10 +26,46 @@ pub const FILE_LOG_NAME: &str = "FM27EngineTuner.log";
 
 pub const REL_CSHARP_DLL: &str = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll";
 pub const REL_PANEL_DLL: &str = "BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.Panel.dll";
+#[cfg(target_os = "macos")]
+pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/libfm27_engine_hook.dylib";
+#[cfg(target_os = "windows")]
 pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const REL_NATIVE_DLL: &str = "BepInEx/plugins/FM27EngineTuner/libfm27_engine_hook.so";
 pub const REL_LEVERS_CFG: &str = "BepInEx/plugins/FM27EngineTuner/levers.cfg";
 pub const REL_README_MD: &str = "README.md";
 pub const REL_LICENSE: &str = "LICENSE";
+
+/// The macOS launcher may exist before BepInEx creates its own directory.
+pub fn bepinex_root_for(game_dir: &Path, is_macos: bool) -> PathBuf {
+    if is_macos {
+        let launcher = game_dir.join("FM27-BepInEx");
+        let nested = launcher.join("BepInEx");
+        if nested.is_dir() || launcher.is_dir() {
+            return nested;
+        }
+    }
+    game_dir.join("BepInEx")
+}
+
+pub fn bepinex_root(game_dir: &Path) -> PathBuf {
+    bepinex_root_for(game_dir, cfg!(target_os = "macos"))
+}
+
+pub fn display_plugin_rel_dir(plugin_dir: &Path) -> &'static str {
+    if plugin_dir.iter().any(|part| part == "FM27-BepInEx") {
+        "FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/"
+    } else {
+        "BepInEx/plugins/FM27EngineTuner/"
+    }
+}
+
+fn mod_asset_path(root: &Path, rel: &str) -> PathBuf {
+    match rel.strip_prefix("BepInEx/") {
+        Some(path) => bepinex_root(root).join(path),
+        None => root.join(rel),
+    }
+}
 
 /// Returns `true` when both self-owned plugin DLLs were embedded at build time
 /// (`--features bundle-plugin` or staged in `target/plugin-stage/`).
@@ -100,17 +141,17 @@ impl ModSourceStatus {
     }
 
     pub fn levers_path(&self) -> Option<PathBuf> {
-        self.external_root().map(|r| r.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME).join(FILE_LEVERS_CFG))
+        self.plugin_dir().map(|dir| dir.join(FILE_LEVERS_CFG))
     }
 
     pub fn plugin_dir(&self) -> Option<PathBuf> {
-        self.external_root().map(|r| r.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME))
+        self.external_root().map(|r| bepinex_root(r).join("plugins").join(PLUGIN_DIR_NAME))
     }
 }
 
 #[allow(dead_code)]
 pub fn is_valid_mod_root(dir: &Path) -> bool {
-    let plugin = dir.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
+    let plugin = bepinex_root(dir).join("plugins").join(PLUGIN_DIR_NAME);
     plugin.join(FILE_CSHARP_DLL).is_file() && plugin.join(FILE_NATIVE_DLL).is_file()
 }
 
@@ -135,7 +176,7 @@ pub fn inspect_external_mod_source(mod_root: &Path) -> ModSourceStatus {
         (REL_LEVERS_CFG, false), (REL_README_MD, false), (REL_LICENSE, false),
     ];
     let files = entries.iter().map(|&(rel_path, required)| {
-        let full = mod_root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let full = mod_asset_path(mod_root, rel_path);
         match fs::metadata(&full) {
             Ok(meta) if meta.is_file() => BundleFileStatus { rel_path, required, exists: true, embedded: false, bytes: meta.len() },
             _ => BundleFileStatus { rel_path, required, exists: false, embedded: false, bytes: 0 },
@@ -159,7 +200,7 @@ fn load_asset_bytes(origin: &ModAssetOrigin, rel: &str) -> Result<Option<Vec<u8>
             Ok(slice.map(|s| s.to_vec()))
         }
         ModAssetOrigin::External(mod_root) => {
-            let src = mod_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let src = mod_asset_path(mod_root, rel);
             if !src.is_file() {
                 if rel == REL_README_MD {
                     return Ok(Some(BUNDLED_README_MD.to_vec()));
@@ -205,10 +246,7 @@ pub fn export_levers_to_path(target_path: &Path, cfg_text: &str) -> Result<PathB
 /// refusing to overwrite an invalid `levers.cfg`.
 #[allow(dead_code)]
 pub fn save_levers_in_place(mod_root: &Path, cfg_text: &str) -> Result<PathBuf> {
-    let plugin_dir = mod_root
-        .join("BepInEx")
-        .join("plugins")
-        .join(PLUGIN_DIR_NAME);
+    let plugin_dir = bepinex_root(mod_root).join("plugins").join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&plugin_dir)
         .with_context(|| format!("Failed to create directory {}", plugin_dir.display()))?;
 
@@ -245,7 +283,7 @@ pub fn package_mod_zip_with_sianim(
     for rel in [REL_CSHARP_DLL, REL_NATIVE_DLL] {
         let Some(buf) = load_asset_bytes(origin, rel)? else {
             bail!(
-                "Missing required plugin binary `{rel}`. Build with `--features bundle-plugin` (or run scripts/build-release.ps1) to bundle the FM27EngineTuner plugin DLLs."
+                "Missing required plugin binary `{rel}`. Build with `--features bundle-plugin` (or run {RELEASE_SCRIPT}) to bundle the FM27EngineTuner plugin DLLs."
             );
         };
         if buf.is_empty() {
@@ -293,7 +331,7 @@ pub struct DeployOutcome {
     pub skipped_locked_dlls: bool,
     pub dll_disposition: crate::deploy_commit::DllDisposition,
     pub plugin_installed: bool,
-    /// Features `levers.cfg` needs that the target `fm27_engine_hook.dll` (checked before writing)
+    /// Features `levers.cfg` needs that the target native hook (checked before writing)
     /// does not export. When non-empty, neither DLLs nor `levers.cfg` are written.
     pub hook_missing_features: Vec<HookFeature>,
     /// Populated only when the user explicitly opted in to applying `shared/data/sianim/` patches.
@@ -345,7 +383,7 @@ pub fn required_hook_features(cfg_text: &str) -> Vec<HookFeature> {
 /// The features in `required` that the hook image `hook_bytes` does not export. An image whose
 /// export table cannot be read lacks all of them.
 pub fn missing_hook_features(hook_bytes: &[u8], required: &[HookFeature]) -> Vec<HookFeature> {
-    let exports = crate::pe_exports::pe_export_names(hook_bytes).unwrap_or_default();
+    let exports = crate::pe_exports::hook_export_names(hook_bytes).unwrap_or_default();
     required
         .iter()
         .copied()
@@ -353,7 +391,7 @@ pub fn missing_hook_features(hook_bytes: &[u8], required: &[HookFeature]) -> Vec
         .collect()
 }
 
-/// Features `cfg_text` needs that the `fm27_engine_hook.dll` next to `target_cfg_path` lacks.
+/// Features `cfg_text` needs that the native hook next to `target_cfg_path` lacks.
 /// Empty when no hook sits next to it (nothing there would reject the file).
 pub fn target_dir_missing_hook_features(target_cfg_path: &Path, cfg_text: &str) -> Vec<HookFeature> {
     let required = required_hook_features(cfg_text);
@@ -372,19 +410,13 @@ pub fn target_dir_missing_hook_features(target_cfg_path: &Path, cfg_text: &str) 
     }
 }
 
-/// Checks whether BepInEx 6 (IL2CPP) is genuinely installed in `dir`
-/// (requires both the Doorstop proxy `winhttp.dll` and `BepInEx/core/BepInEx.Unity.IL2CPP.dll`).
+/// The macOS launcher loads BepInEx without the Windows Doorstop proxy.
 pub fn has_bepinex_il2cpp(dir: &Path) -> bool {
-    dir.join("winhttp.dll").is_file()
-        && dir
-            .join("BepInEx")
-            .join("core")
-            .join("BepInEx.Unity.IL2CPP.dll")
-            .is_file()
+    (cfg!(target_os = "macos") || dir.join("winhttp.dll").is_file())
+        && bepinex_root(dir).join("core/BepInEx.Unity.IL2CPP.dll").is_file()
 }
 
-/// Deploys `FM27EngineTuner` (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and custom `levers.cfg`)
-/// directly into `<fm27_game_dir>/BepInEx/plugins/FM27EngineTuner/`.
+/// Deploys the loader, platform hook and custom `levers.cfg` into the BepInEx plugin folder.
 ///
 /// - Skips overwriting DLLs whose on-disk bytes already match, allowing safe match-to-match
 ///   `levers.cfg` hot-reload even while FM27 holds the DLLs loaded in memory.
@@ -429,14 +461,12 @@ pub fn deploy_to_fm27_folder_with_sianim(
     if let Some(patch_cfg) = opt_in_sianim.filter(|cfg| cfg.has_any_changes()) {
         let status = fm27_sandbox::patch::inspect_sianim_disk_status(fm27_game_dir);
         let backup = fm27_sandbox::patch::inspect_backup_status(fm27_game_dir);
-        let ready = matches!(status, fm27_sandbox::patch::SianimDiskStatus::Vanilla2720 | fm27_sandbox::patch::SianimDiskStatus::PatchedByTuner { backup_valid: true, .. })
-            && !matches!(backup, fm27_sandbox::patch::BackupStatus::Corrupted { .. });
-        if !ready {
+        if !crate::ws::is_sianim_preflight_ready(&status, &backup) {
             let _ = commit_opt_in_sianim(Some(SianimOptIn { fm27_game_dir, patch_cfg, lang }))?;
             bail!("sianim preflight failed before deploy commit");
         }
     }
-    let dest_plugin_dir = fm27_game_dir.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
+    let dest_plugin_dir = bepinex_root(fm27_game_dir).join("plugins").join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&dest_plugin_dir)
         .with_context(|| format!("Failed to create deploy directory {}", dest_plugin_dir.display()))?;
     let pair = match (load_asset_bytes(origin, REL_CSHARP_DLL)?, load_asset_bytes(origin, REL_NATIVE_DLL)?) {
@@ -478,7 +508,7 @@ pub fn deploy_to_fm27_folder_with_sianim(
     })
 }
 
-/// Opens a file's containing folder (selecting the file) or directory in Windows Explorer.
+/// Reveals a file or opens a directory in Explorer or Finder.
 pub fn open_in_explorer(path: &Path) {
     #[cfg(target_os = "windows")]
     {
@@ -492,10 +522,16 @@ pub fn open_in_explorer(path: &Path) {
                 .spawn();
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = path;
+        let mut open = std::process::Command::new("open");
+        if path.is_file() {
+            open.arg("-R");
+        }
+        let _ = open.arg(path).spawn();
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = path;
 }
 
 
@@ -533,9 +569,9 @@ pub struct Fm27InstallInfo {
     pub conflicting_plugins: Vec<ConflictingPlugin>,
 }
 
-/// Read-only scan of `<game_dir>/BepInEx/plugins` (up to directory depth 3, case-insensitive)
+/// Read-only scan of the plugins folder (up to directory depth 3, case-insensitive)
 /// for known conflicting match-engine mods:
-/// - `realfootball_native.dll` / `realfootball*.dll` -> [`ConflictKind::RealFootball`]
+/// - RealFootball DLLs and dylibs -> [`ConflictKind::RealFootball`]
 /// - Any `levers.cfg` outside `FM27EngineTuner/` -> [`ConflictKind::OtherLeversMod`]
 ///
 /// Skips our own `FM27EngineTuner/` folder, symlinks, and `.disabled` / `.bak` entries.
@@ -577,7 +613,10 @@ pub fn scan_conflicting_plugins(plugins_dir: &Path) -> Vec<ConflictingPlugin> {
                     walk(root, &path, depth + 1, out);
                 }
             } else if ft.is_file() {
-                let kind = if lower.starts_with("realfootball") && lower.ends_with(".dll") {
+                let kind = if (lower.starts_with("realfootball") && lower.ends_with(".dll"))
+                    || (lower.ends_with(".dylib")
+                        && (lower.starts_with("realfootball") || lower.starts_with("librealfootball")))
+                {
                     Some(ConflictKind::RealFootball)
                 } else if lower == FILE_LEVERS_CFG {
                     Some(ConflictKind::OtherLeversMod)
@@ -614,6 +653,10 @@ pub fn scan_conflicting_plugins(plugins_dir: &Path) -> Vec<ConflictingPlugin> {
 /// Validates that `dir` is an actual Football Manager 27 installation (excluding FM26/older versions
 /// and Pre-Game Editor folders).
 pub fn is_valid_fm27_dir(dir: &Path) -> bool {
+    is_valid_fm27_dir_for(dir, cfg!(target_os = "macos"))
+}
+
+pub fn is_valid_fm27_dir_for(dir: &Path, is_macos: bool) -> bool {
     if !dir.is_dir() {
         return false;
     }
@@ -623,19 +666,32 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
             return false;
         }
     }
-    let has_game_files = dir.join("fm.exe").is_file()
-        || (dir.join("GameAssembly.dll").is_file() && dir.join("fm_Data").is_dir());
+    let has_game_files = if is_macos {
+        dir.join("fm.app").is_dir()
+    } else {
+        dir.join("fm.exe").is_file()
+            || (dir.join("GameAssembly.dll").is_file() && dir.join("fm_Data").is_dir())
+    };
     if !has_game_files {
         return false;
     }
 
-    let app_info = dir.join("fm_Data").join("app.info");
-    if app_info.is_file() {
-        if let Ok(info_text) = fs::read_to_string(&app_info) {
-            let lower = info_text.to_ascii_lowercase();
-            return lower.contains("football manager 27")
-                || lower.contains("football manager 2027");
+    let mut identified = false;
+    for path in ["fm_Data/app.info", "fm.app/Contents/Resources/Data/app.info"] {
+        let app_info = dir.join(path);
+        if app_info.is_file() {
+            let Ok(text) = fs::read_to_string(app_info) else { return false };
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("editor")
+                || !(lower.contains("football manager 27") || lower.contains("football manager 2027"))
+            {
+                return false;
+            }
+            identified = true;
         }
+    }
+    if identified {
+        return true;
     }
 
     if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
@@ -651,7 +707,7 @@ pub fn is_valid_fm27_dir(dir: &Path) -> bool {
 }
 
 /// If the user manually picks a subfolder inside FM27 (like `BepInEx/` or `FM27EngineTuner/`),
-/// walks up to the game root containing `fm.exe`.
+/// walks up to the game root containing `fm.exe` or `fm.app`.
 pub fn normalize_fm27_dir(selected: &Path) -> PathBuf {
     let mut cur = Some(selected);
     for _ in 0..5 {
@@ -668,7 +724,7 @@ pub fn normalize_fm27_dir(selected: &Path) -> PathBuf {
 /// Inspects an FM27 directory for BepInEx 6 (IL2CPP) and `FM27EngineTuner` install state.
 pub fn inspect_fm27_dir(dir: &Path, source: Fm27DetectSource) -> Fm27InstallInfo {
     let has_bepinex = has_bepinex_il2cpp(dir);
-    let plugins_root = dir.join("BepInEx").join("plugins");
+    let plugins_root = bepinex_root(dir).join("plugins");
     let plugin_dir = plugins_root.join(PLUGIN_DIR_NAME);
     let has_mod_installed =
         plugin_dir.join(FILE_CSHARP_DLL).is_file() && plugin_dir.join(FILE_NATIVE_DLL).is_file();
@@ -716,6 +772,7 @@ fn parse_vdf_values(text: &str, target_key: &str) -> Vec<String> {
 }
 
 /// Minimal JSON string value extractor for Epic Games `.item` manifest files (zero extra deps).
+#[cfg(any(target_os = "windows", test))]
 fn parse_json_string_field(text: &str, field: &str) -> Option<String> {
     let needle = format!("\"{field}\"");
     let idx = text.find(&needle)?;
@@ -882,7 +939,12 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
     let mut steam_libs: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "windows")]
     let steam_roots = steam_roots_from_registry();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    let steam_roots = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join("Library/Application Support/Steam"))
+        .into_iter();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let steam_roots: Vec<PathBuf> = Vec::new();
 
     for root in steam_roots {
@@ -923,6 +985,14 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    return discover_windows_fallback();
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn discover_windows_fallback() -> Option<Fm27InstallInfo> {
     let epic_manifests = Path::new(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
     if let Ok(rd) = fs::read_dir(epic_manifests) {
         for entry in rd.flatten() {
@@ -1000,7 +1070,7 @@ pub fn package_mod_zip(
 mod tests {
     use super::*;
     use crate::model::LeverConfig;
-    use crate::pe_exports::synthetic_pe;
+    use crate::pe_exports::{synthetic_macho, synthetic_pe};
     use zip::ZipArchive;
 
     /// Exports of the v2.2.0 hook (scope, no Star).
@@ -1030,6 +1100,69 @@ mod tests {
     }
 
     #[test]
+    fn macos_layout_accepts_fresh_app_and_prefers_launcher_when_present() {
+        let game = std::env::temp_dir().join("fm27_tuner_macos_layout_test");
+        let _ = fs::remove_dir_all(&game);
+        let data = game.join("fm.app/Contents/Resources/Data");
+        fs::create_dir_all(&data).unwrap();
+        assert!(is_valid_fm27_dir_for(&game, true));
+        assert!(!is_valid_fm27_dir_for(&game, false));
+        let info = data.join("app.info");
+        fs::write(&info, "Sports Interactive\nFootball Manager 27\n").unwrap();
+        assert!(is_valid_fm27_dir_for(&game, true));
+        assert_eq!(bepinex_root_for(&game, true), game.join("BepInEx"));
+        let launcher = game.join("FM27-BepInEx");
+        fs::create_dir(&launcher).unwrap();
+        let nested = launcher.join("BepInEx");
+        assert_eq!(bepinex_root_for(&game, true), nested);
+        fs::create_dir_all(nested.join("core")).unwrap();
+        fs::write(nested.join("core/BepInEx.Unity.IL2CPP.dll"), b"MZ").unwrap();
+        assert_eq!(bepinex_root_for(&game, true), nested);
+        assert_eq!(bepinex_root_for(&game, false), game.join("BepInEx"));
+        assert_eq!(
+            display_plugin_rel_dir(&nested.join("plugins/FM27EngineTuner")),
+            "FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/"
+        );
+        assert_eq!(
+            display_plugin_rel_dir(&game.join("BepInEx/plugins/FM27EngineTuner")),
+            "BepInEx/plugins/FM27EngineTuner/"
+        );
+        if cfg!(target_os = "macos") {
+            assert!(has_bepinex_il2cpp(&game));
+            let origin = ModAssetOrigin::External(game.join("source"));
+            let cfg = LeverConfig::balanced().serialize();
+            let out = deploy_to_fm27_folder(&origin, &cfg, &game).unwrap();
+            assert_eq!(out.plugin_dir, nested.join("plugins/FM27EngineTuner"));
+            assert!(crate::app::installed_levers_path(&game).is_file());
+        }
+        for title in ["Football Manager 26", "Football Manager 27 Pre-Game Editor"] {
+            fs::write(&info, title).unwrap();
+            assert!(!is_valid_fm27_dir_for(&game, true));
+        }
+        fs::remove_file(info).unwrap();
+        fs::create_dir(game.join("fm_Data")).unwrap();
+        fs::write(game.join("fm_Data/app.info"), "Football Manager 26").unwrap();
+        assert!(!is_valid_fm27_dir_for(&game, true));
+        let editor = game.join("Football Manager 27 Editor");
+        fs::create_dir_all(editor.join("fm.app")).unwrap();
+        assert!(!is_valid_fm27_dir_for(&editor, true));
+        fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn macho_hook_supports_scope_star_and_heroes() {
+        let required = [HookFeature::MatchScope, HookFeature::StarFlair];
+        let hook = synthetic_macho(&V230_EXPORTS);
+        assert!(missing_hook_features(&hook, &required).is_empty());
+        assert_eq!(missing_hook_features(&synthetic_macho(&V220_EXPORTS), &required), [HookFeature::StarFlair]);
+        let root = make_mock_mod_root("mach_hook");
+        let plugin = root.join("BepInEx/plugins/FM27EngineTuner");
+        fs::write(plugin.join(FILE_NATIVE_DLL), hook).unwrap();
+        assert_eq!(crate::hero_bundle::hook_supports_heroes(&plugin), crate::hero_bundle::HookHeroSupport::Supported);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn embedded_docs_and_optional_plugin_assets_are_valid() {
         assert!(BUNDLED_README_MD.len() > 200);
         assert!(BUNDLED_LICENSE_TXT.len() > 200);
@@ -1053,19 +1186,17 @@ mod tests {
             assert!(cs.len() > 1_000);
             assert!(nat.len() > 10_000);
             assert_eq!(&cs[..2], b"MZ");
+            #[cfg(target_os = "windows")]
             assert_eq!(&nat[..2], b"MZ");
-            let exports = crate::pe_exports::pe_export_names(nat)
-                .expect("bundled fm27_engine_hook.dll must have a readable export table");
-            for name in V230_EXPORTS {
+            #[cfg(target_os = "macos")]
+            assert!(nat.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) || nat.starts_with(&[0xca, 0xfe, 0xba, 0xbe]));
+            let exports = crate::pe_exports::hook_export_names(nat)
+                .expect("bundled native hook must have a readable export table");
+            let panel_exports = ["fm27_panel_read_snapshot", "fm27_panel_apply_op"];
+            for name in V230_EXPORTS.into_iter().chain(panel_exports) {
                 assert!(
                     exports.iter().any(|e| e == name),
-                    "bundled fm27_engine_hook.dll must export {name}: {exports:?}"
-                );
-            }
-            for name in ["fm27_panel_read_snapshot", "fm27_panel_apply_op"] {
-                assert!(
-                    exports.iter().any(|e| e == name),
-                    "bundled fm27_engine_hook.dll must export {name}: {exports:?}"
+                    "bundled {FILE_NATIVE_DLL} must export {name}: {exports:?}"
                 );
             }
             if let Some(panel) = BUNDLED_PANEL_DLL {
@@ -1316,8 +1447,8 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::write(ed.join("fm.exe"), b"").unwrap();
         fs::write(game.join("fm.exe"), b"").unwrap();
-        assert!(!is_valid_fm27_dir(&ed));
-        assert!(is_valid_fm27_dir(&game));
+        assert!(!is_valid_fm27_dir_for(&ed, false));
+        assert!(is_valid_fm27_dir_for(&game, false));
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1386,7 +1517,7 @@ mod tests {
             "Sports Interactive\nFootball Manager 26\n",
         )
         .unwrap();
-        assert!(!is_valid_fm27_dir(&fm26));
+        assert!(!is_valid_fm27_dir_for(&fm26, false));
 
         let fm27 = tmp.join("MyCustomGameDir");
         fs::create_dir_all(fm27.join("fm_Data")).unwrap();
@@ -1396,7 +1527,7 @@ mod tests {
             "Sports Interactive\nFootball Manager 27\n",
         )
         .unwrap();
-        assert!(is_valid_fm27_dir(&fm27));
+        assert!(is_valid_fm27_dir_for(&fm27, false));
 
         fs::write(fm27.join("winhttp.dll"), b"MZ").unwrap();
         assert!(!has_bepinex_il2cpp(&fm27));
@@ -1606,7 +1737,7 @@ mod tests {
         let err2 = deploy_to_fm27_folder_with_sianim(&origin, &cfg, &tmp_preflight, Some(&active_patch), Lang::En).unwrap_err();
         assert!(!err2.to_string().is_empty());
         assert!(!tmp_preflight.join("BepInEx/plugins/FM27EngineTuner/levers.cfg").exists());
-        assert!(!tmp_preflight.join("BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll").exists());
+        assert!(!tmp_preflight.join(REL_NATIVE_DLL).exists());
 
         let _ = fs::remove_dir_all(&tmp_preflight);
         let _ = fs::remove_dir_all(&tmp_game);
@@ -1629,7 +1760,7 @@ mod tests {
         }
         fs::write(tmp_game.join("fm.exe"), b"").unwrap();
         fs::write(own.join("levers.cfg"), b"remap 38 1 0 1 100\n").unwrap();
-        fs::write(own.join("fm27_engine_hook.dll"), b"MZ").unwrap();
+        fs::write(own.join(FILE_NATIVE_DLL), b"MZ").unwrap();
         fs::write(rf_dir.join("realfootball_native.dll.disabled"), b"MZ").unwrap();
         fs::write(other_dir.join("levers.cfg.bak"), b"").unwrap();
         fs::write(disabled_dir.join("realfootball_native.dll"), b"MZ").unwrap();
@@ -1655,6 +1786,11 @@ mod tests {
         fs::remove_file(other_dir.join("LEVERS.CFG")).unwrap();
         fs::remove_file(depth3.join("realfootball27.dll")).unwrap();
         assert!(scan_conflicting_plugins(&plugins).is_empty());
+        fs::write(plugins.join("librealfootball_native.dylib"), b"test").unwrap();
+        fs::write(plugins.join("RealFootball.DYLIB"), b"test").unwrap();
+        let conflicts = scan_conflicting_plugins(&plugins);
+        assert_eq!(conflicts.len(), 2);
+        assert!(conflicts.iter().all(|entry| entry.kind == ConflictKind::RealFootball));
 
         let _ = fs::remove_dir_all(&tmp_game);
     }

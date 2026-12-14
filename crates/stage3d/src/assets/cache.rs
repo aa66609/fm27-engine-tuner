@@ -30,17 +30,23 @@ pub struct BundleStamp {
     pub mtime_nanos: u32,
 }
 
-/// Resolves `%LOCALAPPDATA%/FM27EngineTuner/cache/fm27-3d-v1/assets.bin` with fallback.
+/// Resolves the platform's per-user 3D cache, falling back to the temporary directory.
 pub fn default_cache_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join("Library/Caches"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("FM27EngineTuner");
+    #[cfg(not(target_os = "macos"))]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("FM27EngineTuner")
-        .join("cache")
-        .join("fm27-3d-v1")
-        .join("assets.bin")
+        .unwrap_or_else(std::env::temp_dir)
+        .join("FM27EngineTuner")
+        .join("cache");
+    base.join("fm27-3d-v1").join("assets.bin")
 }
 
 /// Collects deterministic filename/size/mtime stamps for all required FM27 bundles.

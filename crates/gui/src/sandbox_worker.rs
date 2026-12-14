@@ -552,18 +552,18 @@ impl TunerApp {
         );
         let (mut hero_skipped, mut hero_io_started) = (plan.hero_skipped, false);
         if let Some(mode) = plan.start_mode {
-            if let Some(job) = self.ws.hero.plan_set_mode(mode) {
+            if self.run_hero_op(|desk| desk.plan_set_mode(mode), cx) {
                 self.ws.sandbox.what_if.pending_hero = Some(PendingHeroWrite::Mode { mode, next_preset: plan.pending_preset });
-                hero_io_started = true; self.run_hero_op(job, cx);
+                hero_io_started = true;
             } else {
                 self.ws.sandbox.what_if.overrides.hero_mode.get_or_insert(mode);
                 if let Some((_, p)) = plan.pending_preset { self.ws.sandbox.what_if.overrides.hero_preset.get_or_insert(p); }
                 hero_skipped = true;
             }
         } else if let Some((uid, preset)) = plan.start_preset {
-            if let Some(job) = self.ws.hero.plan_set_preset(uid, preset) {
+            if self.run_hero_op(|desk| desk.plan_set_preset(uid, preset), cx) {
                 self.ws.sandbox.what_if.pending_hero = Some(PendingHeroWrite::Preset { uid, preset });
-                hero_io_started = true; self.run_hero_op(job, cx);
+                hero_io_started = true;
             } else {
                 self.ws.sandbox.what_if.overrides.hero_preset.get_or_insert(preset); hero_skipped = true;
             }
@@ -579,9 +579,9 @@ impl TunerApp {
         if let Some(pending) = self.ws.sandbox.what_if.pending_hero.take() {
             match settle_pending_hero_write(pending, &self.ws.hero, &mut self.ws.sandbox) {
                 HeroSettleAction::StartNextPreset { uid, preset } => {
-                    if let Some(job) = self.ws.hero.plan_set_preset(uid, preset) {
+                    if self.run_hero_op(|desk| desk.plan_set_preset(uid, preset), cx) {
                         self.ws.sandbox.what_if.pending_hero = Some(PendingHeroWrite::Preset { uid, preset });
-                        self.run_hero_op(job, cx); return;
+                        return;
                     }
                     self.ws.sandbox.what_if.overrides.hero_preset.get_or_insert(preset);
                     self.ws.sandbox.what_if.expanded = true;

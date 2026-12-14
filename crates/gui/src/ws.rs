@@ -169,6 +169,7 @@ mod tests {
             &valid_bak,
         ));
         assert!(!is_sianim_preflight_ready(&SianimDiskStatus::Vanilla2720, &corrupt_bak));
+        assert!(!is_sianim_preflight_ready(&SianimDiskStatus::CodeSignedReadOnly, &BackupStatus::Absent));
         assert!(!is_sianim_preflight_ready(&SianimDiskStatus::MissingSianim, &BackupStatus::Absent));
         assert!(!is_sianim_preflight_ready(
             &SianimDiskStatus::UnsupportedVersionLocked { observed_sha256: "deadbeef".into() },

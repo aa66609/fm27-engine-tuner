@@ -19,18 +19,30 @@ mod tests_bounds;
 pub use types::*;
 
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Loads cached FM27 3D assets or extracts them read-only from `<fm27_dir>/fm_Data/...`.
-pub fn load_or_extract_fm27_assets(fm27_dir: &Path) -> Result<Fm27Assets3d> {
-    let candidate = fm27_dir.join(FM27_AA_REL_PATH);
-    let aa_dir = if candidate.is_dir() {
-        candidate
-    } else if fm27_dir.join(extract::REQUIRED_BUNDLES[0]).is_file() {
-        fm27_dir.to_path_buf()
+/// Resolves an installation, `fm.app`, or a standalone Addressables directory, preferring native bundles.
+pub fn resolve_aa_dir(fm27_dir: &Path) -> PathBuf {
+    let candidates = if cfg!(target_os = "macos") {
+        [FM27_AA_REL_PATH_MACOS, FM27_AA_BUNDLE_REL_PATH_MACOS, FM27_AA_REL_PATH]
     } else {
-        candidate
+        [FM27_AA_REL_PATH, FM27_AA_REL_PATH_MACOS, FM27_AA_BUNDLE_REL_PATH_MACOS]
     };
+    for relative in candidates {
+        let candidate = fm27_dir.join(relative);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    if fm27_dir.join(extract::REQUIRED_BUNDLES[0]).is_file() {
+        return fm27_dir.to_path_buf();
+    }
+    fm27_dir.join(candidates[0])
+}
+
+/// Loads cached FM27 3D assets or extracts them read-only from Unity Addressables.
+pub fn load_or_extract_fm27_assets(fm27_dir: &Path) -> Result<Fm27Assets3d> {
+    let aa_dir = resolve_aa_dir(fm27_dir);
     let stamps = cache::collect_bundle_stamps(&aa_dir)?;
     let cache_path = cache::default_cache_path();
     if let Some(cached) = cache::load_assets_cache(&cache_path, &stamps)? {

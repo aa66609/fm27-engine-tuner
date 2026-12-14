@@ -66,6 +66,10 @@ pub fn sanitize_filename(name: &str) -> String {
 /// Default persistent storage file: `%APPDATA%\FM27EngineTuner\profiles.json`
 /// (falls back to `<exe_dir>\fm27-engine-tuner-profiles.json`).
 pub fn default_profiles_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = crate::settings::macos_appdata_dir() {
+        return dir.join("profiles.json");
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = PathBuf::from(appdata).join("FM27EngineTuner");
         return dir.join("profiles.json");
@@ -724,7 +728,38 @@ fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
     local_win_secs - WINDOWS_TO_UNIX_EPOCH_SECS as i64
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(unix, target_pointer_width = "64", any(target_os = "macos", target_os = "linux")))]
+fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
+    use std::ffi::{c_char, c_int, c_long};
+
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        tm_gmtoff: c_long,
+        tm_zone: *const c_char,
+    }
+
+    unsafe extern "C" {
+        fn localtime_r(time: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+
+    let Ok(secs) = c_long::try_from(unix_secs) else { return unix_secs as i64 };
+    let mut local = std::mem::MaybeUninit::<Tm>::uninit();
+    if unsafe { localtime_r(&secs, local.as_mut_ptr()) }.is_null() {
+        return secs;
+    }
+    secs.checked_add(unsafe { local.assume_init() }.tm_gmtoff).unwrap_or(secs)
+}
+
+#[cfg(not(any(target_os = "windows", all(target_pointer_width = "64", any(target_os = "macos", target_os = "linux")))))]
 fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
     unix_secs as i64
 }

@@ -1,6 +1,6 @@
 use crate::app::{EditState, OpenModal, TunerApp};
-use crate::hero_desk::HeroModal;
-use crate::hero_file_view::{Completion, ReadJob, WriteJob};
+use crate::hero_desk::{HeroDesk, HeroModal};
+use crate::hero_file_view::{Completion, DeskFile, ReadJob, WriteJob};
 use gpui::{Bounds, Context, Pixels};
 use std::cell::Cell;
 use std::time::SystemTime;
@@ -39,6 +39,7 @@ impl TunerApp {
                 self.hero_expire_transient(cx);
                 if matches!(self.modal, Some(OpenModal::DeployConfirm(_))) {
                     self.ws.hero.refresh_deploy(self.lang);
+                    self.reload_pending_heroes(cx);
                 }
                 self.sandbox_on_hero_settled(cx);
                 if std::mem::take(&mut self.sianim_prompt.pending_hero_trigger)
@@ -56,6 +57,12 @@ impl TunerApp {
     pub(crate) fn reload_heroes(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.ws.hero.begin_reload() {
             self.read_heroes(job, cx);
+        }
+    }
+
+    fn reload_pending_heroes(&mut self, cx: &mut Context<Self>) {
+        if self.ws.hero.file() == &DeskFile::Pending && self.ws.hero.busy().is_none() {
+            self.reload_heroes(cx);
         }
     }
 
@@ -80,7 +87,16 @@ impl TunerApp {
         cx.notify();
     }
 
-    pub(crate) fn run_hero_op(&mut self, job: WriteJob, cx: &mut Context<Self>) {
+    /// Returns true only when the write started, not when a path change triggered a reload.
+    pub(crate) fn run_hero_op(
+        &mut self,
+        plan: impl FnOnce(&mut HeroDesk) -> Option<WriteJob>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(job) = plan(&mut self.ws.hero) else {
+            self.reload_pending_heroes(cx);
+            return false;
+        };
         close_hero_editor(&mut self.editing, &self.active_edit_bounds);
         let lang = self.lang;
         let task = cx.background_executor().spawn(async move {
@@ -98,6 +114,7 @@ impl TunerApp {
         })
         .detach();
         cx.notify();
+        true
     }
 }
 
@@ -107,7 +124,6 @@ mod hero_desk_tests;
 mod tests {
     use super::*;
     use crate::app::EditTarget;
-    use crate::hero_desk::HeroDesk;
     use crate::hero_file_view::Load;
     use fm27_tuner_core::{HeroConfig, HeroFileState, Lang};
     use std::path::Path;

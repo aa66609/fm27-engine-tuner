@@ -4,10 +4,19 @@ use super::mesh_gpu::{COLOR_FORMAT, DEPTH_FORMAT, MSAA_SAMPLES, SkinnedVertex, S
 use super::overlay_geo::OverlayVertex;
 use anyhow::{Result, anyhow};
 
-/// Initializes a hardware DX12/Vulkan `wgpu` device, falling back cleanly to a software adapter.
+/// Requests a high-performance device on the platform backend before trying a fallback adapter.
 pub async fn init_wgpu_device() -> Result<(wgpu::Device, wgpu::Queue)> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    #[cfg(target_os = "macos")]
+    let backend_name = {
+        desc.backends = wgpu::Backends::METAL;
+        "Metal"
+    };
+    #[cfg(not(target_os = "macos"))]
+    let backend_name = {
+        desc.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        "DX12/Vulkan"
+    };
     let instance = wgpu::Instance::new(desc);
 
     let adapter = match instance
@@ -26,7 +35,7 @@ pub async fn init_wgpu_device() -> Result<(wgpu::Device, wgpu::Queue)> {
                 force_fallback_adapter: true,
             })
             .await
-            .map_err(|e| anyhow!("no DX12/Vulkan HW or software wgpu adapter found: {e}"))?,
+            .map_err(|e| anyhow!("no {backend_name} hardware or fallback wgpu adapter found: {e}"))?,
     };
 
     let (device, queue) = adapter

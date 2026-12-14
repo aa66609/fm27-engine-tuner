@@ -1304,6 +1304,8 @@ pub fn incompatible_hook_message(lang: Lang, at: HookRefusal, missing: &[HookFea
         (HookRefusal::DeployOldSource, Lang::Ko) => format!("levers.cfg를 저장하지 않았습니다: 선택한 Mod 소스의 {plugin}(fm27_engine_hook.dll)이 '{feat}' 기능을 지원하지 않는 구버전입니다. 새 Mod 소스나 내장 버전으로 바꾼 뒤 다시 '{apply}'을 실행하세요."),
         (HookRefusal::DeployOldSource, Lang::Ja) => format!("levers.cfg は書き込まれませんでした：選択した Mod ソース内の{plugin}（fm27_engine_hook.dll）が「{feat}」未対応の旧版です。新しい Mod ソースまたは同梱版に切り替えてから再度「{apply}」を実行してください。"),
     }
+    .replace("fm27_engine_hook.dll", crate::packager::FILE_NATIVE_DLL)
+    .replace("scripts/build-release.ps1", crate::packager::RELEASE_SCRIPT)
 }
 
 /// Semantic tone for v2.3 attribute cap-tier, headroom, and red-line guardrail badges.
@@ -2290,7 +2292,7 @@ mod tests {
         for lang in Lang::ALL {
             for at in at_all {
                 let star = incompatible_hook_message(lang, at, &[HookFeature::StarFlair]);
-                assert!(star.contains("fm27_engine_hook.dll"), "{lang:?} {at:?}: {star}");
+                assert!(star.contains(crate::packager::FILE_NATIVE_DLL), "{lang:?} {at:?}: {star}");
                 assert!(star.contains(hook_feature_label(HookFeature::StarFlair, lang)));
                 assert!(!star.contains(hook_feature_label(HookFeature::MatchScope, lang)));
                 let msg = incompatible_hook_message(lang, at, &both);

@@ -173,11 +173,11 @@ pub struct VtableTarget {
     pub exec_sections_found: usize,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", test))]
 impl VtableTarget {
     /// Combines the resolved `vtable[20]` slot with the prologue-validated `vtable[1]` watched-flag
     /// getter (`(fn_addr, flag_offset)`), or `None` when the getter failed validation.
-    fn from_slot_and_watched_getter(
+    pub(crate) fn from_slot_and_watched_getter(
         t: VtableSlotTarget,
         watched_getter: Option<(usize, u32)>,
         vtable1_external_hook: Option<String>,

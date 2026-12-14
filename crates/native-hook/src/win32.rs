@@ -375,9 +375,17 @@ pub fn format_external_module(addr: usize, path: Option<&str>) -> String {
     }
 }
 
-/// Returns `true` if `path`'s trailing filename matches `realfootball_native.dll` (case-insensitive).
+#[cfg(windows)]
+pub fn is_conflicting_module_loaded() -> bool {
+    is_module_loaded(CONFLICTING_NATIVE_DLL_W)
+}
+
+/// Matches the exact Windows or macOS native module basename, ignoring ASCII case.
 pub fn is_conflicting_module_path(path: &str) -> bool {
-    extract_module_filename(path).eq_ignore_ascii_case(CONFLICTING_NATIVE_DLL_NAME)
+    let name = extract_module_filename(path);
+    [CONFLICTING_NATIVE_DLL_NAME, "realfootball_native.dylib", "librealfootball_native.dylib"]
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
 #[cfg(test)]
@@ -456,6 +464,9 @@ mod tests {
     fn is_conflicting_module_path_matches_case_insensitively_on_filename_only() {
         assert!(is_conflicting_module_path("realfootball_native.dll"));
         assert!(is_conflicting_module_path("REALFOOTBALL_NATIVE.DLL"));
+        assert!(is_conflicting_module_path("/mods/RealFootball_Native.dylib"));
+        assert!(is_conflicting_module_path("/mods/libREALFOOTBALL_NATIVE.DYLIB"));
+        assert!(!is_conflicting_module_path("/mods/librealfootball_native.dylib.bak"));
         assert!(is_conflicting_module_path(
             r"C:\SteamLibrary\Football Manager 27\BepInEx\plugins\RealFootball_Native.dll"
         ));

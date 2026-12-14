@@ -2,7 +2,7 @@
 
 [English](../README.md) · [繁體中文](README.zh-TW.md) · **简体中文** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-面向 Football Manager 27（FM 27.2.0+）的桌面端比赛引擎调校工作台（`fm27-engine-tuner.exe`）与 BepInEx 6 插件套件（`FM27EngineTuner.dll`、可选日常界面扩展 `FM27EngineTuner.Panel.dll` 与原生**引擎插件** `fm27_engine_hook.dll`）。这套工具覆盖属性曲线与跨属性混合规则、**明星加成**、**英雄模式**、游戏内**英雄面板**，以及 v2.3 新增的 **1vN 分歧沙盒**、**官方 `sianim` 动作库**与可选**动作文件补丁**安全体系：写它的初衷很直接——原版 FM27 把技术和精神属性压得太扁，踢到后面往往变成纯拼双速和弹跳，而顶级球星的球场创造力也难以真正拉开差距。通过 Rust + GPUI 五工作区桌面工作台，你可以直观查看每项属性进入比赛后的真实换算，微调曲线、混合规则与分级**明星加成**，在桌面端或游戏内**英雄面板**中配置**英雄模式**名单，在 **3D 自由舞台**中实时对比原版与调参的 1vN 动作分歧并只读预览官方 86 骨动作库；点击“**应用至 FM27**”或保存英雄名单后，无需重启游戏即可热重载生效。
+FM27 Engine Tuner 是面向 Football Manager 27（FM 27.2.0+）的比赛引擎调校工作台和 BepInEx 6 插件套件，支持 **Windows x64** 和 **macOS（Apple Silicon，v2.3+）**。这套工具覆盖属性曲线与跨属性混合规则、**明星加成**、**英雄模式**、游戏内**英雄面板**，以及 v2.3 新增的 **1vN 分歧沙盒**、**官方 `sianim` 动作库**与可选**动作文件补丁**安全体系：写它的初衷很直接——原版 FM27 把技术和精神属性压得太扁，踢到后面往往变成纯拼双速和弹跳，而顶级球星的球场创造力也难以真正拉开差距。通过 Rust + GPUI 五工作区桌面工作台，你可以直观查看每项属性进入比赛后的真实换算，微调曲线、混合规则与分级**明星加成**，在桌面端或游戏内**英雄面板**中配置**英雄模式**名单，在 **3D 自由舞台**中实时对比原版与调参的 1vN 动作分歧并只读预览官方 86 骨动作库；点击“**应用至 FM27**”或保存英雄名单后，无需重启游戏即可热重载生效。
 
 ![FM27 Engine Tuner 查看 #38 技术（均衡实战）](../assets/docs/gui-technical-zh-tw.png)
 *在“均衡实战（Balanced）”预设下查看 `#38 技术`：左侧是 54 项可调属性，中间是原版与调校后的实时曲线和融合滑块，右侧整理了这项属性在比赛里的实际触发方式。*
@@ -241,7 +241,7 @@ flowchart LR
 
 ## 桌面工作台与核心特性
 
-桌面程序（`fm27-engine-tuner.exe`）与游戏内原生**引擎插件**（`fm27_engine_hook.dll`）共用同一份纯 Rust 核心（`fm27-tuner-core`），沙盒模拟器（`fm27-sandbox`）直接复用同一套属性与星级/英雄换算规则，工作台里预览的曲线、门槛、目标值与 1vN 沙盒推演保持一致。整个仓库全部从零手写（Rust + 精简 C#），不打包任何第三方闭源组件。
+在 Windows 和 macOS 上，桌面程序与游戏内原生**引擎插件**共用同一份纯 Rust 核心（`fm27-tuner-core`），沙盒模拟器（`fm27-sandbox`）直接复用同一套属性与星级/英雄换算规则，工作台里预览的曲线、门槛、目标值与 1vN 沙盒推演保持一致。整个仓库全部从零手写（Rust + 精简 C#），不打包任何第三方闭源组件。
 
 - **全局顶部五标签导航与前后对照**：桌面端通过全局顶部导航栏在**属性**（`Ctrl+1`）、**明星**（明星加成，`Ctrl+2`）、**英雄**（英雄模式，`Ctrl+3`）、**沙盒**（1vN 分歧沙盒，`Ctrl+4`）与**动作库**（官方 `sianim` 动作库，`Ctrl+5`）五个工作区之间一键切换，顶栏实时显示各工作区状态点与计数徽标；属性/明星/英雄工作区同时配备**前后对照**视图，可在应用前直观对比同一名球员生效前后的推算变化。
 - **四套原创 FM 27.2.0 属性预设（不内置任何第三方 Mod 预设）**：`均衡实战（Balanced）`把技术、视野与镇定和精神对齐到同一条线性尺度（`10 → 25`、`12 → 30`、`16 → 40`、`18 → 45`、`20 → 50`），搭配 13 条权重和为 `1.000` 的跨属性融合规则；`温和 50%（Gentle 50%）`把调整幅度减半并将换算下限锁定在 `>= -27`；`还原双速（Vanilla Pace）`不动双速；`原版关闭（Mod Off）`清空 `levers.cfg` 的属性调校规则。
@@ -255,7 +255,7 @@ flowchart LR
 - **协调式 DLL 原子应用与主动共存冲突扫描**：点击“**应用至 FM27**”会自动识别 Steam、Epic、Xbox / PC Game Pass 与本地磁盘上的 FM27 目录（自动跳过 Pre-Game Editor），并主动扫描 `<FM27_GAME_DIR>\BepInEx\plugins\` 中是否存在 `realfootball_native.dll` 或其他会冲突的 `levers` 插件——若发现冲突，会在确认窗口展示醒目的警告卡片（不影响本次应用）与一键打开 `plugins` 文件夹按钮。插件将安装到独立的 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`，对插件 DLL（`FM27EngineTuner.dll`、`fm27_engine_hook.dll` 与可选的 `FM27EngineTuner.Panel.dll`）执行协调式原子安装与更新，任意一步失败都会自动回滚以防止新旧版本混装；若 FM27 正在运行且已有兼容的 DLL 被锁定，仍会正常更新并热重载 `levers.cfg`；若 `levers.cfg` 格式有误，会在触碰任何 DLL 之前直接拦截；此外，应用 `levers.cfg` 绝不会覆盖 `heroes.cfg`，部署时未勾选“同时应用游戏动作文件补丁”也不会修改 `shared\data\sianim\`。
 - **热重载、AI 角色隔离与运行时安全保护**：原生引擎插件持续监听 `levers.cfg` 与 `heroes.cfg` 的时间戳（并在游戏内**英雄面板**保存后立即重载），格式错误或写入未完成的文件会被忽略并沿用上一份有效配置。属性曲线只在开球前应用，会在下一场比赛生效；**明星加成**与**英雄模式**请避免在比赛进行中改动。改写内存前会校验属性块布局、将全部 89 种持球／无球 AI 角色适性评估隔离到原版 `1–100` 快照，并检查挂钩点是否已被其他插件占用。针对 `realfootball_native.dll`，插件会在启动时、安装挂钩前和运行期间执行三道共存检查——一旦检测到冲突或版本结构变动，便自动安全停用并在日志输出明确 `[ERROR]`，避免静默双重换算或闪退。*（自定义 `#55 领导力` 只作用于场内实时读取，开赛前缓存的领导力档位维持原版。）*
 - **54 项属性、17 条白话公式与 16 条词条说明**：位置熟练度槽位锁定不可改，其余 54 项属性均显示 FM 27.2.0 上限分级徽章、边界警告、实时曲线、稳定与掷骰占比、17 条白话比赛公式与悬停词条说明。
-- **五种语言与自动识别系统语言**：内置 **简体中文**、**繁體中文**、**English**、**한국어**、**日本語**。首次启动自动读取 Windows 显示语言，语言菜单顶部也提供“跟随系统 (Auto)”。
+- **五种语言与自动识别系统语言**：内置 **简体中文**、**繁體中文**、**English**、**한국어**、**日本語**。首次启动自动读取 Windows 显示语言或 macOS 系统语言，语言菜单顶部也提供“跟随系统 (Auto)”。
 - **界面缩放与窗口自适应**：点击右下角状态栏的 **`Aa 100%`**（或按 **`Ctrl +` / `Ctrl −` / `Ctrl 0`**、**`Ctrl + 滚轮`**）即可在 `90%–150%` 间调整界面缩放，或开关“随窗口自动放大”。缩放按逻辑窗口像素计算，不与 Windows DPI 叠加，并以 `1200 × 740` 最小画布保底防止小窗口挤坏排版；窗口拉大后会自动恢复你的目标比例。
 
 ![FM27 Engine Tuner 右下角界面缩放面板](../assets/docs/gui-zoom-popover-zh-tw.png)
@@ -265,21 +265,34 @@ flowchart LR
 
 ## 安装与验证是否生效
 
+### macOS（Apple Silicon，v2.3+）
+
+原生 GPUI 工作台使用 Metal 渲染 3D 沙盒，读取 FM27 的 `StandaloneOSX` 动作资源。原生引擎插件 `libfm27_engine_hook.dylib` 完整支持 v2.3 的**开赛前明星闸门**、**赛中明星加成与英雄模式**，以及 **Option C 引擎级 AI 角色隔离**。
+
+在 macOS 上，**动作库**和 **1vN 沙盒**会直接以只读模式从 `fm.app` 加载动作。由于 Apple 代码签名保护应用程序包，修改磁盘上的 `sianim` 文件和运行导出 ZIP 中的 `.ps1` 补丁脚本都**仅支持 Windows**。
+
+1. 先安装 macOS 版 BepInEx 6（IL2CPP，arm64）。工作台会自动搜索 Steam 游戏库；手动指定时，请选择**包含** `fm.app` 的游戏文件夹，而不是 `fm.app` 本身。
+2. 下载 `fm27-engine-tuner-macos-arm64`，在终端中切换到下载目录，依次执行 `chmod +x fm27-engine-tuner-macos-arm64` 和 `./fm27-engine-tuner-macos-arm64`。选好预设后点击“**应用至 FM27**”。
+   如果 macOS 阻止启动，请先对照 `SHA256SUMS-macos.txt` 校验下载的文件，确认无误后再运行 `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64` 并重新启动程序。
+3. 如需手动安装，将 `FM27EngineTuner-v2.3.0-macos-arm64.zip` 解压到 `<FM27_GAME_DIR>/FM27-BepInEx/`；如果 BepInEx 直接安装在游戏根目录，就解压到 `<FM27_GAME_DIR>/`。压缩包已包含 `BepInEx/plugins/FM27EngineTuner/`。通过 BepInEx 启动 FM27，再查看插件文件夹中的 `FM27EngineTuner.log`。Mac 版不含游戏内英雄面板。
+
+### Windows x64
+
 开始前请先在 `<FM27_GAME_DIR>` 安装 **BepInEx 6 (IL2CPP x64)**。如果之前在 `BepInEx\plugins\` 下安装过其他修改比赛引擎的 Mod，建议先删除以免互相冲突。
 
-### 使用桌面工作台（推荐）
+#### 使用桌面工作台（推荐）
 
 1. 运行 **`fm27-engine-tuner.exe`**，在**属性**工作区（`Ctrl+1`）选择内置预设（均衡实战 / 温和 50% / 还原双速 / 原版关闭）或自行微调曲线与混合比例，并视需要在**明星**工作区（`Ctrl+2`）完成配置；也可切换到**沙盒**（`Ctrl+4`）验证 1vN 分歧效果或在**动作库**（`Ctrl+5`）只读浏览官方动作与挑选可选隐藏动作。
 2. 点击“**应用至 FM27**”。确认窗口会自动扫描 `BepInEx\plugins\`。若发现 `realfootball_native.dll` 或其他冲突的 `levers` 插件，请用警告卡上的按钮打开文件夹，先移除冲突插件再继续。工作台会自动安装或更新插件 DLL（含可选的 `FM27EngineTuner.Panel.dll`）并写入 `levers.cfg`（英雄模式的配置独立保存在 `heroes.cfg`，互不覆盖）；如需将沙盒中配置的 `schemas/*.json` 或隐藏动作解封写入游戏，请在确认窗口中手动勾选“同时应用游戏动作文件补丁”（需先关闭 FM27 以防文件被锁定，首次写入会自动创建永不覆盖的原版备份）。插件目录安装完毕后，也可在**英雄**工作区（`Ctrl+3`）直接配置 `heroes.cfg`。
 3. 首次安装或更新被锁定的 DLL 后，启动（或重启）一次 FM27 让 BepInEx 加载 `FM27EngineTuner.dll`、`FM27EngineTuner.Panel.dll` 与 `fm27_engine_hook.dll`。之后只要在工作台修改配置并再次点击“**应用至 FM27**”，或在桌面端**英雄**工作区 / 游戏内日常界面**英雄面板**修改名单，插件就会自动热重载，无需重启 FM27。
 
-### 使用独立压缩包
+#### 使用独立压缩包
 
 将 **`FM27EngineTuner-v2.3.0-win64.zip`** 解压到 `<FM27_GAME_DIR>`，确认文件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`。`levers.cfg` 与可选的 `heroes.cfg` 均可用文本编辑器直接修改，清空或删除对应文件即可关闭相应功能；也可以直接在游戏内日常界面通过**英雄面板**管理英雄模式。
 
 ### 查看 `FM27EngineTuner.log` 确认状态
 
-踢完一场比赛后，打开 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM27EngineTuner.log`，正常运行时可以看到以下日志：
+踢完一场比赛后，打开插件文件夹中的 `FM27EngineTuner.log`，正常运行时可以看到以下日志：
 
 - `Hook installed`：游戏启动时开赛前挂钩加载成功，开赛前明星闸门与 `levers.cfg` 热重载监听已开启。
 - `In-match pressing hook installed` / `In-match commentary fallback hook installed`：赛中压迫主线与解说备援双挂钩加载成功，可供明星加成“突破上限”模式与英雄模式使用。
@@ -347,7 +360,7 @@ fm27-engine-tuner/
 │   └── README.ja.md                   # 日文
 ├── crates/
 │   ├── core/                          # fm27-tuner-core：解析器、模拟器、4 套属性预设、明星加成、英雄模式与面板多语言（纯 std）
-│   ├── native-hook/                   # fm27-engine-hook（cdylib -> fm27_engine_hook.dll）
+│   ├── native-hook/                   # fm27-engine-hook（fm27_engine_hook.dll / libfm27_engine_hook.dylib）
 │   ├── sandbox/                       # fm27-sandbox：sianim 只读解析、86 骨姿态解算、1vN 分歧模拟与蒙特卡洛、SHA-256 补丁与备份还原
 │   ├── stage3d/                       # fm27-stage3d：本地 FM27 模型提取与 86 骨 3D 渲染（wgpu）
 │   └── gui/                           # fm27-engine-tuner（GPUI 五工作区桌面工作台、自由舞台与协调式应用器）
@@ -358,13 +371,22 @@ fm27-engine-tuner/
 │   └── icons/                         # Windows 应用图标（app.ico / app.rc）
 ├── scripts/
 │   ├── build-panel.ps1                # 可选英雄面板 DLL 编译辅助脚本（自动检测本地 FM27 Interop 程序集）
-│   └── build-release.ps1              # Release 构建、ZIP 打包与 SHA-256 生成脚本
+│   ├── build-release.ps1              # Windows 构建、ZIP 打包与 SHA-256 校验和
+│   └── build-release-macos.sh         # Apple Silicon 构建、ZIP 打包与 SHA-256 校验和
 └── .github/
     └── workflows/
         └── release.yml                # GitHub Actions CI 与发布流程
 ```
 
 ## 本地数据路径
+
+**macOS**
+
+- `~/Library/Application Support/FM27EngineTuner/`：`profiles.json`、`settings.json` 和 `sandbox.json`
+- `~/Library/Caches/FM27EngineTuner/`：3D 资源缓存
+- `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`：加载器、引擎插件、配置文件和日志。如果没有 `FM27-BepInEx/` 文件夹，路径中就省略这一层。
+
+**Windows**
 
 - 个人保存方案：`%APPDATA%\FM27EngineTuner\profiles.json`
 - 语言与界面缩放偏好：`%APPDATA%\FM27EngineTuner\settings.json`
@@ -375,7 +397,13 @@ fm27-engine-tuner/
 
 ## 从源码构建
 
-需要 Windows x64 环境：
+### macOS（Apple Silicon）
+
+安装带 Metal 工具链的 Xcode、稳定版 Rust、.NET 8 SDK 和 Python 3。在项目根目录执行 `./scripts/build-release-macos.sh [VERSION]`。省略 `VERSION` 时使用 GUI 包的版本号。脚本会运行内嵌插件测试，并将可执行文件、插件 ZIP 和 `SHA256SUMS-macos.txt` 输出到 `dist/`。
+
+### Windows x64
+
+需要以下工具：
 - **Rust** 1.88+（Edition 2024，`x86_64-pc-windows-msvc`）
 - **Windows 10/11 SDK**（含 `rc.exe`，用于编译 `assets/icons/app.ico`）
 - **.NET 6+ SDK**（推荐 `.NET 8 SDK`），用于编译 `plugin/FM27EngineTuner.Plugin.csproj` 与 `plugin-panel/FM27EngineTuner.Panel.csproj`

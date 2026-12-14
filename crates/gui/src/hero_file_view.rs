@@ -13,8 +13,7 @@ pub const CREATE_MODE: HeroMode = HeroMode::Observe;
 pub const HERO_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn heroes_path(game_dir: &Path) -> PathBuf {
-    game_dir
-        .join("BepInEx")
+    crate::packager::bepinex_root(game_dir)
         .join("plugins")
         .join(PLUGIN_DIR_NAME)
         .join(HEROES_CFG_FILE_NAME)

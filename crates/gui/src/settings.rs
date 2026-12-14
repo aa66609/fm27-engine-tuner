@@ -52,7 +52,18 @@ impl Default for AppSettings {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.to_string_lossy().trim().is_empty())
+        .map(|home| PathBuf::from(home).join("Library/Application Support/FM27EngineTuner"))
+}
+
 fn default_appdata_file(appdata_name: &str, fallback_name: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = macos_appdata_dir() {
+        return dir.join(appdata_name);
+    }
     if let Ok(appdata) = std::env::var("APPDATA") && !appdata.trim().is_empty() {
         return PathBuf::from(appdata).join("FM27EngineTuner").join(appdata_name);
     }
@@ -314,16 +325,48 @@ pub fn detect_system_locale_tag() -> Option<String> {
     (end > 0).then(|| String::from_utf16_lossy(&slice[..end]))
 }
 
+#[cfg(any(test, not(target_os = "windows")))]
+fn is_neutral_locale_env(value: &str) -> bool {
+    let value = value.trim();
+    ["", "C", "POSIX", "UTF-8", "UTF8", "C.UTF-8", "C.utf8"]
+        .iter().any(|neutral| value.eq_ignore_ascii_case(neutral))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_apple_languages_output(output: &str) -> Option<&str> {
+    let list = output.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let tag = list.split(',').next()?.trim().trim_matches('"');
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next()?;
+    let valid = (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+    (valid && !is_neutral_locale_env(tag)).then_some(tag)
+}
+
+#[cfg(target_os = "macos")]
+fn apple_default(key: &str) -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", key]).output().ok()?;
+    if !output.status.success() { return None; }
+    Some(String::from_utf8(output.stdout).ok()?.trim().to_owned())
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn detect_system_locale_tag() -> Option<String> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
+            if !is_neutral_locale_env(trimmed) {
                 return Some(trimmed.to_string());
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        return apple_default("AppleLanguages")
+            .as_deref().and_then(parse_apple_languages_output).map(str::to_owned)
+            .or_else(|| apple_default("AppleLocale").filter(|tag| !is_neutral_locale_env(tag)));
+    }
+    #[cfg(not(target_os = "macos"))]
     None
 }
 
@@ -352,6 +395,27 @@ pub fn window_title_for_lang(lang: Lang) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_neutral_and_encoding_only_locale_values() {
+        for value in ["", " c ", "PoSiX", "UTF-8", "utf8", "C.UTF-8", "c.utf8"] {
+            assert!(is_neutral_locale_env(value), "{value}");
+        }
+        for value in ["en_US.UTF-8", "zh-Hant-TW", "ja_JP", "ko-KR"] {
+            assert!(!is_neutral_locale_env(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn apple_languages_uses_first_quoted_or_unquoted_tag() {
+        for tag in ["zh-Hant-TW", "zh-Hans-CN", "ja-JP", "ko-KR", "en-US", "fr"] {
+            assert_eq!(parse_apple_languages_output(&format!("(\n    \"{tag}\",\n    en\n)\n")), Some(tag));
+            assert_eq!(parse_apple_languages_output(&format!("({tag}, ja)")), Some(tag));
+        }
+        for output in ["", "()", "(\n)", "(\"\")", "(not a tag)", "invalid"] {
+            assert_eq!(parse_apple_languages_output(output), None);
+        }
+    }
 
     #[test]
     fn maps_all_locale_variants_accurately() {

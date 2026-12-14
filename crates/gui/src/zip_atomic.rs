@@ -91,7 +91,7 @@ fn verify(file: File, expected: usize) -> Result<u64> {
     );
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
-        if entry.name().ends_with(".dll") && entry.size() == 0 {
+        if entry.size() == 0 && [".dll", ".dylib", ".so"].iter().any(|ext| entry.name().ends_with(ext)) {
             bail!("Verification failed: packaged {} is 0 bytes", entry.name());
         }
     }

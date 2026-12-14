@@ -56,8 +56,17 @@ impl Lang {
         }
     }
 
-    /// Native Windows UI font matched to each script.
+    /// Native UI font matched to each script.
     pub fn font(self) -> &'static str {
+        #[cfg(target_os = "macos")]
+        match self {
+            Lang::ZhTw => "PingFang TC",
+            Lang::ZhCn => "PingFang SC",
+            Lang::En => ".SystemUIFont",
+            Lang::Ko => "Apple SD Gothic Neo",
+            Lang::Ja => "Hiragino Sans",
+        }
+        #[cfg(not(target_os = "macos"))]
         match self {
             Lang::ZhTw => "Microsoft JhengHei UI",
             Lang::ZhCn => "Microsoft YaHei UI",

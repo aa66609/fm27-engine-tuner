@@ -2218,7 +2218,7 @@ impl TunerApp {
         let plugins_dir = self
             .fm27_info
             .as_ref()
-            .map(|i| i.path.join("BepInEx").join("plugins"));
+            .map(|i| crate::packager::bepinex_root(&i.path).join("plugins"));
         let (deploy_warnings, warning_rows) = self.deploy_warnings();
         let deploy_notices = self.config.validate_lang(self.lang).notices;
         let watched_only = pending_scope == MatchScope::WatchedOnly;
@@ -2442,7 +2442,7 @@ impl TunerApp {
                                             "Note: source-only dev build (Match Plugin DLLs not embedded) — Apply to FM27 writes levers.cfg only. Build with scripts/build-release.ps1 (--features bundle-plugin) for a full standalone build.",
                                             "참고: 소스 개발 빌드(매치 플러그인 DLL 미포함)이므로 levers.cfg만 적용됩니다. 전체 버전은 scripts/build-release.ps1(--features bundle-plugin)로 빌드하세요.",
                                             "注記：ソース開発ビルド（試合プラグイン DLL 未同梱）のため levers.cfg のみ配置します。完全版は scripts/build-release.ps1（--features bundle-plugin）でビルドしてください。",
-                                        )),
+                                        ).replace("scripts/build-release.ps1", crate::packager::RELEASE_SCRIPT)),
                                 )
                             })
                             .children(self.render_deploy_files(cx))
