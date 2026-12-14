@@ -13,6 +13,7 @@ bundle-plugin = []
 
 [dependencies]
 fm27-tuner-core = { path = "../core" }
+fm27-sandbox = { path = "../sandbox" }
 gpui = "0.2.2"
 zip = { version = "7.3.0", default-features = false, features = ["deflate"] }
 rfd = "0.15"

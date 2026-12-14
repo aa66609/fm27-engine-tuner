@@ -216,7 +216,7 @@ impl TunerApp {
                     .flex_col()
                     .gap(u(1.))
                     .child(self.render_star_row_label(field))
-                    .child(div().text_size(u(10.5)).line_height(u(14.)).text_color(c(tok::SUBTLE)).child(hint)),
+                    .child(div().text_size(u(10.5)).line_height(u(14.)).text_color(c(tok::MUTED)).child(hint)),
             )
             .children(TIERS.into_iter().map(|tier| {
                 let cell = CellRef { tier, field };
@@ -259,7 +259,7 @@ impl TunerApp {
                     .whitespace_nowrap()
                     .child(field_label(field, self.lang)),
             )
-            .child(div().font_family(FONT_MONO).text_size(u(10.)).text_color(c(tok::SUBTLE)).child(range))
+            .child(div().font_family(FONT_MONO).text_size(u(10.)).text_color(c(tok::MUTED)).child(range))
     }
 
     fn render_star_cell(&self, cell: CellRef, cx: &mut Context<Self>) -> AnyElement {

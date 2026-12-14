@@ -1,6 +1,11 @@
 use crate::i18n::Lang;
 use crate::ui_scale::{DEFAULT_UI_ZOOM, clamp_ui_zoom};
 use anyhow::{Context, Result};
+use fm27_sandbox::patch::{
+    HIDDEN_PATCH_SPECS, PassSkillTarget, SCHEMA_FEATURE_COUNT, SchemaOverride, SianimPatchConfig,
+    SkillsLongMode, format_json_float,
+};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,25 +18,17 @@ pub enum LangPref {
 
 impl LangPref {
     pub fn code(self) -> &'static str {
-        match self {
-            LangPref::Auto => "auto",
-            LangPref::Fixed(lang) => lang.code(),
-        }
+        match self { LangPref::Auto => "auto", LangPref::Fixed(lang) => lang.code() }
     }
 
     pub fn from_code(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
-        if trimmed.eq_ignore_ascii_case("auto") {
-            return Some(LangPref::Auto);
-        }
-        Lang::from_code(trimmed).map(LangPref::Fixed)
+        if trimmed.eq_ignore_ascii_case("auto") { Some(LangPref::Auto) }
+        else { Lang::from_code(trimmed).map(LangPref::Fixed) }
     }
 
     pub fn resolve(self) -> Lang {
-        match self {
-            LangPref::Auto => detect_system_lang(),
-            LangPref::Fixed(lang) => lang,
-        }
+        match self { LangPref::Auto => detect_system_lang(), LangPref::Fixed(lang) => lang }
     }
 }
 
@@ -45,112 +42,91 @@ pub struct AppSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self {
-            lang_pref: LangPref::Auto,
-            ui_zoom: DEFAULT_UI_ZOOM,
-            auto_scale: true,
-        }
+        Self { lang_pref: LangPref::Auto, ui_zoom: DEFAULT_UI_ZOOM, auto_scale: true }
     }
 }
 
-/// Default settings storage path: `%APPDATA%\FM27EngineTuner\settings.json`
-/// (falls back to `<exe_dir>\fm27-engine-tuner-settings.json`).
-pub fn default_settings_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata)
-                .join("FM27EngineTuner")
-                .join("settings.json");
-        }
+fn default_appdata_file(appdata_name: &str, fallback_name: &str) -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") && !appdata.trim().is_empty() {
+        return PathBuf::from(appdata).join("FM27EngineTuner").join(appdata_name);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("fm27-engine-tuner-settings.json");
-        }
+    if let Ok(exe) = std::env::current_exe() && let Some(dir) = exe.parent() {
+        return dir.join(fallback_name);
     }
-    PathBuf::from("fm27-engine-tuner-settings.json")
+    PathBuf::from(fallback_name)
 }
 
-/// Loads `AppSettings` from `path`, defaulting to `LangPref::Auto` if missing or invalid.
-pub fn load_settings_from_path(path: &Path) -> AppSettings {
-    let Ok(text) = fs::read_to_string(path) else {
-        return AppSettings::default();
-    };
-    parse_settings_json(&text)
-}
-
-/// Atomically persists `AppSettings` as clean JSON (`lang`, `ui_zoom`, `auto_scale`).
-pub fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("Failed to create settings directory: {}", parent.display())
-            })?;
-        }
+fn write_atomic_json(path: &Path, json: &str, kind: &str) -> Result<()> {
+    if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent).with_context(|| format!("Failed to create {kind} directory: {}", parent.display()))?;
     }
-    let json = serialize_settings_json(settings);
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json.as_bytes()).with_context(|| {
-        format!(
-            "Failed to write temporary settings file: {}",
-            tmp.display()
-        )
-    })?;
+    fs::write(&tmp, json.as_bytes()).with_context(|| format!("Failed to write temporary {kind} file: {}", tmp.display()))?;
     if fs::rename(&tmp, path).is_err() {
-        fs::write(path, json.as_bytes())
-            .with_context(|| format!("Failed to write settings file: {}", path.display()))?;
+        fs::write(path, json.as_bytes()).with_context(|| format!("Failed to write {kind} file: {}", path.display()))?;
         let _ = fs::remove_file(&tmp);
     }
     Ok(())
 }
 
-pub fn serialize_settings_json(settings: &AppSettings) -> String {
-    let zoom = clamp_ui_zoom(settings.ui_zoom);
-    let auto_str = if settings.auto_scale { "true" } else { "false" };
+/// Default settings storage path: `%APPDATA%\FM27EngineTuner\settings.json`.
+pub fn default_settings_path() -> PathBuf { default_appdata_file("settings.json", "fm27-engine-tuner-settings.json") }
+
+/// Default sandbox patch draft path: `%APPDATA%\FM27EngineTuner\sandbox.json`.
+pub fn default_sandbox_path() -> PathBuf { default_appdata_file("sandbox.json", "fm27-engine-tuner-sandbox.json") }
+
+/// Loads `AppSettings` from `path`, defaulting to `LangPref::Auto` if missing or invalid.
+pub fn load_settings_from_path(path: &Path) -> AppSettings {
+    fs::read_to_string(path).map_or_else(|_| AppSettings::default(), |t| parse_settings_json(&t))
+}
+
+/// Atomically persists `AppSettings` as clean JSON (`lang`, `ui_zoom`, `auto_scale`).
+pub fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<()> {
+    write_atomic_json(path, &serialize_settings_json(settings), "settings")
+}
+
+/// Loads persisted `SianimPatchConfig` from `sandbox.json`, defaulting cleanly if absent or invalid.
+pub fn load_sandbox_patch_from_path(path: &Path) -> SianimPatchConfig {
+    fs::read_to_string(path).map_or_else(|_| SianimPatchConfig::default(), |t| parse_sandbox_patch_json(&t))
+}
+
+/// Atomically persists `SianimPatchConfig` to `sandbox.json` without touching `settings.json`.
+pub fn save_sandbox_patch_to_path(path: &Path, cfg: &SianimPatchConfig) -> Result<()> {
+    write_atomic_json(path, &serialize_sandbox_patch_json(cfg), "sandbox")
+}
+
+fn serialize_schema_override_json(ov: &SchemaOverride) -> String {
+    let opt = |v: Option<f64>| v.filter(|n| n.is_finite()).map_or_else(|| "null".to_string(), format_json_float);
+    let mut body = format!("    \"fallback_cost_threshold\": {},\n    \"root_pos_dir_weight\": {}", opt(ov.fallback_cost_threshold), opt(ov.root_pos_dir_weight));
+    let pairs: Vec<String> = ov.feature_weights.iter()
+        .filter(|&(&i, &w)| i < SCHEMA_FEATURE_COUNT && w.is_finite() && w >= 0.0)
+        .map(|(i, w)| format!("      \"{i}\": {}", format_json_float(*w)))
+        .collect();
+    if !pairs.is_empty() {
+        body.push_str(&format!(",\n    \"feature_weights\": {{\n{}\n    }}", pairs.join(",\n")));
+    }
+    format!("{{\n{body}\n  }}")
+}
+
+/// Serializes `SianimPatchConfig` into clean UTF-8 JSON compatible with serde.
+pub fn serialize_sandbox_patch_json(cfg: &SianimPatchConfig) -> String {
+    let ids: Vec<String> = cfg.enabled_hidden_ids.iter().map(u32::to_string).collect();
+    let lm = match cfg.skills_long_mode { SkillsLongMode::ModeB => "ModeB", SkillsLongMode::ModeA => "ModeA" };
+    let pt = match cfg.pass_skill_target { PassSkillTarget::KickSkillRare => "KickSkillRare", PassSkillTarget::Kick => "Kick" };
     format!(
-        "{{\n  \"lang\": \"{}\",\n  \"ui_zoom\": {:.2},\n  \"auto_scale\": {}\n}}\n",
-        settings.lang_pref.code(),
-        zoom,
-        auto_str
+        "{{\n  \"basic\": {},\n  \"flair\": {},\n  \"rare\": {},\n  \"enabled_hidden_ids\": [{}],\n  \"skills_long_mode\": \"{lm}\",\n  \"pass_skill_target\": \"{pt}\"\n}}\n",
+        serialize_schema_override_json(&cfg.basic), serialize_schema_override_json(&cfg.flair),
+        serialize_schema_override_json(&cfg.rare), ids.join(", "),
     )
 }
 
-pub fn parse_settings_json(raw: &str) -> AppSettings {
-    let text = raw.trim_start_matches('\u{feff}');
-    let mut out = AppSettings::default();
-    if let Some(val) = extract_json_string_field(text, "lang")
-        && let Some(pref) = LangPref::from_code(&val)
-    {
-        out.lang_pref = pref;
-    }
-    if let Some(zoom) = extract_json_number_field(text, "ui_zoom") {
-        out.ui_zoom = clamp_ui_zoom(zoom);
-    }
-    if let Some(auto) = extract_json_bool_field(text, "auto_scale") {
-        out.auto_scale = auto;
-    }
-    out
-}
-
-fn is_json_value_terminator(ch: char) -> bool {
-    ch.is_ascii_whitespace() || matches!(ch, ',' | '}' | ']')
-}
-
-fn extract_json_number_field(text: &str, field: &str) -> Option<f32> {
+fn find_json_field_values<'a, T>(text: &'a str, field: &str, mut parse: impl FnMut(&'a str) -> Option<T>) -> Option<T> {
     let needle = format!("\"{field}\"");
     let mut rest = text;
     while let Some(idx) = rest.find(&needle) {
         let after_key = rest[idx + needle.len()..].trim_start();
         if let Some(after_colon) = after_key.strip_prefix(':') {
-            let after_ws = after_colon.trim_start();
-            let end = after_ws
-                .find(is_json_value_terminator)
-                .unwrap_or(after_ws.len());
-            let tok = &after_ws[..end];
-            if !tok.is_empty()
-                && let Ok(v) = tok.parse::<f32>()
-                && v.is_finite()
-            {
+            if let Some(v) = parse(after_colon.trim_start()) {
                 return Some(v);
             }
         }
@@ -159,172 +135,170 @@ fn extract_json_number_field(text: &str, field: &str) -> Option<f32> {
     None
 }
 
-fn extract_json_bool_field(text: &str, field: &str) -> Option<bool> {
-    let needle = format!("\"{field}\"");
-    let mut rest = text;
-    while let Some(idx) = rest.find(&needle) {
-        let after_key = rest[idx + needle.len()..].trim_start();
-        if let Some(after_colon) = after_key.strip_prefix(':') {
-            let after_ws = after_colon.trim_start();
-            let end = after_ws
-                .find(is_json_value_terminator)
-                .unwrap_or(after_ws.len());
-            match &after_ws[..end] {
-                "true" => return Some(true),
-                "false" => return Some(false),
-                _ => {}
+fn find_delimited_value<'a>(text: &'a str, field: &str, open: char, close: char) -> Option<&'a str> {
+    find_json_field_values(text, field, |after_ws| {
+        if !after_ws.starts_with(open) { return None; }
+        let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+        for (pos, ch) in after_ws.char_indices() {
+            if in_str {
+                if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { in_str = false; }
+                continue;
+            }
+            if ch == '"' { in_str = true; }
+            else if ch == open { depth += 1; }
+            else if ch == close {
+                depth -= 1;
+                if depth == 0 { return Some(&after_ws[1..pos]); }
             }
         }
-        rest = &rest[idx + needle.len()..];
-    }
-    None
+        None
+    })
+}
+
+fn is_json_value_terminator(ch: char) -> bool {
+    ch.is_ascii_whitespace() || matches!(ch, ',' | '}' | ']')
+}
+
+fn extract_json_f64_field(text: &str, field: &str) -> Option<f64> {
+    find_json_field_values(text, field, |s| {
+        let end = s.find(is_json_value_terminator).unwrap_or(s.len());
+        s[..end].parse::<f64>().ok().filter(|v| v.is_finite())
+    })
+}
+
+fn extract_json_bool_field(text: &str, field: &str) -> Option<bool> {
+    find_json_field_values(text, field, |s| {
+        let end = s.find(is_json_value_terminator).unwrap_or(s.len());
+        match &s[..end] { "true" => Some(true), "false" => Some(false), _ => None }
+    })
 }
 
 fn extract_json_string_field(text: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\"");
-    let mut rest = text;
-    while let Some(idx) = rest.find(&needle) {
-        let after_key = rest[idx + needle.len()..].trim_start();
-        if let Some(after_colon) = after_key.strip_prefix(':') {
-            let after_ws = after_colon.trim_start();
-            if let Some(inner) = after_ws.strip_prefix('"') {
-                let mut out = String::new();
-                let mut chars = inner.chars();
-                while let Some(ch) = chars.next() {
-                    if ch == '\\' {
-                        if let Some(esc) = chars.next() {
-                            match esc {
-                                '"' => out.push('"'),
-                                '\\' => out.push('\\'),
-                                '/' => out.push('/'),
-                                'n' => out.push('\n'),
-                                'r' => out.push('\r'),
-                                't' => out.push('\t'),
-                                other => out.push(other),
-                            }
-                        } else {
-                            return None;
-                        }
-                    } else if ch == '"' {
-                        return Some(out);
-                    } else {
-                        out.push(ch);
-                    }
+    find_json_field_values(text, field, |s| {
+        let mut chars = s.strip_prefix('"')?.chars();
+        let mut out = String::new();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '"' => out.push('"'), '\\' => out.push('\\'), '/' => out.push('/'),
+                    'n' => out.push('\n'), 'r' => out.push('\r'), 't' => out.push('\t'), other => out.push(other),
                 }
-                return None;
+            } else if ch == '"' {
+                return Some(out);
+            } else {
+                out.push(ch);
             }
         }
-        rest = &rest[idx + needle.len()..];
+        None
+    })
+}
+
+fn parse_schema_override_slice(inner: &str) -> SchemaOverride {
+    let mut feature_weights = BTreeMap::new();
+    if let Some(fw) = find_delimited_value(inner, "feature_weights", '{', '}') {
+        for idx in 0..SCHEMA_FEATURE_COUNT {
+            if let Some(w) = extract_json_f64_field(fw, &idx.to_string()) && w >= 0.0 {
+                feature_weights.insert(idx, w);
+            }
+        }
     }
-    None
+    SchemaOverride {
+        fallback_cost_threshold: extract_json_f64_field(inner, "fallback_cost_threshold").filter(|&v| v >= 1.0),
+        root_pos_dir_weight: extract_json_f64_field(inner, "root_pos_dir_weight").filter(|&v| v >= 0.0),
+        feature_weights,
+    }
+}
+
+/// Parses `sandbox.json` into `SianimPatchConfig`, safely ignoring invalid or unknown entries.
+pub fn parse_sandbox_patch_json(raw: &str) -> SianimPatchConfig {
+    let text = raw.trim_start_matches('\u{feff}');
+    let mut out = SianimPatchConfig::default();
+    if let Some(sub) = find_delimited_value(text, "basic", '{', '}') { out.basic = parse_schema_override_slice(sub); }
+    if let Some(sub) = find_delimited_value(text, "flair", '{', '}') { out.flair = parse_schema_override_slice(sub); }
+    if let Some(sub) = find_delimited_value(text, "rare", '{', '}') { out.rare = parse_schema_override_slice(sub); }
+    if let Some(arr) = find_delimited_value(text, "enabled_hidden_ids", '[', ']') {
+        for item in arr.split(',') {
+            if let Ok(id) = item.trim().parse::<u32>()
+                && HIDDEN_PATCH_SPECS.iter().any(|s| s.id == id)
+                && !out.enabled_hidden_ids.contains(&id)
+            {
+                out.enabled_hidden_ids.push(id);
+            }
+        }
+    }
+    if extract_json_string_field(text, "skills_long_mode").is_some_and(|m| m.eq_ignore_ascii_case("ModeA") || m.eq_ignore_ascii_case("A")) {
+        out.skills_long_mode = SkillsLongMode::ModeA;
+    }
+    if extract_json_string_field(text, "pass_skill_target").is_some_and(|t| t.eq_ignore_ascii_case("Kick") || t == "1") {
+        out.pass_skill_target = PassSkillTarget::Kick;
+    }
+    out
+}
+
+pub fn serialize_settings_json(settings: &AppSettings) -> String {
+    let (zoom, auto_str) = (clamp_ui_zoom(settings.ui_zoom), if settings.auto_scale { "true" } else { "false" });
+    format!("{{\n  \"lang\": \"{}\",\n  \"ui_zoom\": {:.2},\n  \"auto_scale\": {}\n}}\n", settings.lang_pref.code(), zoom, auto_str)
+}
+
+pub fn parse_settings_json(raw: &str) -> AppSettings {
+    let text = raw.trim_start_matches('\u{feff}');
+    let mut out = AppSettings::default();
+    if let Some(val) = extract_json_string_field(text, "lang") && let Some(pref) = LangPref::from_code(&val) {
+        out.lang_pref = pref;
+    }
+    if let Some(zoom) = extract_json_f64_field(text, "ui_zoom").map(|v| v as f32).filter(|v| v.is_finite()) {
+        out.ui_zoom = clamp_ui_zoom(zoom);
+    }
+    if let Some(auto) = extract_json_bool_field(text, "auto_scale") {
+        out.auto_scale = auto;
+    }
+    out
 }
 
 /// Maps any BCP-47 / POSIX locale tag to one of the 5 supported UI languages.
 pub fn map_locale_tag_to_lang(tag: &str) -> Lang {
-    let base = tag
-        .trim()
-        .split(['.', '@'])
-        .next()
-        .unwrap_or("")
-        .trim();
-    if base.is_empty() {
-        return Lang::En;
-    }
+    let base = tag.trim().split(['.', '@']).next().unwrap_or("").trim();
+    if base.is_empty() { return Lang::En; }
     let norm = base.replace('_', "-").to_ascii_lowercase();
-
-    if norm == "zh-tw"
-        || norm.starts_with("zh-tw-")
-        || norm == "zh-hk"
-        || norm.starts_with("zh-hk-")
-        || norm == "zh-mo"
-        || norm.starts_with("zh-mo-")
-        || norm.contains("-hant")
+    if norm == "zh-tw" || norm.starts_with("zh-tw-") || norm == "zh-hk" || norm.starts_with("zh-hk-")
+        || norm == "zh-mo" || norm.starts_with("zh-mo-") || norm.contains("-hant")
     {
         return Lang::ZhTw;
     }
-    if norm == "zh" || norm.starts_with("zh-") || norm.contains("-hans") {
-        return Lang::ZhCn;
-    }
-    if norm == "ja" || norm.starts_with("ja-") {
-        return Lang::Ja;
-    }
-    if norm == "ko" || norm.starts_with("ko-") {
-        return Lang::Ko;
-    }
+    if norm == "zh" || norm.starts_with("zh-") || norm.contains("-hans") { return Lang::ZhCn; }
+    if norm == "ja" || norm.starts_with("ja-") { return Lang::Ja; }
+    if norm == "ko" || norm.starts_with("ko-") { return Lang::Ko; }
     Lang::En
 }
 
-/// Reads the current Windows user preferred UI display language via
-/// `kernel32!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`, falling back to
-/// `kernel32!GetUserDefaultLocaleName` if unavailable.
+/// Reads the current Windows user preferred UI display language via `kernel32`.
 #[cfg(target_os = "windows")]
 pub fn detect_system_locale_tag() -> Option<String> {
     const MUI_LANGUAGE_NAME: u32 = 0x8;
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetUserPreferredUILanguages(
-            dw_flags: u32,
-            pul_num_languages: *mut u32,
-            pwsz_languages_buffer: *mut u16,
-            pcch_languages_buffer: *mut u32,
-        ) -> i32;
+        fn GetUserPreferredUILanguages(dw_flags: u32, pul_num: *mut u32, buf: *mut u16, pcch: *mut u32) -> i32;
         fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
     }
-
-    // 1. Prefer OS UI Display Language (e.g. "en-US" even when Regional Format is "zh-TW").
-    let mut num_langs: u32 = 0;
-    let mut cch_buf: u32 = 0;
-    let ok_size = unsafe {
-        GetUserPreferredUILanguages(
-            MUI_LANGUAGE_NAME,
-            &mut num_langs,
-            std::ptr::null_mut(),
-            &mut cch_buf,
-        )
-    };
-    if ok_size != 0 && cch_buf > 1 {
+    let (mut num_langs, mut cch_buf) = (0u32, 0u32);
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num_langs, std::ptr::null_mut(), &mut cch_buf) } != 0 && cch_buf > 1 {
         let mut ui_buf = vec![0u16; cch_buf as usize];
-        let mut out_langs: u32 = 0;
-        let mut out_cch: u32 = cch_buf;
-        let ok_read = unsafe {
-            GetUserPreferredUILanguages(
-                MUI_LANGUAGE_NAME,
-                &mut out_langs,
-                ui_buf.as_mut_ptr(),
-                &mut out_cch,
-            )
-        };
-        if ok_read != 0 && out_langs > 0 {
-            let max_len = (out_cch as usize).min(ui_buf.len());
-            let end = ui_buf[..max_len]
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(max_len);
+        let (mut out_langs, mut out_cch) = (0u32, cch_buf);
+        if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut out_langs, ui_buf.as_mut_ptr(), &mut out_cch) } != 0 && out_langs > 0 {
+            let slice = &ui_buf[..(out_cch as usize).min(ui_buf.len())];
+            let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
             if end > 0 {
-                let first = String::from_utf16_lossy(&ui_buf[..end]);
-                if !first.trim().is_empty() {
-                    return Some(first);
-                }
+                let first = String::from_utf16_lossy(&slice[..end]);
+                if !first.trim().is_empty() { return Some(first); }
             }
         }
     }
-
-    // 2. Fallback to user default regional locale name (LOCALE_NAME_MAX_LENGTH = 85).
     let mut buf = [0u16; 85];
     let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-    if len <= 0 {
-        return None;
-    }
-    let max_len = (len as usize).min(buf.len());
-    let end = buf[..max_len]
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(max_len);
-    if end == 0 {
-        return None;
-    }
-    Some(String::from_utf16_lossy(&buf[..end]))
+    if len <= 0 { return None; }
+    let slice = &buf[..(len as usize).min(buf.len())];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    (end > 0).then(|| String::from_utf16_lossy(&slice[..end]))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -341,16 +315,12 @@ pub fn detect_system_locale_tag() -> Option<String> {
 }
 
 pub fn detect_system_lang() -> Lang {
-    detect_system_locale_tag()
-        .as_deref()
-        .map(map_locale_tag_to_lang)
-        .unwrap_or(Lang::En)
+    detect_system_locale_tag().as_deref().map(map_locale_tag_to_lang).unwrap_or(Lang::En)
 }
 
 /// Resolves persisted settings and the effective startup UI language before opening the main window.
 pub fn resolve_startup_lang() -> (AppSettings, Lang) {
-    let path = default_settings_path();
-    let settings = load_settings_from_path(&path);
+    let settings = load_settings_from_path(&default_settings_path());
     let lang = settings.lang_pref.resolve();
     (settings, lang)
 }
@@ -537,6 +507,46 @@ mod tests {
         assert_eq!(load_settings_from_path(&tmp), AppSettings::default());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn sandbox_json_roundtrips_without_affecting_settings_json() {
+        let dir = std::env::temp_dir().join(format!("fm27_sandbox_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let settings_file = dir.join("settings.json");
+        let sandbox_file = dir.join("sandbox.json");
+        assert_eq!(load_sandbox_patch_from_path(&sandbox_file), SianimPatchConfig::default());
+
+        let settings = AppSettings {
+            lang_pref: LangPref::Fixed(Lang::ZhTw),
+            ui_zoom: 1.15,
+            auto_scale: false,
+        };
+        save_settings_to_path(&settings_file, &settings).unwrap();
+
+        let mut cfg = SianimPatchConfig {
+            enabled_hidden_ids: vec![5098, 5130, 4716],
+            skills_long_mode: SkillsLongMode::ModeA,
+            pass_skill_target: PassSkillTarget::Kick,
+            ..Default::default()
+        };
+        cfg.rare.fallback_cost_threshold = Some(9999.0);
+        cfg.rare.root_pos_dir_weight = Some(2.5);
+        cfg.flair.feature_weights.insert(3, 1.25);
+        save_sandbox_patch_to_path(&sandbox_file, &cfg).unwrap();
+
+        assert_eq!(load_sandbox_patch_from_path(&sandbox_file), cfg);
+        assert_eq!(load_settings_from_path(&settings_file), settings);
+
+        fs::write(&sandbox_file, "\u{feff}{ \"enabled_hidden_ids\": [5098, 99999, 5098], \"skills_long_mode\": \"ModeA\" }").unwrap();
+        let filtered = load_sandbox_patch_from_path(&sandbox_file);
+        assert_eq!(filtered.enabled_hidden_ids, vec![5098]);
+        assert_eq!(filtered.skills_long_mode, SkillsLongMode::ModeA);
+
+        fs::write(&sandbox_file, "corrupt json").unwrap();
+        assert_eq!(load_sandbox_patch_from_path(&sandbox_file), SianimPatchConfig::default());
+        assert!(default_sandbox_path().to_string_lossy().ends_with("sandbox.json"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

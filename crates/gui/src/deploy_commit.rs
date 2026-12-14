@@ -204,51 +204,28 @@ fn evaluate_dll_policy<'a, F: Clone>(
 }
 
 fn cleanup_paths(paths: impl IntoIterator<Item = PathBuf>) {
-    for p in paths {
-        let _ = fs::remove_file(p);
-    }
+    for p in paths { let _ = fs::remove_file(p); }
 }
 
-fn stage_all<'a>(
-    dest_dir: &Path,
-    planned: &[PlannedDll<'a>],
-    cfg_bytes: &[u8],
-    fault: CommitFault,
-) -> Result<(Vec<StagedDll<'a>>, PathBuf)> {
+fn stage_all<'a>(dest_dir: &Path, planned: &[PlannedDll<'a>], cfg_bytes: &[u8], fault: CommitFault) -> Result<(Vec<StagedDll<'a>>, PathBuf)> {
     let mut staged = Vec::with_capacity(planned.len());
     for (idx, item) in planned.iter().enumerate() {
         let step = (|| -> Result<StagedDll<'a>> {
-            if fault == CommitFault::StageDll(idx) {
-                bail!("Injected DLL staging failure at index {idx}");
-            }
-            let prefix = format!("stage.{}", item.file_name);
-            let tmp = stage_unique_file(dest_dir, &prefix, item.new_bytes)?;
+            if fault == CommitFault::StageDll(idx) { bail!("Injected DLL staging failure at index {idx}"); }
+            let tmp = stage_unique_file(dest_dir, &format!("stage.{}", item.file_name), item.new_bytes)?;
             let recovery = if let Some(orig) = &item.orig_bytes {
-                let rec_prefix = format!("orig.{}", item.file_name);
-                match stage_unique_file(dest_dir, &rec_prefix, orig) {
+                match stage_unique_file(dest_dir, &format!("orig.{}", item.file_name), orig) {
                     Ok(p) => Some(p),
-                    Err(e) => {
-                        let _ = fs::remove_file(&tmp);
-                        return Err(e);
-                    }
+                    Err(e) => { let _ = fs::remove_file(&tmp); return Err(e); }
                 }
             } else {
                 None
             };
-            Ok(StagedDll {
-                dst: item.dst.clone(),
-                staged: tmp,
-                recovery,
-                new_bytes: item.new_bytes,
-                had_orig: item.orig_bytes.is_some(),
-            })
+            Ok(StagedDll { dst: item.dst.clone(), staged: tmp, recovery, new_bytes: item.new_bytes, had_orig: item.orig_bytes.is_some() })
         })();
         match step {
             Ok(s) => staged.push(s),
-            Err(e) => {
-                cleanup_staged(&staged);
-                return Err(e);
-            }
+            Err(e) => { cleanup_staged(&staged); return Err(e); }
         }
     }
     let cfg_staged = if fault == CommitFault::StageCfg {
@@ -258,19 +235,14 @@ fn stage_all<'a>(
     };
     match cfg_staged {
         Ok(p) => Ok((staged, p)),
-        Err(e) => {
-            cleanup_staged(&staged);
-            Err(e)
-        }
+        Err(e) => { cleanup_staged(&staged); Err(e) }
     }
 }
 
 fn cleanup_staged(staged: &[StagedDll<'_>]) {
     for s in staged {
         let _ = fs::remove_file(&s.staged);
-        if let Some(rec) = &s.recovery {
-            let _ = fs::remove_file(rec);
-        }
+        if let Some(rec) = &s.recovery { let _ = fs::remove_file(rec); }
     }
 }
 
@@ -412,6 +384,20 @@ pub(crate) fn commit_coordinated_deploy<F: Clone>(
 
     cleanup_paths(staged.into_iter().filter_map(|s| s.recovery));
     Ok(CommitOutcome { disposition, hook_missing_features: Vec::new() })
+}
+
+/// Explicit opt-in request to apply `shared/data/sianim/` patches during deployment.
+pub struct SianimOptIn<'a> {
+    pub fm27_game_dir: &'a Path,
+    pub patch_cfg: &'a fm27_sandbox::patch::SianimPatchConfig,
+    pub lang: Lang,
+}
+
+/// Applies `shared/data/sianim/` patches only when explicitly opted in with active changes.
+pub(crate) fn commit_opt_in_sianim(opt_in: Option<SianimOptIn<'_>>) -> Result<Option<fm27_sandbox::patch::ApplyReport>> {
+    let Some(req) = opt_in else { return Ok(None); };
+    if !req.patch_cfg.has_any_changes() { return Ok(None); }
+    Ok(Some(fm27_sandbox::patch::apply_sianim_patches(req.fm27_game_dir, req.patch_cfg, req.lang)?))
 }
 
 #[cfg(test)]

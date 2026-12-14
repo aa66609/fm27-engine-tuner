@@ -9,7 +9,7 @@ use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_hero_menu::PRESETS;
 use crate::ui_hero_rows::HeroField;
 use crate::ui_kit::{allm_pill, field_err, note, ring, topbar_pill};
-use crate::ui_ws_switch::{bench_frame, rail_frame};
+use crate::ui_ws_switch::{bench_frame, rail_context_head, rail_frame};
 use fm27_tuner_core::{HeroConfig, HeroFileError, HeroMode, HeroPresetKind, MAX_HERO_NOTE_CHARS, MAX_HERO_PLAYERS, vocab};
 use gpui::{AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, SharedString, div, prelude::*};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,7 +43,7 @@ fn notice(line: String) -> Div {
 }
 
 impl TunerApp {
-    pub(crate) fn render_hero_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_hero_rail(&self, _cx: &mut Context<Self>) -> AnyElement {
         let fallback = HeroConfig::default();
         let cfg = self.ws.hero.config().unwrap_or(&fallback);
         let cards: Vec<Div> = PRESETS.into_iter().map(|kind| self.hero_preset_card(cfg, kind)).collect();
@@ -54,8 +54,14 @@ impl TunerApp {
             Some(fill(HeroText::RailOnNote, self.lang, &[])),
         ];
         let rail_note = rail_note.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let mode_sub = format!(
+            "{} · {} / {}",
+            vocab::hero_mode_name(cfg.mode, self.lang),
+            self.ws.hero.count().0,
+            MAX_HERO_PLAYERS
+        );
         rail_frame()
-            .child(self.render_rail_head(cx))
+            .child(rail_context_head(text(HeroText::Title, self.lang), mode_sub))
             .child(
                 div()
                     .flex_none()
@@ -66,7 +72,7 @@ impl TunerApp {
                     .items_baseline()
                     .text_size(u(11.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(text(HeroText::Presets, self.lang)))
-                    .child(div().font_family(FONT_MONO).text_color(c(tok::SUBTLE)).child("hero_preset")),
+                    .child(div().font_family(FONT_MONO).text_color(c(tok::MUTED)).child("hero_preset")),
             )
             .child(
                 div()

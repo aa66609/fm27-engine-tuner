@@ -266,7 +266,19 @@ impl TunerApp {
                     .map(|line| note(line, tok::BOOST_INK).flex_none().into_any_element()),
             );
         }
+        if let Some(sianim_section) = self.render_deploy_sianim(cx) {
+            out.push(sianim_section);
+        }
         out
+    }
+
+    /// Confirm button text for the Deploy Confirm modal, reflecting explicit `sianim` opt-in.
+    pub(crate) fn deploy_confirm_label(&self) -> &'static str {
+        if self.ws.anim.deploy_opt_in() && self.ws.sianim_patch.has_any_changes() {
+            crate::anim_text::text(crate::anim_text::AnimText::DeployConfirmWithSianim, self.lang)
+        } else {
+            crate::i18n::apply_now_label(self.lang)
+        }
     }
 
     fn render_heroes_changed(&self, read_at: &str, cx: &mut Context<Self>) -> AnyElement {

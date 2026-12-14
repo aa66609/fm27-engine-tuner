@@ -40,6 +40,7 @@ impl TunerApp {
                 if matches!(self.modal, Some(OpenModal::DeployConfirm(_))) {
                     self.ws.hero.refresh_deploy(self.lang);
                 }
+                self.sandbox_on_hero_settled(cx);
                 cx.notify();
             }
             Completion::Read(read) => self.read_heroes(read, cx),

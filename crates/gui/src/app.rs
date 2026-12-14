@@ -19,9 +19,9 @@ use crate::model::{
     attr_matches_query, is_foot_attr, pivot_fm_for, pivot_raw_for, round3,
 };
 use crate::packager::{
-    Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, discover_fm27_install, export_share_json,
-    inspect_fm27_dir, is_valid_fm27_dir, normalize_fm27_dir, package_mod_zip,
-    target_dir_missing_hook_features,
+    Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder_with_sianim,
+    discover_fm27_install, export_share_json, inspect_fm27_dir, is_valid_fm27_dir,
+    normalize_fm27_dir, package_mod_zip_with_sianim, target_dir_missing_hook_features,
 };
 use crate::profiles::{
     ImportError, MAX_PROFILE_NAME_CHARS, MAX_PROFILE_NOTE_CHARS, ParsedImport, SavedProfile,
@@ -87,6 +87,8 @@ pub enum EditTarget {
     HeroUid,
     HeroAddNote,
     HeroNote(u32),
+    AnimSearch,
+    SandboxSeed,
 }
 
 impl EditTarget {
@@ -219,6 +221,7 @@ impl EditState {
             EditTarget::HeroAddNote | EditTarget::HeroNote(_) => Some(fm27_tuner_core::MAX_HERO_NOTE_CHARS),
             EditTarget::ProfileName | EditTarget::ImportSaveName => Some(MAX_PROFILE_NAME_CHARS),
             EditTarget::ProfileNote => Some(MAX_PROFILE_NOTE_CHARS),
+            EditTarget::SandboxSeed => Some(12),
             _ => None,
         };
         let keep_chars = self.buffer[..start].chars().count() + self.buffer[end..].chars().count();
@@ -568,9 +571,11 @@ impl TunerApp {
         let init_scale = compute_scale(init_w, init_h, ui_zoom, auto_scale, None, true);
         window.set_rem_size(px(init_scale.rem_px));
 
+        let sianim_patch = crate::settings::load_sandbox_patch_from_path(&crate::settings::default_sandbox_path());
         let mut app = Self {
             ws: Workspaces {
                 hero: HeroDesk::for_game_dir(fm27_info.as_ref().map(|info| info.path.as_path())),
+                sianim_patch,
                 ..Workspaces::default()
             },
             focus_handle,
@@ -638,7 +643,9 @@ impl TunerApp {
         if let Some(message) = startup_warn {
             app.set_toast(ToastKind::Warning, message, None, cx);
         }
+        app.ws.sandbox.localize_for_lang(startup_lang);
         app.reload_heroes(cx);
+        app.start_anim_catalog_load(cx);
         app
     }
 
@@ -710,6 +717,7 @@ impl TunerApp {
         self.baseline_preset = resolved.baseline_preset;
         self.active_profile_id = resolved.active_profile_id;
         self.active_profile_name = resolved.active_profile_name;
+        self.mark_workbench_dirty();
     }
 
     pub(crate) fn cancel_star_hold(&mut self) {
@@ -726,6 +734,7 @@ impl TunerApp {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+        self.mark_workbench_dirty();
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -819,6 +828,8 @@ impl TunerApp {
             EditTarget::HeroUid => self.ws.hero.roster.uid_input.clone(),
             EditTarget::HeroAddNote => self.ws.hero.roster.note_input.clone(),
             EditTarget::HeroNote(uid) => self.ws.hero.note_seed(uid),
+            EditTarget::AnimSearch => self.ws.anim.search_query.clone(),
+            EditTarget::SandboxSeed => self.ws.sandbox.seed_input_text(),
         };
         self.editing = Some(EditState::new(target, init));
         window.focus(&self.focus_handle);
@@ -834,8 +845,14 @@ impl TunerApp {
     pub(crate) fn commit_edit_buffer(&mut self, ed: EditState) {
         self.sync_edit_buffer(ed.target, &ed.buffer);
         self.active_edit_bounds.set(None);
-        if let EditTarget::StarCell(cell) = ed.target {
-            self.commit_star_cell(cell);
+        match ed.target {
+            EditTarget::StarCell(cell) => self.commit_star_cell(cell),
+            EditTarget::SandboxSeed => {
+                if crate::ws::finalize_sandbox_seed_edit(&mut self.ws.sandbox, &ed.buffer) {
+                    self.mark_workbench_dirty();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -857,6 +874,8 @@ impl TunerApp {
             EditTarget::HeroUid | EditTarget::HeroAddNote | EditTarget::HeroNote(_) => {
                 target.sync_hero(&mut self.ws.hero, buf)
             }
+            EditTarget::AnimSearch => self.ws.anim.search_query = buf.to_string(),
+            EditTarget::SandboxSeed => self.sync_sandbox_seed_input(buf),
         }
     }
 
@@ -875,13 +894,25 @@ impl TunerApp {
         ed.replace_range(range_utf16, new_text, mark, new_selected_utf16);
         let cloned = ed.buffer.clone();
         self.sync_edit_buffer(target, &cloned);
+        if target == EditTarget::AnimSearch { self.sync_anim_search(&cloned, cx); }
         cx.notify();
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
-        let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
-        if self.handle_hero_modal_keys(ev, cx) || self.handle_star_keys(ev, window, cx) || self.handle_hero_dialog_keys(ev, cx) || self.handle_hero_keys(ev, window, cx) {
+        let mods = ev.keystroke.modifiers;
+        let ctrl = mods.control || mods.platform;
+        if self.handle_hero_modal_keys(ev, cx) {
+            return;
+        }
+        if ctrl && !mods.alt && self.modal.is_none()
+            && let Some(target) = crate::ws::Workspace::from_ctrl_digit(key)
+        {
+            self.switch_workspace(target);
+            cx.notify();
+            return;
+        }
+        if self.handle_star_keys(ev, window, cx) || self.handle_hero_dialog_keys(ev, cx) || self.handle_hero_keys(ev, window, cx) {
             return;
         }
 
@@ -892,6 +923,8 @@ impl TunerApp {
             } else if self.modal.is_some() {
                 self.modal = None;
                 self.armed_delete_id = None;
+            } else if self.ws.active == crate::ws::Workspace::Sandbox && self.handle_sandbox_keys(ev, cx) {
+                return;
             } else {
                 self.dismiss_toast();
             }
@@ -913,6 +946,7 @@ impl TunerApp {
                     ed.backspace();
                     let cloned = ed.buffer.clone();
                     self.sync_edit_buffer(target, &cloned);
+                    if target == EditTarget::AnimSearch { self.sync_anim_search(&cloned, cx); }
                 }
                 cx.notify();
                 return;
@@ -925,6 +959,7 @@ impl TunerApp {
                     EditTarget::ProfileName | EditTarget::ProfileNote => {
                         self.action_save_profile(cx);
                     }
+                    EditTarget::SandboxSeed => self.commit_sandbox_seed_input(cx),
                     _ => {
                         self.commit_active_edit_buffer();
                         cx.notify();
@@ -965,6 +1000,14 @@ impl TunerApp {
         }
         if ctrl && key.eq_ignore_ascii_case("y") {
             self.redo(cx);
+            return;
+        }
+        if self.modal.is_none() {
+            match self.ws.active {
+                crate::ws::Workspace::Sandbox => { self.handle_sandbox_keys(ev, cx); }
+                crate::ws::Workspace::AnimLib => { self.handle_anim_keys(ev, cx); }
+                _ => {}
+            }
         }
     }
 
@@ -1077,6 +1120,10 @@ impl TunerApp {
         self.lang = new_lang;
         if let Some(read) = self.ws.hero.language_changed(previous, new_lang) {
             self.read_heroes(read, cx);
+        }
+        if previous != new_lang {
+            self.ws.sandbox.localize_for_lang(new_lang);
+            if self.ws.sandbox.run.initialized { self.sandbox_refresh_all(cx); }
         }
         self.modal = None;
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
@@ -1689,6 +1736,7 @@ impl TunerApp {
         submit_drafts(self, None);
         self.dismiss_stale_toast();
         self.ws.hero.refresh_deploy(self.lang);
+        self.prepare_deploy_sianim(cx);
         self.modal = Some(OpenModal::DeployConfirm(self.config.scope));
         cx.notify();
     }
@@ -1774,10 +1822,15 @@ impl TunerApp {
         self.sync_deployed_cfg(&info.path, true, cx);
         self.fm27_info = Some(info);
         self.reload_heroes(cx);
+        self.ws.anim.deploy.opt_in = false;
+        self.ws.anim.deploy.disarm_revert();
+        self.start_anim_catalog_load(cx);
+        self.mark_workbench_dirty();
         cx.notify();
     }
 
     pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
+        if self.ws.anim.deploy.revert_busy { return; }
         let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
         if self.fm27_info.is_none() {
             self.pick_fm27_folder(cx);
@@ -1797,37 +1850,59 @@ impl TunerApp {
             return;
         }
         let text = deploy_cfg.serialize();
-        let result = crate::packager::deploy_to_fm27_folder_lang(
-            &self.mod_status.origin,
-            &text,
-            &game_dir,
-            self.lang,
-        );
-        if let Some(read) = self.ws.hero.after_deploy(self.lang) {
-            self.read_heroes(read, cx);
+        let opt_in_sianim = (self.ws.anim.deploy_opt_in() && self.ws.sianim_patch.has_any_changes())
+            .then(|| self.ws.sianim_patch.clone());
+        if let Some(patch_cfg) = opt_in_sianim.as_ref() {
+            let disk = fm27_sandbox::patch::inspect_sianim_disk_status(&game_dir);
+            let backup = fm27_sandbox::patch::inspect_backup_status(&game_dir);
+            if !crate::ws::is_sianim_preflight_ready(&disk, &backup) {
+                let pre = crate::deploy_commit::commit_opt_in_sianim(Some(crate::deploy_commit::SianimOptIn {
+                    fm27_game_dir: &game_dir, patch_cfg, lang: self.lang,
+                }));
+                if let Err(e) = pre {
+                    self.refresh_sianim_disk_status(cx);
+                    self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
+                    cx.notify();
+                    return;
+                }
+            }
         }
+        let result = deploy_to_fm27_folder_with_sianim(&self.mod_status.origin, &text, &game_dir, None, self.lang);
+        if let Some(read) = self.ws.hero.after_deploy(self.lang) { self.read_heroes(read, cx); }
         match result {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
                 if !outcome.hook_missing_features.is_empty() {
                     let at = match outcome.dll_disposition {
                         crate::deploy_commit::DllDisposition::SkippedLocked => HookRefusal::DeployLocked,
                         crate::deploy_commit::DllDisposition::Unbundled => HookRefusal::DeployUnbundled,
-                        crate::deploy_commit::DllDisposition::Updated
-                        | crate::deploy_commit::DllDisposition::Unchanged => HookRefusal::DeployOldSource,
+                        crate::deploy_commit::DllDisposition::Updated | crate::deploy_commit::DllDisposition::Unchanged => HookRefusal::DeployOldSource,
                     };
                     let msg = incompatible_hook_message(self.lang, at, &outcome.hook_missing_features);
                     self.set_toast(ToastKind::Error, msg, Some(outcome.plugin_dir), cx);
                     cx.notify();
                     return;
                 }
-                self.modal = None;
                 if pending_scope != self.config.scope {
                     self.push_undo();
                     self.config.scope = pending_scope;
                 }
                 self.saved_config = self.config.clone();
                 self.has_deployed_or_exported = true;
+                self.modal = None;
+                self.ws.anim.deploy.opt_in = false;
+                let sianim_err = opt_in_sianim.as_ref().and_then(|patch_cfg| {
+                    match crate::deploy_commit::commit_opt_in_sianim(Some(crate::deploy_commit::SianimOptIn {
+                        fm27_game_dir: &game_dir, patch_cfg, lang: self.lang,
+                    })) {
+                        Ok(applied) => { outcome.sianim_applied = applied; None }
+                        Err(err) => Some(format!("{err:#}")),
+                    }
+                });
+                let sianim_suffix = outcome.sianim_applied.as_ref().map(|r| {
+                    crate::anim_text::apply_sianim_toast_note(self.lang, r.patched_clips.len(), r.modified_schemas.len(), r.backup_created)
+                });
+                let with_sianim = |base: String| match sianim_suffix.as_deref() { Some(note) => format!("{base}\n{note}"), None => base };
                 if outcome.skipped_locked_dlls {
                     let msg = self.t(
                         "已更新 levers.cfg（比賽間熱重載生效），但舊版引擎外掛 DLL 正被執行中的 FM27 鎖定或為唯讀而未覆寫；請關閉 FM27 後再次「套用至 FM27」以更新 DLL",
@@ -1836,7 +1911,7 @@ impl TunerApp {
                         "levers.cfg는 업데이트되었습니다(핫 리로드 반영). 다만 기존 매치 플러그인 DLL이 실행 중인 FM27에 잠겨 있거나 읽기 전용이라 덮어쓰지 못했습니다. FM27 종료 후 다시 'FM27에 적용'을 실행하세요.",
                         "levers.cfg は更新されました（ホットリロード有効）が、既存の試合プラグイン DLL が起動中の FM27 によりロック中または読み取り専用のため未更新です。FM27 終了後に再度「FM27へ反映」を実行してください。",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
+                    self.set_toast(ToastKind::Warning, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
                 } else if !outcome.plugin_installed {
                     let msg = self.t(
                         "已寫入 levers.cfg 至 FM27EngineTuner/，但此原始碼開發版未內嵌引擎外掛 DLL（請以 --features bundle-plugin 建置完整版）",
@@ -1845,7 +1920,7 @@ impl TunerApp {
                         "FM27EngineTuner/에 levers.cfg를 저장했지만 개발 빌드에는 매치 플러그인 DLL이 미포함됨 (--features bundle-plugin으로 빌드 필요)",
                         "FM27EngineTuner/ へ levers.cfg を書込みましたが開発版のため DLL 未同梱です（--features bundle-plugin でビルドしてください）",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
+                    self.set_toast(ToastKind::Warning, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
                 } else if !outcome.has_bepinex_core {
                     let msg = self.t(
                         "已套用至 BepInEx/plugins/FM27EngineTuner/，但尚未於遊戲目錄偵測到 BepInEx 6 (IL2CPP)；請先安裝 BepInEx 6 才能在遊戲內載入引擎外掛",
@@ -1854,7 +1929,7 @@ impl TunerApp {
                         "BepInEx/plugins/FM27EngineTuner/에 적용되었으나 게임 폴더에서 BepInEx 6 (IL2CPP)가 감지되지 않았습니다. 게임 내 적용을 위해 BepInEx 6를 설치하세요.",
                         "BepInEx/plugins/FM27EngineTuner/ へ配置しましたが、ゲームフォルダに BepInEx 6 (IL2CPP) が未検出です。読み込みには BepInEx 6 の導入が必要です。",
                     );
-                    self.set_toast(ToastKind::Warning, msg, Some(outcome.plugin_dir), cx);
+                    self.set_toast(ToastKind::Warning, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
                 } else {
                     let msg = self.t(
                         "已套用至 BepInEx/plugins/FM27EngineTuner/ · 比賽間自動熱重載生效，首次安裝請重開 FM27",
@@ -1864,15 +1939,16 @@ impl TunerApp {
                         "BepInEx/plugins/FM27EngineTuner/ へ反映済・試合間に自動ホットリロード（初回のみ FM27 再起動）",
                     );
                     if rep.warnings.is_empty() {
-                        self.set_toast(ToastKind::Success, msg, Some(outcome.plugin_dir), cx);
+                        self.set_toast(ToastKind::Success, with_sianim(msg.to_owned()), Some(outcome.plugin_dir), cx);
                     } else {
                         let warn_s = Self::validation_warning_summary(self.lang, &rep.warnings);
-                        self.set_toast(
-                            ToastKind::Warning,
-                            format!("{msg}\n{warn_s}"),
-                            Some(outcome.plugin_dir),
-                            cx,
-                        );
+                        self.set_toast(ToastKind::Warning, with_sianim(format!("{msg}\n{warn_s}")), Some(outcome.plugin_dir), cx);
+                    }
+                }
+                if let Some(err_detail) = sianim_err {
+                    let partial = crate::ws::partial_sianim_deploy_warning(self.lang, &err_detail);
+                    if let Some((gen_id, dur)) = self.toast.upgrade_to_warning_append(&partial) {
+                        self.schedule_toast_expire(gen_id, dur, cx);
                     }
                 }
                 if self.ws.hero.deploy.as_ref().is_some_and(|s| s.hook == HookHeroSupport::Missing)
@@ -1882,10 +1958,12 @@ impl TunerApp {
                 {
                     self.schedule_toast_expire(gen_id, dur, cx);
                 }
+                self.refresh_sianim_disk_status(cx);
             }
             Err(e) => {
                 self.fm27_info = Some(inspect_fm27_dir(&game_dir, detect_src));
                 self.sync_deployed_cfg(&game_dir, false, cx);
+                self.refresh_sianim_disk_status(cx);
                 self.set_toast(ToastKind::Error, format!("{e:#}"), None, cx);
             }
         }
@@ -1933,7 +2011,10 @@ impl TunerApp {
         };
         let text = self.config.serialize();
         let edits = self.ws.hero.edit_status();
-        match package_mod_zip(&self.mod_status.origin, &text, &out_path, self.ws.hero.path(), self.lang) {
+        let sianim_patch = self.ws.sianim_patch.has_any_changes().then_some(&self.ws.sianim_patch);
+        match package_mod_zip_with_sianim(
+            &self.mod_status.origin, &text, &out_path, self.ws.hero.path(), sianim_patch, self.lang,
+        ) {
             Ok((summary, heroes)) => {
                 if self.fm27_info.is_none() {
                     self.saved_config = self.config.clone();
@@ -1985,9 +2066,9 @@ impl TunerApp {
                     let (lo, hi) = gap_slider_range(self.selected_id);
                     let val = ((lo + t * (hi - lo)) * 100.0).round() / 100.0;
                     let safe_lo = engine_attr(self.selected_id).tier.safe_lo();
-                    self.config
-                        .set_gap_a(self.selected_id, val, safe_lo, &self.balanced_baseline);
+                    self.config.set_gap_a(self.selected_id, val, safe_lo, &self.balanced_baseline);
                     self.active_preset = None;
+                    self.mark_workbench_dirty();
                 }
             }
             ActiveDrag::HelpShareSlider => {
@@ -1999,6 +2080,7 @@ impl TunerApp {
                     let share = (t * 0.80 * 200.0).round() / 200.0;
                     self.config.set_help_share(self.selected_id, share);
                     self.active_preset = None;
+                    self.mark_workbench_dirty();
                 }
             }
             ActiveDrag::MixWeight(idx) => {
@@ -2014,6 +2096,7 @@ impl TunerApp {
                             m.weight = w;
                         }
                         self.active_preset = None;
+                        self.mark_workbench_dirty();
                     }
                 }
             }
@@ -2261,18 +2344,11 @@ impl TunerApp {
         };
         let heat_max = heat_log_max();
 
-        div()
-            .w(u(236.))
-            .flex_none()
-            .h_full()
-            .bg(c(tok::RAIL))
-            .border_r_1()
-            .border_color(c(tok::LINE))
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_hidden()
-            .child(self.render_rail_head(cx))
+        crate::ui_ws_switch::rail_frame()
+            .child(crate::ui_ws_switch::rail_context_head(
+                self.t("屬性曲線", "属性曲线", "Attribute Curves", "능력치 곡선", "能力値カーブ"),
+                self.t("三欄引擎儀表板 · 54 個可調屬性", "三栏引擎仪表板 · 54 个可调属性", "3-Pane Engine Desk · 54 Attributes", "3단 엔진 대시보드 · 54개 능력치", "3カラム詳細ボード · 全54能力"),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -4733,6 +4809,7 @@ impl Render for TunerApp {
                 .absolute()
                 .size_0(),
             )
+            .child(self.render_top_nav_bar(cx))
             .child(
                 div()
                     .flex_1()
@@ -4740,7 +4817,7 @@ impl Render for TunerApp {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .children(self.render_workspace_columns(cx)),
+                    .children(self.render_workspace_columns(window, cx)),
             )
             .child(self.render_bottom_bar(cx))
             .children(self.render_overlays(cx))
@@ -4750,6 +4827,14 @@ impl Render for TunerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_seed_paste_clamps_to_12_chars() {
+        let mut ed = EditState::new(EditTarget::SandboxSeed, String::new());
+        ed.replace_range(None, "000000000000F", false, None);
+        assert_eq!(ed.buffer, "000000000000");
+        assert_eq!(ed.buffer.len(), 12);
+    }
 
     #[test]
     fn hero_uid_paste_never_joins_numbers_or_trims_controls() {

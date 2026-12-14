@@ -4,7 +4,7 @@ use crate::star_desk::{ModeSelection, mode_selection, set_mode};
 use crate::star_text::{StarText, fill, star_mode_chip, text};
 use crate::tokens::{FONT_MONO, c, tok, u};
 use crate::ui_kit::{allm_pill, error_summary_box, topbar_pill};
-use crate::ui_ws_switch::{bench_frame, rail_frame};
+use crate::ui_ws_switch::{bench_frame, rail_context_head, rail_frame};
 use fm27_tuner_core::vocab::{STAR_FLAIR_UI_MODES, star_tier_name};
 use fm27_tuner_core::{StarFlairMode, StarTier};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*};
@@ -50,7 +50,10 @@ impl TunerApp {
         });
         let options: Vec<AnyElement> = options.collect();
         rail_frame()
-            .child(self.render_rail_head(cx))
+            .child(rail_context_head(
+                text(StarText::StarTitle, self.lang),
+                star_mode_chip(self.config.star_flair.mode, self.lang),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -65,7 +68,7 @@ impl TunerApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(text(StarText::StarModeLabel, self.lang)),
                     )
-                    .child(div().font_family(FONT_MONO).text_color(c(tok::SUBTLE)).child("star_flair_mode")),
+                    .child(div().font_family(FONT_MONO).text_color(c(tok::MUTED)).child("star_flair_mode")),
             )
             .child(
                 div()

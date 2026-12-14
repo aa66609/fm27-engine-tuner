@@ -126,6 +126,7 @@ function Assert-VersionsMatch {
     $cargoFiles = @(
         [System.IO.Path]::Combine($RepoRoot, "crates", "core", "Cargo.toml"),
         [System.IO.Path]::Combine($RepoRoot, "crates", "native-hook", "Cargo.toml"),
+        [System.IO.Path]::Combine($RepoRoot, "crates", "sandbox", "Cargo.toml"),
         [System.IO.Path]::Combine($RepoRoot, "crates", "gui", "Cargo.toml")
     )
     foreach ($toml in $cargoFiles) {

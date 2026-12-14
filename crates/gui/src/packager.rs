@@ -100,17 +100,11 @@ impl ModSourceStatus {
     }
 
     pub fn levers_path(&self) -> Option<PathBuf> {
-        self.external_root().map(|root| {
-            root.join("BepInEx")
-                .join("plugins")
-                .join(PLUGIN_DIR_NAME)
-                .join(FILE_LEVERS_CFG)
-        })
+        self.external_root().map(|r| r.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME).join(FILE_LEVERS_CFG))
     }
 
     pub fn plugin_dir(&self) -> Option<PathBuf> {
-        self.external_root()
-            .map(|root| root.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME))
+        self.external_root().map(|r| r.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME))
     }
 }
 
@@ -123,24 +117,13 @@ pub fn is_valid_mod_root(dir: &Path) -> bool {
 /// Normalizes a user-chosen path (mod root, `BepInEx`, or `FM27EngineTuner` plugin folder) to the mod root.
 #[allow(dead_code)]
 pub fn normalize_mod_root(selected: &Path) -> Option<PathBuf> {
-    if is_valid_mod_root(selected) {
-        return Some(selected.to_path_buf());
-    }
-    if let Some(parent) = selected.parent() {
-        if is_valid_mod_root(parent) {
-            return Some(parent.to_path_buf());
-        }
-    }
-    if selected.join(FILE_CSHARP_DLL).is_file() && selected.join(FILE_NATIVE_DLL).is_file() {
-        if let Some(root) = selected
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-        {
-            if is_valid_mod_root(root) {
-                return Some(root.to_path_buf());
-            }
-        }
+    if is_valid_mod_root(selected) { return Some(selected.to_path_buf()); }
+    if let Some(parent) = selected.parent() && is_valid_mod_root(parent) { return Some(parent.to_path_buf()); }
+    if selected.join(FILE_CSHARP_DLL).is_file() && selected.join(FILE_NATIVE_DLL).is_file()
+        && let Some(root) = selected.parent().and_then(Path::parent).and_then(Path::parent)
+        && is_valid_mod_root(root)
+    {
+        return Some(root.to_path_buf());
     }
     None
 }
@@ -148,41 +131,17 @@ pub fn normalize_mod_root(selected: &Path) -> Option<PathBuf> {
 #[allow(dead_code)]
 pub fn inspect_external_mod_source(mod_root: &Path) -> ModSourceStatus {
     let entries: &[(&'static str, bool)] = &[
-        (REL_CSHARP_DLL, true),
-        (REL_PANEL_DLL, false),
-        (REL_NATIVE_DLL, true),
-        (REL_LEVERS_CFG, false),
-        (REL_README_MD, false),
-        (REL_LICENSE, false),
+        (REL_CSHARP_DLL, true), (REL_PANEL_DLL, false), (REL_NATIVE_DLL, true),
+        (REL_LEVERS_CFG, false), (REL_README_MD, false), (REL_LICENSE, false),
     ];
-
-    let files = entries
-        .iter()
-        .map(|&(rel, required)| {
-            let full = mod_root.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            match fs::metadata(&full) {
-                Ok(meta) if meta.is_file() => BundleFileStatus {
-                    rel_path: rel,
-                    required,
-                    exists: true,
-                    embedded: false,
-                    bytes: meta.len(),
-                },
-                _ => BundleFileStatus {
-                    rel_path: rel,
-                    required,
-                    exists: false,
-                    embedded: false,
-                    bytes: 0,
-                },
-            }
-        })
-        .collect();
-
-    ModSourceStatus {
-        origin: ModAssetOrigin::External(mod_root.to_path_buf()),
-        files,
-    }
+    let files = entries.iter().map(|&(rel_path, required)| {
+        let full = mod_root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        match fs::metadata(&full) {
+            Ok(meta) if meta.is_file() => BundleFileStatus { rel_path, required, exists: true, embedded: false, bytes: meta.len() },
+            _ => BundleFileStatus { rel_path, required, exists: false, embedded: false, bytes: 0 },
+        }
+    }).collect();
+    ModSourceStatus { origin: ModAssetOrigin::External(mod_root.to_path_buf()), files }
 }
 
 /// Reads an asset payload from either the embedded binary or an optional external mod folder.
@@ -257,17 +216,26 @@ pub fn save_levers_in_place(mod_root: &Path, cfg_text: &str) -> Result<PathBuf> 
     export_levers_to_path(&target, cfg_text)
 }
 
-/// Packages the complete installable Mod `.zip` containing:
-/// - `BepInEx/plugins/FM27EngineTuner/FM27EngineTuner.dll`
-/// - `BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll`
-/// - `BepInEx/plugins/FM27EngineTuner/levers.cfg`
-/// - `README.md`
-/// - `LICENSE`
-pub fn package_mod_zip(
+fn static_sianim_zip_path(path: &str) -> Result<&'static str> {
+    match path {
+        "sianim_patches/schemas/kick_skill_basic.json" => Ok("sianim_patches/schemas/kick_skill_basic.json"),
+        "sianim_patches/schemas/kick_skill_flair.json" => Ok("sianim_patches/schemas/kick_skill_flair.json"),
+        "sianim_patches/schemas/kick_skill_rare.json" => Ok("sianim_patches/schemas/kick_skill_rare.json"),
+        "sianim_patches/pack_patch_manifest.json" => Ok("sianim_patches/pack_patch_manifest.json"),
+        "sianim_patches/apply_sianim_patches.ps1" => Ok("sianim_patches/apply_sianim_patches.ps1"),
+        "sianim_patches/revert_sianim_patches.ps1" => Ok("sianim_patches/revert_sianim_patches.ps1"),
+        other => bail!("Unexpected sianim ZIP entry path: {other}"),
+    }
+}
+
+/// Packages the complete installable Mod `.zip`, appending `sianim_patches/` when
+/// `sianim_patch` has active schema overrides or hidden-clip selections.
+pub fn package_mod_zip_with_sianim(
     origin: &ModAssetOrigin,
     cfg_text: &str,
     output_zip_path: &Path,
     heroes_path: Option<&Path>,
+    sianim_patch: Option<&fm27_sandbox::patch::SianimPatchConfig>,
     lang: Lang,
 ) -> Result<(PackageSummary, ZipHeroes)> {
     let plugin = heroes_path.and_then(Path::parent);
@@ -302,6 +270,16 @@ pub fn package_mod_zip(
     } else {
         None
     };
+    if let Some(patch_cfg) = sianim_patch
+        && patch_cfg.has_any_changes()
+    {
+        for (rel_name, bytes) in fm27_sandbox::patch::build_zip_sianim_entries(patch_cfg, None) {
+            entries.push(ZipEntry {
+                path: static_sianim_zip_path(&rel_name)?,
+                bytes,
+            });
+        }
+    }
     let summary = write_zip_atomically(output_zip_path, &entries, comment)?;
     Ok((summary, heroes))
 }
@@ -318,6 +296,8 @@ pub struct DeployOutcome {
     /// Features `levers.cfg` needs that the target `fm27_engine_hook.dll` (checked before writing)
     /// does not export. When non-empty, neither DLLs nor `levers.cfg` are written.
     pub hook_missing_features: Vec<HookFeature>,
+    /// Populated only when the user explicitly opted in to applying `shared/data/sianim/` patches.
+    pub sianim_applied: Option<fm27_sandbox::patch::ApplyReport>,
 }
 
 /// A `levers.cfg` capability that only newer hook DLLs parse. A hook that does not know a
@@ -429,24 +409,42 @@ pub fn deploy_to_fm27_folder_lang(
     fm27_game_dir: &Path,
     lang: Lang,
 ) -> Result<DeployOutcome> {
+    deploy_to_fm27_folder_with_sianim(origin, cfg_text, fm27_game_dir, None, lang)
+}
+
+/// Deploys BepInEx plugin + `levers.cfg`, and only when `opt_in_sianim` is explicitly `Some`
+/// with active changes, applies `shared/data/sianim/` patches with verified vanilla backup.
+pub fn deploy_to_fm27_folder_with_sianim(
+    origin: &ModAssetOrigin,
+    cfg_text: &str,
+    fm27_game_dir: &Path,
+    opt_in_sianim: Option<&fm27_sandbox::patch::SianimPatchConfig>,
+    lang: Lang,
+) -> Result<DeployOutcome> {
     use crate::deploy_commit::{
-        CommitFault, DeployTarget, DllDisposition, DllRole, DllSpec, commit_coordinated_deploy,
+        CommitFault, DeployTarget, DllDisposition, DllRole, DllSpec, SianimOptIn,
+        commit_coordinated_deploy, commit_opt_in_sianim,
     };
     let has_bepinex_core = has_bepinex_il2cpp(fm27_game_dir);
-    let dest_plugin_dir = fm27_game_dir
-        .join("BepInEx")
-        .join("plugins")
-        .join(PLUGIN_DIR_NAME);
+    if let Some(patch_cfg) = opt_in_sianim.filter(|cfg| cfg.has_any_changes()) {
+        let status = fm27_sandbox::patch::inspect_sianim_disk_status(fm27_game_dir);
+        let backup = fm27_sandbox::patch::inspect_backup_status(fm27_game_dir);
+        let ready = matches!(status, fm27_sandbox::patch::SianimDiskStatus::Vanilla2720 | fm27_sandbox::patch::SianimDiskStatus::PatchedByTuner { backup_valid: true, .. })
+            && !matches!(backup, fm27_sandbox::patch::BackupStatus::Corrupted { .. });
+        if !ready {
+            let _ = commit_opt_in_sianim(Some(SianimOptIn { fm27_game_dir, patch_cfg, lang }))?;
+            bail!("sianim preflight failed before deploy commit");
+        }
+    }
+    let dest_plugin_dir = fm27_game_dir.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
     fs::create_dir_all(&dest_plugin_dir)
         .with_context(|| format!("Failed to create deploy directory {}", dest_plugin_dir.display()))?;
-    let csharp_bytes = load_asset_bytes(origin, REL_CSHARP_DLL)?;
-    let native_bytes = load_asset_bytes(origin, REL_NATIVE_DLL)?;
-    let panel_bytes = load_asset_bytes(origin, REL_PANEL_DLL)?.filter(|b| !b.is_empty());
-    let pair = match (csharp_bytes, native_bytes) {
+    let pair = match (load_asset_bytes(origin, REL_CSHARP_DLL)?, load_asset_bytes(origin, REL_NATIVE_DLL)?) {
         (Some(cs), Some(nat)) => Some((cs, nat)),
         (None, None) => None,
         _ => bail!("Incomplete supplied plugin DLL set; both loader and native hook DLLs are required"),
     };
+    let panel_bytes = load_asset_bytes(origin, REL_PANEL_DLL)?.filter(|b| !b.is_empty());
     let specs = pair.as_ref().map(|(cs, nat)| {
         let mut list = vec![
             DllSpec { file_name: FILE_NATIVE_DLL, bytes: nat.as_slice(), role: DllRole::NativeHook },
@@ -459,33 +457,24 @@ pub fn deploy_to_fm27_folder_lang(
     });
     let dest_cfg = dest_plugin_dir.join(FILE_LEVERS_CFG);
     let required = required_hook_features(cfg_text);
-    let target = DeployTarget {
-        dest_dir: &dest_plugin_dir,
-        dest_cfg: &dest_cfg,
-        native_hook_name: FILE_NATIVE_DLL,
-        cfg_text,
-        lang,
-    };
+    let target = DeployTarget { dest_dir: &dest_plugin_dir, dest_cfg: &dest_cfg, native_hook_name: FILE_NATIVE_DLL, cfg_text, lang };
     let committed = commit_coordinated_deploy(
-        &target,
-        specs.as_ref().map(|s| s.as_slice()),
-        &required,
-        |bytes| missing_hook_features(bytes, &required),
-        CommitFault::None,
+        &target, specs.as_ref().map(Vec::as_slice), &required,
+        |bytes| missing_hook_features(bytes, &required), CommitFault::None,
     )?;
-    let plugin_installed = dest_plugin_dir.join(FILE_CSHARP_DLL).is_file()
-        && dest_plugin_dir.join(FILE_NATIVE_DLL).is_file();
+    let sianim_applied = if committed.hook_missing_features.is_empty() {
+        commit_opt_in_sianim(opt_in_sianim.map(|patch_cfg| SianimOptIn { fm27_game_dir, patch_cfg, lang }))?
+    } else {
+        None
+    };
+    let plugin_installed = dest_plugin_dir.join(FILE_CSHARP_DLL).is_file() && dest_plugin_dir.join(FILE_NATIVE_DLL).is_file();
     let skipped_locked_dlls = committed.disposition == DllDisposition::SkippedLocked;
     let wrote_dlls = committed.hook_missing_features.is_empty()
         && matches!(committed.disposition, DllDisposition::Updated | DllDisposition::Unchanged);
     Ok(DeployOutcome {
-        plugin_dir: dest_plugin_dir,
-        has_bepinex_core,
-        wrote_dlls,
-        skipped_locked_dlls,
-        dll_disposition: committed.disposition,
-        plugin_installed,
-        hook_missing_features: committed.hook_missing_features,
+        plugin_dir: dest_plugin_dir, has_bepinex_core, wrote_dlls, skipped_locked_dlls,
+        dll_disposition: committed.disposition, plugin_installed,
+        hook_missing_features: committed.hook_missing_features, sianim_applied,
     })
 }
 
@@ -899,6 +888,18 @@ pub fn discover_fm27_install() -> Option<Fm27InstallInfo> {
     }
 
     None
+}
+
+/// Packages the complete installable Mod `.zip` without `sianim` patch entries.
+#[cfg(test)]
+pub fn package_mod_zip(
+    origin: &ModAssetOrigin,
+    cfg_text: &str,
+    output_zip_path: &Path,
+    heroes_path: Option<&Path>,
+    lang: Lang,
+) -> Result<(PackageSummary, ZipHeroes)> {
+    package_mod_zip_with_sianim(origin, cfg_text, output_zip_path, heroes_path, None, lang)
 }
 
 #[cfg(test)]
@@ -1443,6 +1444,77 @@ mod tests {
         assert_eq!(fs::read_to_string(&existing_cfg).unwrap(), watched_text);
 
         let _ = fs::remove_dir_all(&empty_root);
+        let _ = fs::remove_dir_all(&tmp_game);
+        let _ = fs::remove_dir_all(&mock_root);
+    }
+
+    #[test]
+    fn zip_bundles_sianim_entries_only_when_patch_has_changes() {
+        let mock_root = make_mock_mod_root("zip_sianim");
+        let tmp_zip = std::env::temp_dir().join("fm27_tuner_sianim_zip_test.zip");
+        let _ = fs::remove_file(&tmp_zip);
+        let cfg_text = LeverConfig::balanced().serialize();
+        let origin = ModAssetOrigin::External(mock_root.clone());
+
+        let empty_patch = fm27_sandbox::patch::SianimPatchConfig::default();
+        let (s0, _) = package_mod_zip_with_sianim(&origin, &cfg_text, &tmp_zip, None, Some(&empty_patch), Lang::En).unwrap();
+        assert_eq!(s0.entry_count, 5);
+
+        let mut active_patch = fm27_sandbox::patch::SianimPatchConfig {
+            enabled_hidden_ids: vec![5098, 5130],
+            ..Default::default()
+        };
+        active_patch.rare.fallback_cost_threshold = Some(9999.0);
+        let (s1, _) = package_mod_zip_with_sianim(&origin, &cfg_text, &tmp_zip, None, Some(&active_patch), Lang::En).unwrap();
+        assert_eq!(s1.entry_count, 9);
+        let mut ar = ZipArchive::new(File::open(&tmp_zip).unwrap()).unwrap();
+        let names: Vec<String> = (0..ar.len()).map(|i| ar.by_index(i).unwrap().name().to_string()).collect();
+        assert!(names.iter().any(|n| n == "sianim_patches/schemas/kick_skill_rare.json"));
+        assert!(names.iter().any(|n| n == "sianim_patches/pack_patch_manifest.json"));
+        assert!(names.iter().any(|n| n == "sianim_patches/apply_sianim_patches.ps1"));
+        assert!(names.iter().any(|n| n == "sianim_patches/revert_sianim_patches.ps1"));
+
+        let _ = fs::remove_file(&tmp_zip);
+        let _ = fs::remove_dir_all(&mock_root);
+    }
+
+    #[test]
+    fn deploy_never_touches_sianim_unless_explicitly_opted_in() {
+        let mock_root = make_mock_mod_root("optin_sianim");
+        let tmp_game = std::env::temp_dir().join("fm27_tuner_optin_sianim_test");
+        let _ = fs::remove_dir_all(&tmp_game);
+        let anim_dir = tmp_game.join("shared/data/sianim/animations");
+        fs::create_dir_all(&anim_dir).unwrap();
+        fs::write(tmp_game.join("fm.exe"), b"").unwrap();
+        fs::write(anim_dir.join("pack.cat"), b"FAKE_PACK_NOT_2720").unwrap();
+        let origin = ModAssetOrigin::External(mock_root.clone());
+        let cfg = LeverConfig::balanced().serialize();
+
+        let out_none = deploy_to_fm27_folder_with_sianim(&origin, &cfg, &tmp_game, None, Lang::En).unwrap();
+        assert!(out_none.sianim_applied.is_none());
+        assert_eq!(fs::read(anim_dir.join("pack.cat")).unwrap(), b"FAKE_PACK_NOT_2720");
+
+        let mut active_patch = fm27_sandbox::patch::SianimPatchConfig::default();
+        active_patch.enabled_hidden_ids.push(5098);
+        let err = deploy_to_fm27_folder_with_sianim(&origin, &cfg, &tmp_game, Some(&active_patch), Lang::En).unwrap_err();
+        assert!(err.to_string().contains("SHA-256"), "{err}");
+        assert_eq!(fs::read(anim_dir.join("pack.cat")).unwrap(), b"FAKE_PACK_NOT_2720");
+
+        let tmp_preflight = std::env::temp_dir().join("fm27_tuner_optin_preflight_test");
+        let _ = fs::remove_dir_all(&tmp_preflight);
+        let p_anim = tmp_preflight.join("shared/data/sianim/animations");
+        let p_bdir = fm27_sandbox::patch::backup_dir(&tmp_preflight);
+        fs::create_dir_all(&p_anim).unwrap();
+        fs::create_dir_all(&p_bdir).unwrap();
+        fs::write(tmp_preflight.join("fm.exe"), b"").unwrap();
+        fs::write(p_anim.join("pack.cat"), b"BAD_PACK").unwrap();
+        fs::write(p_bdir.join("manifest.json"), b"{corrupt").unwrap();
+        let err2 = deploy_to_fm27_folder_with_sianim(&origin, &cfg, &tmp_preflight, Some(&active_patch), Lang::En).unwrap_err();
+        assert!(!err2.to_string().is_empty());
+        assert!(!tmp_preflight.join("BepInEx/plugins/FM27EngineTuner/levers.cfg").exists());
+        assert!(!tmp_preflight.join("BepInEx/plugins/FM27EngineTuner/fm27_engine_hook.dll").exists());
+
+        let _ = fs::remove_dir_all(&tmp_preflight);
         let _ = fs::remove_dir_all(&tmp_game);
         let _ = fs::remove_dir_all(&mock_root);
     }

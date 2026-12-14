@@ -59,6 +59,45 @@ pub mod tok {
     // Floating dark-ink toast
     pub const TOAST_BG: u32 = 0x102019;
     pub const TOAST_INK: u32 = 0xFFFFFF;
+
+    pub const TURF_LIGHT: u32 = 0x5E9C6B;
+    pub const TURF_DARK: u32 = 0x538F60;
+    pub const TURF_HAZE_A: u32 = 0xF6F8F633;
+    pub const PITCH_LINE_A: u32 = 0xFFFFFFC7;
+    pub const PITCH_GRID_A: u32 = 0xFFFFFF2E;
+    pub const TURF_SHADOW_A: u32 = 0x0B1F1452;
+    pub const TURF_SHADOW_CORE_A: u32 = 0x0B1F1473;
+
+    pub const KIT_OUTLINE: u32 = 0x102019;
+    pub const SKIN: u32 = 0xC99A74;
+    pub const BOOT: u32 = 0x1B211E;
+    pub const KIT_VAN_JERSEY: u32 = 0x7DB4E3;
+    pub const KIT_VAN_SHORTS: u32 = 0x1E3A66;
+    pub const KIT_TUN_JERSEY: u32 = 0x0F7A5C;
+    pub const KIT_TUN_SHORTS: u32 = 0xF5F3EA;
+    pub const GOLD: u32 = 0xE3A82B;
+    pub const AURA_A: u32 = 0xE3A82B59;
+    pub const AURA_OUTER_A: u32 = 0xE3A82B24;
+    pub const KIT_DEF_JERSEY: u32 = 0xB91C1C;
+    pub const KIT_DEF_SHORTS: u32 = 0x334155;
+
+    pub const BALL: u32 = 0xFFFFFF;
+    pub const BALL_ARC_A: u32 = 0xFFFFFFCC;
+    pub const BALL_ARC_GROUND_A: u32 = 0x0B1F1440;
+
+    pub const VETO_FILL_A: u32 = 0xC81E1E38;
+    pub const VETO_EDGE_A: u32 = 0xC81E1EB3;
+    pub const CONE45_FILL_A: u32 = 0xB91C1C1A;
+    pub const CONE45_EDGE_A: u32 = 0xB91C1C80;
+    pub const REAR110_FILL_A: u32 = 0x6F48A81F;
+    pub const REAR110_EDGE_A: u32 = 0x6F48A880;
+    pub const PRESSURE_A: u32 = 0x10201966;
+    pub const STAGE_CHIP_A: u32 = 0xFFFFFFEB;
+
+    pub const DEF_INK: u32 = 0x9F1717;
+    pub const DEF_SOFT: u32 = 0xFBEAEA;
+    pub const GOLD_INK: u32 = 0x7A5500;
+    pub const GOLD_SOFT: u32 = 0xFBF1D9;
 }
 
 #[allow(dead_code)]

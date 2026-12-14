@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](docs/README.zh-TW.md) · [简体中文](docs/README.zh-CN.md) · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md)
 
-A desktop workbench (`fm27-engine-tuner.exe`) and BepInEx 6 plugin suite (`FM27EngineTuner.dll`, optional daily-screen `FM27EngineTuner.Panel.dll`, and the native **Match Plugin** `fm27_engine_hook.dll`) for Football Manager 27 (FM 27.2.0+). I built it because vanilla FM27 compresses technical and mental attributes so heavily that raw pace and jumping end up deciding too many matches. The Rust + GPUI app shows how each rating actually maps into the match engine, lets you tune attribute curves and cross-attribute blends, configure tiered **Star Boost** and per-player **Hero Mode**, manage your hero roster in-game through the optional **Hero Panel**, and apply changes straight into FM27 without restarting the game.
+A desktop workbench (`fm27-engine-tuner.exe`) and BepInEx 6 plugin suite (`FM27EngineTuner.dll`, optional daily-screen `FM27EngineTuner.Panel.dll`, and the native **Match Plugin** `fm27_engine_hook.dll`) for Football Manager 27 (FM 27.2.0+). I built it because vanilla FM27 compresses technical and mental attributes so heavily that raw pace and jumping end up deciding too many matches. The Rust + GPUI app spans five workspaces — **Attributes**, **Stars**, **Heroes**, **Sandbox**, and **Move Library** — showing how each rating maps into the match engine, letting you tune attribute curves, tiered **Star Boost**, and per-player **Hero Mode**, test 1vN duels side-by-side on a 2.5D tactical stage, browse FM27's official animations read-only, optionally apply SHA-256-verified `sianim` animation patches with one-click revert, manage your hero roster in-game through the optional **Hero Panel**, and apply changes straight into FM27 without restarting the game.
 
 ![FM27 Engine Tuner inspecting #38 Technique on Balanced](assets/docs/gui-technical-en.png)
 *The Windows workbench inspecting `#38 Technique` on the `Balanced` preset: 54 modifiable attributes on the left, live vanilla vs. tuned curves in the middle, and match-engine usage notes on the right.*
@@ -170,11 +170,61 @@ Every player on your hero roster inherits their chosen preset and can also overr
 
 ---
 
+## 1vN Divergence Sandbox (`Ctrl+4`)
+
+The **Sandbox** workspace lets you verify how your attribute curves, **Star Boost**, **Hero Mode**, and optional `sianim` animation patches change real on-pitch outcomes before entering a match. Both sides run the exact same FM 27.2.0 formulas and paired PCG32 random seed so you can see where **Vanilla FM27** and **Tuned** actually split.
+
+### 2.5D Tactical Stage & divergence workflow
+
+- **Dual-pod 2.5D stage (`Vanilla FM27` vs. `Tuned`)**: compares both actors side-by-side on an interactive turf pitch (`Drag to orbit · Scroll to zoom · Double-click to reset`) with **Broadcast**, **Close-up**, and **Top-Down** camera presets, **Dual / Vanilla / Tuned** focus switching (narrow viewports automatically focus the Tuned pod so mannequins stay readable), `0.25×` / `0.5×` / `1×` playback, single-frame stepping (`Space`, `Left`, `Right`), and toggleable tactical overlays (15°/20° narrow-cone veto, 45° forward cone, 110° rear-pursuit sector, 12m crowd-pressure lines, and exit-angle arrow).
+- **Real PCG32 seeds, Find divergent & Divergence reel**: inspect or lock any hex seed (`#XXXXXXXX`), click **Find divergent** to scan up to 512 real PCG32 seeds in cancellable background chunks until a genuine Vanilla vs. Tuned split is found, or generate a 10-step **Divergence reel** to step through multiple real split duels in sequence.
+- **5-Gate Causal Chain**: breaks every single duel down into five engine checkpoints — **1. Attributes & Flair Entry**, **2. 1vN Pressure & Attempt**, **3. Action Tier Trigger**, **4. 16-D Matcher & Demotion**, and **5. Defender Outcome** — highlighting the exact **First Split** and downstream **Cascade** gates. Clicking any gate row jumps the stage playhead straight to that moment of the duel.
+
+### Live Sync, What-If overrides & Write Back
+
+- **Live Sync · Workbench**: by default the Sandbox tracks your live **Attributes**, **Stars**, and **Heroes** workspaces with a 120ms debounced background recalculation.
+- **Non-destructive What-If & two-stage Write Back**: expand **What-If** in the left rail to test temporary overrides — **Attribute Curve** preset, **Star Boost** mode, **Hero Mode** (`Off` / `On`), **Hero Preset** (`Subtle` / `Showman` / `All-Out`), **Clutch Boost Preview**, and `Watched` vs. `Simulated` match context — without mutating your main workbench. When you like a combination, click the 3-second two-stage armed **Write Back** button to commit those overrides to the main workbench (Attribute Curve and Star Boost write-backs support `Ctrl+Z` Undo, while Hero Mode/Preset changes save directly to `heroes.cfg`), or click **Reset** to discard them.
+
+### Test Player, 360° Radar, statistics & synthetic fallback
+
+- **Test Player & 1vN Scenario controls**: choose from **7 built-in player presets** (from `Low-CA Hero Test` and `Average Player` through `3-Star Maxed Superstar` and `GK Exclusion Control`) or quick-pick any player directly from your live **Hero Roster**, tweak 12 core attributes, **Current Ability**, **Reputation**, **Creative Freedom**, GK flag, and **18 verified Player Traits**. Pick from **8 built-in scenarios** (1v1 Frontal Take-On, 1v1 Rear-Chase Break, 1v1 Wing Cut-In, 1v2 Front Block + Rear Chase, 1v3 Box-Edge Triple Surround, Weak-Foot Rabona Cross, Aerial Overhead Kick, 25m Trivela Diagonal Pass) across all **4 Pitch Zones**, and drag up to 3 defenders and the exit direction directly on the **360° interactive radar**.
+- **Statistical dossier**: runs a **10,000-trial parallel Monte Carlo comparison** (`Rare Skill`, `Flair Skill`, `Basic Skill`, `Special Kick`, `Defender Beaten`, `Dispossessed`, `RARE Demotion`), a **Hero 4-Tier Ladder** comparing current player, vanilla superstar, 3-Star Beyond Cap, and Hero Mode, and a **16-D Cost Breakdown** (`Tuned` / `Vanilla` / `Both`).
+- **Works with or without FM27 installed**: when FM27's `shared/data/sianim/` folder is detected, the Sandbox drives its 16-D Motion-Matcher and 2.5D mannequins from FM27's real archives; when absent, it automatically switches to a calibrated built-in synthetic pool so all numerical simulations stay active.
+
+---
+
+## Official Move Library (`Ctrl+5`)
+
+The **Move Library** is a read-only browser for `<FM27_GAME_DIR>\shared\data\sianim\`, decoding `pack.cat`, locomotion banks (`locomotion_male`, `locomotion_female`, `locomotion_official`), and FM27's 86-bone skeletons onto a 25-joint 2.5D mannequin stage.
+
+- **Fast search & filtering**: search across 5 languages by move name, alias, or clip ID; filter by 10 categories (`Featured`, `Skills`, `Special Kicks`, `Dribbling`, `Defending`, `Goalkeeper`, `Celebrations`, `Locomotion`, `Pass & Header`, `Official & Misc`), rig gender (`All` / `Male` / `Female`), and **Archived** (`0:NONE`) clips. Step between clips with `[` / `]` and scrub frames with `Space` / `Left` / `Right`.
+- **Solo 2.5D inspection & technical dossier**: toggle **Mirror** and **Root Motion** path trails, inspect archive path, bank, action enum, and duration, jump straight to any ball touch via clickable **Contact Timeline** chips, and check **Ball Kinematics (`slot[91]`)** (`Out Speed`, `Out Elev.`, `In Speed`) alongside **Trigger & Trait Hints**.
+- **Hidden Clip Unlock Bridge**: for any of the 7 archived unlockable clips, add or remove the clip from your patch list right from the dossier, choose clip-specific options (`Mode B` 0.37s vs. `Mode A` 5.60s on `skills_long_HEh`; `6:KICK_SKILL_RARE` vs. `1:KICK` on `pass_skill_HEe`), and click **Test in Sandbox →** to switch to the Sandbox with a matching scenario and scan for a divergent seed.
+
+---
+
+## Opt-In `sianim` Animation Patching, Backup & Revert
+
+Animation patching is **strictly opt-in** and targets FM27 `27.2.0+2531741` only. Browsing the **Move Library**, simulating in the **Sandbox**, or deploying BepInEx DLLs and `levers.cfg` never writes to `shared/data/sianim/` unless you configure changes in the Sandbox / Move Library **and** explicitly tick **Also apply game animation patches** inside **Apply to FM27** (the checkbox resets to unchecked every time the dialog opens).
+
+### What you can patch
+
+- **Matcher Weights (`kick_skill_{basic,flair,rare}.json`)**: adjust `fallback_cost_threshold` (`150` vanilla up to `9999`) and `Root Position Direction` weight per tier, preview exact line-by-line JSON diffs in the Sandbox **Anim Patch** tab, and rely on the automatic **weight-renormalization paradox** guard — if lowering feature weights while keeping a low threshold would inflate remaining features through FM27's `1/sum(w)` normalization and raise demotions, the Sandbox flags it with a one-click **Set Threshold 9999** fix.
+- **Hidden Move Unlocks (`pack.cat`)**: targeted 1-to-8 byte `slot[88]` action-tag patches for 7 official FM27 clips shipped archived at `0:NONE` (`#5098`/`#5099` Ronaldo Fenomeno Pendulum, `#5170`/`#5171` Standing Reverse Stepover, `#5130` Multi-Touch Long Skill Sequence `HEh`, `#4716` Flair Through-Pass `HEe`, and `#5253` Two-Footed Scissor Lunge Tackle).
+
+### Safety lock, unoverwritable backup & one-click revert
+
+- **SHA-256 version lock**: before any write, `pack.cat` is verified by size and SHA-256 against FM27 `27.2.0+2531741` vanilla (or a known tuner patch state). If a game update or another mod changes `pack.cat`, writing automatically locks (**Mismatch · Locked**, zero bytes written) without affecting **Move Library** browsing or BepInEx deployment.
+- **One-time verified vanilla backup**: on the first opt-in patch, the tool copies verified vanilla `pack.cat`, all three `kick_skill_*.json` schemas, and a `manifest.json` to `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\backups\sianim-vanilla\`. This backup is never overwritten, subsequent patches always re-apply cleanly from the vanilla backup with atomic staging and rollback (safe if FM27 holds a file lock), and a 4-second two-stage armed **Revert Vanilla sianim** button in both **Apply to FM27** and the Sandbox **Anim Patch** tab restores the vanilla files and re-verifies SHA-256.
+- **Standalone ZIP scripts**: when animation patch changes are active, **Export Mod ZIP** appends a `sianim_patches/` folder containing modified schemas, `pack_patch_manifest.json`, and zero-dependency PowerShell scripts (`apply_sianim_patches.ps1` with `-DryRun` support, plus `revert_sianim_patches.ps1`).
+
+---
+
 ## What's in the tool
 
-Both the desktop app (`fm27-engine-tuner.exe`) and the native **Match Plugin** (`fm27_engine_hook.dll`) share the same pure-Rust core (`fm27-tuner-core`), so the curves and projected targets you preview in the GUI match what runs in matches. Everything in this repo is written from scratch in Rust and minimal C# with no bundled third-party binaries.
+Both the desktop app (`fm27-engine-tuner.exe`) and the native **Match Plugin** (`fm27_engine_hook.dll`) share the same pure-Rust core (`fm27-tuner-core`), and the **Sandbox** (`fm27-sandbox`) runs that same core against FM 27.2.0 match formulas so curves, targets, and 1vN simulations stay aligned with what runs in matches. Everything in this repo is written from scratch in Rust and minimal C# with no bundled third-party binaries.
 
-- **Three desktop workspaces & Compare tab**: switch across **Attributes** (`Ctrl+1`), **Stars** (**Star Boost**, `Ctrl+2`), and **Heroes** (**Hero Mode**, `Ctrl+3`) in the desktop workbench, plus a **Compare** tab to inspect projected match-engine targets before applying changes.
+- **Top 5-Tab Workspace & Compare tab**: switch seamlessly across **Attributes** (`Ctrl+1`), **Stars** (**Star Boost**, `Ctrl+2`), **Heroes** (**Hero Mode**, `Ctrl+3`), **Sandbox** (`Ctrl+4`), and **Move Library** (`Ctrl+5`) from a unified top navigation bar with live status indicators, modified/roster/clip counters, and quick language switching, plus a **Compare** tab to inspect projected match-engine targets before applying changes.
 - **Four built-in FM 27.2.0 presets**: `Balanced` aligns Technical, Vision & Composure, and Mental onto the same clean scale (`FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50`) with 13 normalized (`1.000`) cross-attribute mixes. `Gentle 50%` cuts the adjustment in half, `Vanilla Pace` leaves speed alone, and `Mod Off` clears attribute rules in `levers.cfg`.
 - **Opt-in `Watched Only` Attribute Scope (`scope watched_only`)**: toggle the topbar **Watched Only** pill (or the switch inside the **Apply to FM27** dialog) to keep background unwatched Full Detail AI vs AI matches, pre-kickoff Instant Result, and Holiday sims 100% vanilla while remapping only live matches you enter to watch (including scheduled spectated AI vs AI). Default remains **All Matches** for full backward compatibility. **Scope boundary**: **Watched Only** applies **only** to attribute curve and mix remapping in `levers.cfg` — **Star Boost** and **Hero Mode** are not limited by **Watched Only** and apply to all matches.
 
@@ -189,7 +239,7 @@ Both the desktop app (`fm27-engine-tuner.exe`) and the native **Match Plugin** (
 ![FM27 Engine Tuner UI Scale popover open above status bar](assets/docs/gui-zoom-popover-en.png)
 *The `Aa` zoom popover above the bottom status bar, showing manual zoom steps, shortcut hints, the window auto-scale toggle, and the live scale breakdown.*
 
-- **Coordinated atomic deployment**: auto-finds FM27 across Steam, Epic, Xbox / PC Game Pass, and local drives (skipping Pre-Game Editor folders) and installs into `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. **Apply to FM27** validates `levers.cfg` before touching any DLL, coordinates atomic updates and rollback across the plugin DLLs (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and optional `FM27EngineTuner.Panel.dll`), leaves `heroes.cfg` untouched, and on existing compatible locked installs still writes and hot-reloads `levers.cfg` while FM27 is running. If you previously installed any other match-engine-modifying mod, remove it from `BepInEx\plugins\` first to avoid conflicts.
+- **Coordinated atomic deployment & opt-in `sianim` safety**: auto-finds FM27 across Steam, Epic, Xbox / PC Game Pass, and local drives (skipping Pre-Game Editor folders) and installs into `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. **Apply to FM27** validates `levers.cfg` before touching any DLL, coordinates atomic updates and rollback across the plugin DLLs (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and optional `FM27EngineTuner.Panel.dll`), leaves `heroes.cfg` untouched, and on existing compatible locked installs still writes and hot-reloads `levers.cfg` while FM27 is running. Any `shared/data/sianim/` edits remain unchecked by default and only apply when explicitly opted in, backed by SHA-256 version locking, a permanent vanilla backup, and one-click revert. If you previously installed any other match-engine-modifying mod, remove it from `BepInEx\plugins\` first to avoid conflicts.
 
 ---
 
@@ -199,13 +249,13 @@ You'll need **BepInEx 6 (IL2CPP x64)** installed in your `<FM27_GAME_DIR>` folde
 
 ### Using the desktop app (recommended)
 
-1. Open **`fm27-engine-tuner.exe`** and pick a preset (`Balanced`, `Gentle 50%`, `Vanilla Pace`, `Mod Off`) or customize curves and **Star Boost** (`Ctrl+2`).
-2. Click **Apply to FM27**. If you have any other match-engine-modifying mod installed under `BepInEx\plugins\`, remove it first to avoid conflicts. Once the plugin folder is installed, you can also configure **Hero Mode** in the **Heroes** workspace (`Ctrl+3`).
-3. Launch or restart FM27 once so BepInEx loads `FM27EngineTuner.dll`, `FM27EngineTuner.Panel.dll`, and `fm27_engine_hook.dll`. After that, any time you edit settings and click **Apply to FM27** — or save hero changes from the desktop **Heroes** workspace or the in-game **Hero Panel** — the updated `levers.cfg` or `heroes.cfg` reloads automatically without restarting FM27.
+1. Open **`fm27-engine-tuner.exe`** and pick a preset (`Balanced`, `Gentle 50%`, `Vanilla Pace`, `Mod Off`) or customize curves (`Ctrl+1`), **Star Boost** (`Ctrl+2`), **Sandbox** experiments (`Ctrl+4`), and **Move Library** previews (`Ctrl+5`).
+2. Click **Apply to FM27** (and optionally tick **Also apply game animation patches** if you configured `sianim` weights or hidden move unlocks — leave it unchecked to touch only the BepInEx plugin folder). If you have any other match-engine-modifying mod installed under `BepInEx\plugins\`, remove it first to avoid conflicts. Once the plugin folder is installed, you can also configure **Hero Mode** in the **Heroes** workspace (`Ctrl+3`).
+3. Launch or restart FM27 once so BepInEx loads `FM27EngineTuner.dll`, `FM27EngineTuner.Panel.dll`, and `fm27_engine_hook.dll`. After that, any time you edit settings and click **Apply to FM27** — or save hero changes from the desktop **Heroes** workspace or the in-game **Hero Panel** — the updated `levers.cfg` or `heroes.cfg` reloads automatically without restarting FM27. *(If you applied opt-in `sianim` animation patches, close FM27 before applying or reverting so Windows does not lock `pack.cat`.)*
 
 ### Using the standalone ZIP
 
-Extract **`FM27EngineTuner-v2.3.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` (or create/edit a sibling `heroes.cfg`) in any text editor, empty or delete `levers.cfg` to turn attribute remapping off, or manage **Hero Mode** directly inside FM27 via the daily-screen **Hero Panel**.
+Extract **`FM27EngineTuner-v2.3.0-win64.zip`** into `<FM27_GAME_DIR>` so the files sit in `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. You can edit `levers.cfg` (or create/edit a sibling `heroes.cfg`) in any text editor, empty or delete `levers.cfg` to turn attribute remapping off, or manage **Hero Mode** directly inside FM27 via the daily-screen **Hero Panel**. If you exported a custom Mod ZIP with active animation overrides, run `sianim_patches\apply_sianim_patches.ps1 -Fm27Dir "<FM27_GAME_DIR>"` (add `-DryRun` to verify first) and `revert_sianim_patches.ps1` to restore vanilla files.
 
 ### Checking `FM27EngineTuner.log`
 
@@ -232,11 +282,14 @@ After playing a match, open `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM2
 
 ## FAQ
 
-**Does this touch my save files?**
-No. Attribute remapping, **Star Boost**, and **Hero Mode** run strictly in memory during match loading and live match execution. Switch to `Mod Off` / **Off** or delete `levers.cfg` and `heroes.cfg` at any time and your save is right back to vanilla FM27.
+**Does this touch my save files or game files?**
+Save files are never modified — attribute remapping, **Star Boost**, and **Hero Mode** run strictly in memory during match loading and live match execution. Switch to `Mod Off` / **Off** or delete `levers.cfg` and `heroes.cfg` at any time to return to vanilla. Game animation files (`shared/data/sianim/`) are also untouched by default; they are only patched when you explicitly tick **Also apply game animation patches** in **Apply to FM27**, and a permanent SHA-256-verified vanilla backup lets you restore them in one click via **Revert Vanilla sianim**.
 
 **What happens after an FM27 update?**
-Before touching any match data, the native **Match Plugin** checks that the attribute block layout still looks right. If a patch moves things around, it stops remapping and writes a clear error to `FM27EngineTuner.log` instead of crashing.
+Before touching any match data, the native **Match Plugin** checks that the attribute block layout still looks right; if a patch moves memory offsets, it stops remapping and writes a clear error to `FM27EngineTuner.log` instead of crashing. Likewise, the opt-in `sianim` patcher checks `pack.cat`'s SHA-256 against FM27 `27.2.0+2531741` and automatically locks animation writes on any mismatch (**Move Library** browsing and BepInEx deployment remain unaffected).
+
+**Can I use the Sandbox without FM27 installed on this PC?**
+Yes. When `shared/data/sianim/` is not present, the **Sandbox** automatically uses its calibrated built-in synthetic pool so all 1vN math, 5-Gate causal attribution, 10,000-trial Monte Carlo statistics, and 2.5D stage playback continue working. Only the **Move Library** (`Ctrl+5`) and opt-in `sianim` patching require FM27's local `sianim` folder.
 
 **Why do the presets stop at 100 in FM 27.2.0?**
 Because FM 27.2.0 clamps non-foot attributes to `<= 100` before Stage 1 compression. Pushing numbers past 100 just makes FM 16–20 players tie at the ceiling. Anchoring FM 20 at `100` and stretching downward into the unclamped negative range keeps every rating from 1 to 20 separated.
@@ -253,7 +306,7 @@ The hook monitors `levers.cfg` and `heroes.cfg` timestamps (and reloads immediat
 
 ```text
 fm27-engine-tuner/
-├── Cargo.toml                         # 3-member Cargo workspace
+├── Cargo.toml                         # 4-member Cargo workspace
 ├── LICENSE                            # MIT License + trademark disclaimer
 ├── README.md                          # English README (default)
 ├── docs/
@@ -264,7 +317,8 @@ fm27-engine-tuner/
 ├── crates/
 │   ├── core/                          # fm27-tuner-core: parser, simulator, 4 presets, Star Boost, Hero Mode & panel i18n (std-only)
 │   ├── native-hook/                   # fm27-engine-hook (cdylib -> fm27_engine_hook.dll)
-│   └── gui/                           # fm27-engine-tuner (GPUI desktop workbench & atomic deployer)
+│   ├── sandbox/                       # fm27-sandbox: 1vN simulator, 16-D Motion-Matcher, sianim decoder/pose solver & safe patcher
+│   └── gui/                           # fm27-engine-tuner (GPUI 5-tab workbench, 2.5D stage & atomic deployer)
 ├── plugin/                            # .NET 6 C# BepInEx 6 (IL2CPP) loader (-> FM27EngineTuner.dll)
 ├── plugin-panel/                      # .NET 6 C# daily-screen Hero Panel (FM27EngineTuner.Panel.csproj -> FM27EngineTuner.Panel.dll)
 ├── assets/
@@ -282,7 +336,9 @@ fm27-engine-tuner/
 
 - Saved profiles: `%APPDATA%\FM27EngineTuner\profiles.json`
 - Language and UI zoom settings: `%APPDATA%\FM27EngineTuner\settings.json`
+- Sandbox animation patch draft: `%APPDATA%\FM27EngineTuner\sandbox.json`
 - Plugin directory: `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\` (`FM27EngineTuner.dll`, optional `FM27EngineTuner.Panel.dll`, `fm27_engine_hook.dll`, `levers.cfg`, optional `heroes.cfg`, `FM27EngineTuner.log`)
+- Verified vanilla `sianim` backup (opt-in): `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\backups\sianim-vanilla\` (`pack.cat`, `kick_skill_{basic,flair,rare}.json`, `manifest.json`)
 - Hero Panel settings: `<FM27_GAME_DIR>\BepInEx\config\com.fm27enginetuner.panel.cfg`
 
 ## Building from source

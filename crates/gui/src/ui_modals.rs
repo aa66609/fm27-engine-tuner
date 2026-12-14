@@ -1530,7 +1530,7 @@ impl TunerApp {
             .id("lang-popover")
             .absolute()
             .top(u(46.))
-            .left(u(110.))
+            .right(u(80.))
             .w(u(210.))
             .bg(c(tok::SURFACE))
             .border_1()
@@ -2203,25 +2203,19 @@ impl TunerApp {
                                             }))
                                             .child(self.t("取消", "取消", "Cancel", "취소", "キャンセル")),
                                     )
-                                    .child(
+                                    .child({
+                                        let busy = self.ws.anim.deploy.revert_busy;
                                         div()
-                                            .id("dep-confirm")
-                                            .h(u(34.))
-                                            .px(u(16.))
-                                            .rounded(u(7.))
-                                            .bg(c(tok::PRIMARY))
-                                            .hover(|s| s.bg(c(tok::PRIMARY_HOVER)))
-                                            .text_color(c(tok::PRIMARY_INK))
-                                            .text_size(u(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .flex()
-                                            .items_center()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.action_execute_deploy(pending_scope, cx);
-                                            }))
-                                            .child(crate::i18n::apply_now_label(self.lang)),
-                                    ),
+                                            .id("dep-confirm").h(u(34.)).px(u(16.)).rounded(u(7.)).bg(c(tok::PRIMARY))
+                                            .text_color(c(tok::PRIMARY_INK)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD)
+                                            .flex().items_center()
+                                            .when(busy, |d| d.opacity(0.45).cursor(CursorStyle::Arrow))
+                                            .when(!busy, |d| {
+                                                d.hover(|s| s.bg(c(tok::PRIMARY_HOVER))).cursor(CursorStyle::PointingHand)
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.action_execute_deploy(pending_scope, cx)))
+                                            })
+                                            .child(self.deploy_confirm_label())
+                                    }),
                             ),
                     ),
             )
