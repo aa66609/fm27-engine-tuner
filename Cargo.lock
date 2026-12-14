@@ -1693,10 +1693,23 @@ name = "fm27-engine-tuner"
 version = "2.3.0"
 dependencies = [
  "anyhow",
+ "fm27-sandbox",
  "fm27-tuner-core",
  "gpui",
  "rfd",
  "zip",
+]
+
+[[package]]
+name = "fm27-sandbox"
+version = "2.3.0"
+dependencies = [
+ "anyhow",
+ "fm27-tuner-core",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -1,0 +1,256 @@
+//! Pure-Rust FM27 `27.2.0` `sianim` schema & `pack.cat` patch, backup, revert, and ZIP bundle engine.
+
+pub mod apply;
+pub mod diff;
+mod ps1_scripts;
+pub mod specs;
+pub mod state;
+pub mod zip_bundle;
+
+pub use apply::{
+    ApplyReport, BackupManifest, PatchFault, RevertReport, apply_sianim_patches,
+    apply_sianim_patches_with_options, ensure_vanilla_backup, ensure_vanilla_backup_with_baseline,
+    revert_sianim_to_vanilla, revert_sianim_to_vanilla_with_options,
+};
+pub use diff::{
+    DiffLineKind, RenormParadoxWarning, SchemaDiffLine, SchemaFileDiff, build_schema_diffs,
+    detect_renorm_paradox,
+};
+pub use specs::{
+    BACKUP_SUBDIR_REL, BytePatch, EXPECTED_PACK_SHA256, EXPECTED_PACK_SIZE, FM27_TARGET_VERSION,
+    HIDDEN_PATCH_SPECS, HiddenClipCategory, HiddenPatchSpec, LocalizedText, PassSkillTarget,
+    ROOT_POS_DIR_FEATURE_INDEX, ROOT_POS_DIR_FEATURE_NAME, SCHEMA_FEATURE_COUNT,
+    SCHEMA_FEATURE_NAMES, SIANIM_REL_DIR, SchemaTier, SkillFeature, SkillSchema, SkillsLongMode,
+    VANILLA_BASIC_WEIGHTS, VANILLA_FALLBACK_COST_THRESHOLD, VANILLA_FLAIR_WEIGHTS,
+    VANILLA_RARE_WEIGHTS, builtin_vanilla_schema, format_fm27_schema_json, format_json_float,
+    hidden_patch_spec,
+};
+pub use state::{
+    BackupStatus, PackBaseline, ResolvedBytePatch, ResolvedHiddenClip, SchemaOverride,
+    SianimDiskStatus, SianimPatchConfig, backup_dir, compute_bytes_sha256, compute_file_sha256,
+    inspect_backup_status, inspect_backup_status_with_baseline, inspect_sianim_disk_status,
+    inspect_sianim_disk_status_with_baseline, pack_cat_path, schemas_dir,
+    schemas_numerically_differ, sianim_dir,
+};
+pub use zip_bundle::{
+    KnownBytePatch, KnownClipPatchSpec, ManifestBytePatch, ManifestClipEntry, PackPatchManifest,
+    VanillaSchemasSpec, build_zip_sianim_entries,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patch::apply::{CommittedWrite, read_optional_file, rollback_committed};
+    use fm27_tuner_core::Lang;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    const MOCK_P1: &[BytePatch] = &[BytePatch { offset: 4, before: 0x80, after: 0x83, note: "p1" }];
+    const MOCK_P2_B: &[BytePatch] = &[BytePatch { offset: 12, before: 0x00, after: 0x06, note: "p2b" }];
+    const MOCK_P2_A: &[BytePatch] = &[
+        BytePatch { offset: 11, before: 0x00, after: 0x2e, note: "p2a0" },
+        BytePatch { offset: 12, before: 0x00, after: 0x06, note: "p2a1" },
+    ];
+    const MOCK_SPECS: &[HiddenPatchSpec] = &[
+        HiddenPatchSpec {
+            id: 5098, clip_key: "pack:5098", name: "mock_fenomeno", pack_path: "mock/5098",
+            category: HiddenClipCategory::SkillRare, recommended: true, default_target_action_id: 6,
+            default_target_action_name: "KICK_SKILL_RARE", record_start: 0, record_size: 16,
+            slot88_file_off: 4, sample_count: 1, frames: &[71], default_patches: MOCK_P1, alt_patches: &[],
+            labels: LocalizedText::new("測試1", "测试1", "Mock 1", "모의 1", "モック 1"),
+            notes: LocalizedText::new("說明1", "说明1", "Note 1", "설명 1", "説明 1"),
+        },
+        HiddenPatchSpec {
+            id: 5130, clip_key: "pack:5130", name: "mock_long", pack_path: "mock/5130",
+            category: HiddenClipCategory::SkillRare, recommended: true, default_target_action_id: 6,
+            default_target_action_name: "KICK_SKILL_RARE", record_start: 8, record_size: 16,
+            slot88_file_off: 10, sample_count: 2, frames: &[29, 351], default_patches: MOCK_P2_B, alt_patches: MOCK_P2_A,
+            labels: LocalizedText::new("測試2", "测试2", "Mock 2", "모의 2", "モック 2"),
+            notes: LocalizedText::new("說明2", "说明2", "Note 2", "설명 2", "説明 2"),
+        },
+    ];
+
+    struct MockInstall { root: PathBuf, vanilla_pack: Vec<u8>, vanilla_sha: String }
+
+    impl MockInstall {
+        fn new(tag: &str) -> Self {
+            let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("fm27_patch_test_{tag}_{}_{seq}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(pack_cat_path(&root).parent().unwrap()).unwrap();
+            fs::create_dir_all(schemas_dir(&root)).unwrap();
+            let mut vanilla_pack = vec![0u8; 32];
+            vanilla_pack[4] = 0x80;
+            fs::write(pack_cat_path(&root), &vanilla_pack).unwrap();
+            for tier in SchemaTier::ALL {
+                fs::write(schemas_dir(&root).join(tier.file_name()), format_fm27_schema_json(&builtin_vanilla_schema(tier))).unwrap();
+            }
+            let vanilla_sha = compute_bytes_sha256(&vanilla_pack);
+            Self { root, vanilla_pack, vanilla_sha }
+        }
+
+        fn baseline(&self) -> PackBaseline<'_> {
+            PackBaseline { expected_sha256: &self.vanilla_sha, expected_size: self.vanilla_pack.len() as u64, specs: MOCK_SPECS }
+        }
+
+        fn path(&self) -> &Path { &self.root }
+    }
+
+    impl Drop for MockInstall {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+    }
+
+    fn assert_5lang(label: &str, f: impl Fn(Lang) -> String) {
+        let en = f(Lang::En);
+        for lang in Lang::ALL {
+            let s = f(lang);
+            assert!(!s.trim().is_empty(), "[{label}] empty {lang:?}");
+            if matches!(lang, Lang::En | Lang::Ko) {
+                assert!(!s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{303F}').contains(&c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)), "[{label}] CJK/fullwidth in {lang:?}: {s}");
+            }
+            if lang != Lang::En { assert_ne!(s, en, "[{label}] {lang:?} identical to En"); }
+            if lang == Lang::ZhTw {
+                for bad in fm27_tuner_core::vocab::ZH_TW_FORBIDDEN_SIMPLIFIED {
+                    assert!(!s.contains(bad), "[{label}] simplified {bad} in ZhTw: {s}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn specs_format_and_5lang_are_complete() {
+        assert_eq!(HIDDEN_PATCH_SPECS.len(), 7);
+        assert_eq!(EXPECTED_PACK_SIZE, 29_806_868);
+        assert_eq!(EXPECTED_PACK_SHA256.len(), 64);
+        let rare_json = format_fm27_schema_json(&builtin_vanilla_schema(SchemaTier::Rare));
+        assert!(rare_json.contains("    \"fallback_cost_threshold\": 150.0,\n"));
+        assert_eq!((format_json_float(2.0), format_json_float(9999.0)), ("2.0".to_string(), "9999.0".to_string()));
+        let parsed: SkillSchema = serde_json::from_str(&rare_json).unwrap();
+        assert_eq!(parsed.features.len(), 16);
+        assert_eq!(parsed.features[ROOT_POS_DIR_FEATURE_INDEX].weight.to_bits(), VANILLA_RARE_WEIGHTS[ROOT_POS_DIR_FEATURE_INDEX].to_bits());
+        for tier in SchemaTier::ALL { assert_5lang(tier.key(), |l| tier.label(l).to_string()); }
+        for mode in [SkillsLongMode::ModeB, SkillsLongMode::ModeA] { assert_5lang(mode.as_str(), |l| mode.label(l).to_string()); }
+        for tgt in [PassSkillTarget::KickSkillRare, PassSkillTarget::Kick] { assert_5lang(tgt.action_label(), |l| tgt.label(l).to_string()); }
+        for spec in HIDDEN_PATCH_SPECS {
+            assert_5lang(spec.name, |l| spec.label(l).to_string());
+            assert_5lang(spec.name, |l| spec.note(l).to_string());
+        }
+        let mut cfg = SianimPatchConfig { enabled_hidden_ids: vec![5130, 4716, 5253], skills_long_mode: SkillsLongMode::ModeA, pass_skill_target: PassSkillTarget::Kick, ..Default::default() };
+        assert_eq!(cfg.resolved_byte_patches().len(), 14);
+        cfg.rare.root_pos_dir_weight = Some(2.0);
+        let warn = detect_renorm_paradox(&cfg).expect("must detect renorm paradox");
+        assert_5lang("renorm", |l| warn.message(l));
+        cfg.rare.fallback_cost_threshold = Some(9999.0);
+        assert!(detect_renorm_paradox(&cfg).is_none());
+        let diffs = build_schema_diffs(&cfg, None);
+        assert!(diffs[2].changed && diffs[2].lines.iter().any(|l| l.kind == DiffLineKind::Added && l.text.contains("9999.0")));
+    }
+
+    #[test]
+    fn backup_apply_idempotent_toggle_and_revert_work() {
+        let fx = MockInstall::new("lifecycle");
+        let base = fx.baseline();
+        assert_eq!(inspect_sianim_disk_status_with_baseline(fx.path(), &base), SianimDiskStatus::Vanilla2720);
+        assert!(ensure_vanilla_backup_with_baseline(fx.path(), &base, Lang::En).unwrap().is_valid());
+        let manifest_before = fs::read(backup_dir(fx.path()).join("manifest.json")).unwrap();
+        assert!(ensure_vanilla_backup_with_baseline(fx.path(), &base, Lang::En).unwrap().is_valid());
+        assert_eq!(fs::read(backup_dir(fx.path()).join("manifest.json")).unwrap(), manifest_before);
+
+        let mut cfg = SianimPatchConfig { enabled_hidden_ids: vec![5098, 5130], skills_long_mode: SkillsLongMode::ModeA, ..Default::default() };
+        cfg.rare.fallback_cost_threshold = Some(9999.0);
+        let r1 = apply_sianim_patches_with_options(fx.path(), &cfg, &base, PatchFault::None, Lang::En).unwrap();
+        assert!(!r1.backup_created && r1.byte_patch_count == 3);
+        let live = fs::read(pack_cat_path(fx.path())).unwrap();
+        assert_eq!((live[4], live[11], live[12]), (0x83, 0x2e, 0x06));
+
+        cfg.enabled_hidden_ids = vec![5130];
+        cfg.skills_long_mode = SkillsLongMode::ModeB;
+        let r2 = apply_sianim_patches_with_options(fx.path(), &cfg, &base, PatchFault::None, Lang::En).unwrap();
+        assert!(!r2.backup_created && fs::read(backup_dir(fx.path()).join("manifest.json")).unwrap() == manifest_before);
+        let live_after = fs::read(pack_cat_path(fx.path())).unwrap();
+        assert_eq!((live_after[4], live_after[11], live_after[12]), (0x80, 0x00, 0x06));
+
+        let rev = revert_sianim_to_vanilla_with_options(fx.path(), &base, PatchFault::None, Lang::En).unwrap();
+        assert_eq!(rev.verified_pack_sha256, fx.vanilla_sha);
+        assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), fx.vanilla_pack);
+        assert_eq!(inspect_sianim_disk_status_with_baseline(fx.path(), &base), SianimDiskStatus::Vanilla2720);
+    }
+
+    #[test]
+    fn cb01_cb02_cm01_guards_enforce_version_schema_and_rollback_safety() {
+        let fx = MockInstall::new("guards");
+        let base = fx.baseline();
+        let mut cfg = SianimPatchConfig { enabled_hidden_ids: vec![5098], ..Default::default() };
+        cfg.rare.fallback_cost_threshold = Some(9999.0);
+
+        let mut mod_rare = builtin_vanilla_schema(SchemaTier::Rare);
+        mod_rare.fallback_cost_threshold = 9999.0;
+        fs::write(schemas_dir(fx.path()).join("kick_skill_rare.json"), format_fm27_schema_json(&mod_rare)).unwrap();
+        assert_eq!(
+            inspect_sianim_disk_status_with_baseline(fx.path(), &base),
+            SianimDiskStatus::PatchedByTuner { backup_valid: false, patched_clips: vec![] }
+        );
+        assert!(ensure_vanilla_backup_with_baseline(fx.path(), &base, Lang::En).is_err());
+        assert!(apply_sianim_patches_with_options(fx.path(), &cfg, &base, PatchFault::None, Lang::En).is_err());
+
+        fs::write(schemas_dir(fx.path()).join("kick_skill_rare.json"), format_fm27_schema_json(&builtin_vanilla_schema(SchemaTier::Rare))).unwrap();
+        ensure_vanilla_backup_with_baseline(fx.path(), &base, Lang::En).unwrap();
+        let mut foreign = fx.vanilla_pack.clone();
+        foreign[0] = 0xAA;
+        fs::write(pack_cat_path(fx.path()), &foreign).unwrap();
+        assert!(matches!(inspect_sianim_disk_status_with_baseline(fx.path(), &base), SianimDiskStatus::UnsupportedVersionLocked { .. }));
+        assert_5lang("revert_locked", |l| revert_sianim_to_vanilla_with_options(fx.path(), &base, PatchFault::None, l).unwrap_err().to_string());
+        assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), foreign);
+
+        fs::write(pack_cat_path(fx.path()), &fx.vanilla_pack).unwrap();
+        fs::write(backup_dir(fx.path()).join("kick_skill_rare.json"), r#"{"fallback_cost_threshold":9999.0,"features":[]}"#).unwrap();
+        assert!(matches!(inspect_backup_status_with_baseline(fx.path(), &base), BackupStatus::Corrupted { .. }));
+        let _ = fs::remove_file(backup_dir(fx.path()).join("pack.cat"));
+        let _ = fs::remove_file(backup_dir(fx.path()).join("manifest.json"));
+        assert!(matches!(inspect_backup_status_with_baseline(fx.path(), &base), BackupStatus::Corrupted { .. }));
+
+        assert!(read_optional_file(schemas_dir(fx.path()).as_path()).is_err());
+        let rec_path = fx.path().join("kept.orig.tmp");
+        fs::write(&rec_path, b"orig").unwrap();
+        let failed = rollback_committed(&[CommittedWrite {
+            dst: schemas_dir(fx.path()),
+            recovery: Some(rec_path.clone()),
+            orig_bytes: Some(b"orig".to_vec()),
+        }]);
+        assert_eq!(failed.len(), 1);
+        assert!(rec_path.exists());
+    }
+
+    #[test]
+    fn fault_injection_and_zip_bundle_are_clean() {
+        let fx = MockInstall::new("fault");
+        let base = fx.baseline();
+        let mut cfg = SianimPatchConfig { enabled_hidden_ids: vec![5098], ..Default::default() };
+        cfg.rare.fallback_cost_threshold = Some(9999.0);
+        assert!(apply_sianim_patches_with_options(fx.path(), &cfg, &base, PatchFault::StageFile(1), Lang::Ko).is_err());
+        assert_5lang("lock_rollback", |l| apply_sianim_patches_with_options(fx.path(), &cfg, &base, PatchFault::CommitFile(1), l).unwrap_err().to_string());
+        assert_eq!(fs::read(pack_cat_path(fx.path())).unwrap(), fx.vanilla_pack);
+        assert!(fs::read_dir(pack_cat_path(fx.path()).parent().unwrap()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+
+        cfg.enabled_hidden_ids = vec![5098, 5253];
+        let entries = build_zip_sianim_entries(&cfg, None);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), 4);
+        assert!(names.contains(&"sianim_patches/schemas/kick_skill_rare.json"));
+        assert!(names.contains(&"sianim_patches/pack_patch_manifest.json"));
+        let manifest_bytes = &entries.iter().find(|(n, _)| n.ends_with("manifest.json")).unwrap().1;
+        let manifest: serde_json::Value = serde_json::from_slice(manifest_bytes).unwrap();
+        assert_eq!(manifest["expected_pack_sha256"], EXPECTED_PACK_SHA256);
+        assert_eq!(manifest["byte_patches"].as_array().unwrap().len(), 3);
+        assert_eq!(manifest["known_clip_patches"].as_array().unwrap().len(), 7);
+        assert_eq!(manifest["vanilla_schemas"]["weights"]["kick_skill_rare.json"].as_array().unwrap().len(), 16);
+        let apply_ps1 = std::str::from_utf8(&entries.iter().find(|(n, _)| n.ends_with("apply_sianim_patches.ps1")).unwrap().1).unwrap();
+        let revert_ps1 = std::str::from_utf8(&entries.iter().find(|(n, _)| n.ends_with("revert_sianim_patches.ps1")).unwrap().1).unwrap();
+        let default_dir = r"C:\Program Files (x86)\Steam\steamapps\common\Football Manager 27";
+        assert!(apply_ps1.contains(default_dir) && revert_ps1.contains(default_dir));
+        assert!(!apply_ps1.contains("D:\\") && !revert_ps1.contains("D:\\"));
+    }
+}

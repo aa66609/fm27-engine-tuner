@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/native-hook",
+    "crates/sandbox",
     "crates/gui",
 ]
 default-members = ["crates/gui"]
