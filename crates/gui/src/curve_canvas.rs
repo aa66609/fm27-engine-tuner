@@ -1,8 +1,8 @@
 use crate::i18n::{Lang, pick};
 use crate::tokens::{FONT_MONO, c, ca, rem_scale, tok};
 use gpui::{
-    App, Font, FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window, canvas,
-    point, prelude::*, px, quad,
+    App, Bounds, Font, FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window,
+    canvas, point, prelude::*, px, quad, size,
 };
 
 fn stroke_line(window: &mut Window, p0: Point<Pixels>, p1: Point<Pixels>, width: f32, color: Hsla) {
@@ -178,6 +178,7 @@ pub struct EngineCurveData {
     pub probe_fm: i32,  // 1..=20
     pub anchor_fm: i32, // 12 (mid-anchor) or 20 (FM 27.2.0 top-anchor)
     pub lang: Lang,
+    pub state_badge: Option<String>,
 }
 
 pub fn render_engine_curve(data: EngineCurveData) -> impl IntoElement {
@@ -397,6 +398,53 @@ pub fn render_engine_curve(data: EngineCurveData) -> impl IntoElement {
                     right_align: false,
                 },
             );
+
+            // Compact non-fresh state badge at top-left inside plot area (top-right holds Anchor 20).
+            if let Some(ref badge) = data.state_badge {
+                let b_font = 10.0 * s;
+                let b_line_h = b_font + 2.0 * s;
+                let sh_str: SharedString = badge.clone().into();
+                let run = TextRun {
+                    len: sh_str.len(),
+                    font: Font {
+                        family: fam.into(),
+                        features: Default::default(),
+                        fallbacks: None,
+                        weight: FontWeight::SEMIBOLD,
+                        style: Default::default(),
+                    },
+                    color: c(tok::BOOST_INK),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window
+                    .text_system()
+                    .shape_line(sh_str, px(b_font), &[run], None);
+                let text_w: f32 = shaped.width.into();
+                let pad_x = 5.0 * s;
+                let pad_y = 2.0 * s;
+                let pill_w = text_w + pad_x * 2.0;
+                let pill_h = b_line_h + pad_y * 2.0;
+                let bx = left + 6.0 * s;
+                let by = top + 2.0 * s;
+                if pill_w < plot_w * 0.65 && pill_h < plot_h * 0.45 {
+                    window.paint_quad(quad(
+                        Bounds::new(point(px(bx), px(by)), size(px(pill_w), px(pill_h))),
+                        px(4.0 * s),
+                        c(tok::BOOST_SOFT),
+                        px(1.0),
+                        c(tok::BOOST),
+                        Default::default(),
+                    ));
+                    let _ = shaped.paint(
+                        point(px(bx + pad_x), px(by + pad_y)),
+                        px(b_line_h),
+                        window,
+                        cx,
+                    );
+                }
+            }
         },
     )
     .size_full()

@@ -4,12 +4,15 @@ use crate::deploy_text::{self, DeployText};
 use crate::{star_text::{star_diff_label, star_mode_chip}, toast::{ToastPlacement, toast_placement}, ws::setting_change_count};
 use crate::engine::{GLOSSARY, GlossaryTab, glossary_by_key};
 use crate::i18n::{
-    Lang, attr_name, format_plain_diff, match_scope_pill_label,
-    match_scope_short_badge, preset_label, zoom_auto_label, zoom_breakdown, zoom_popover_title,
+    Lang, attr_name, format_plain_diff, match_scope_pill_label, match_scope_short_badge,
+    option_c_aligned_chip_label, option_c_apply_button_label, option_c_import_preview_note,
+    option_c_preview_summary, preset_label, zoom_auto_label, zoom_breakdown, zoom_popover_title,
     zoom_reset_label,
 };
-use crate::model::{LeverConfig, MatchScope, attr_matches_query};
-use crate::packager::{Fm27DetectSource, has_bundled_plugin, open_in_explorer};
+use crate::model::{LeverConfig, MatchScope, OptionCOptimizeReport, attr_matches_query};
+use crate::packager::{
+    ConflictKind, ConflictingPlugin, Fm27DetectSource, has_bundled_plugin, open_in_explorer,
+};
 use crate::profiles::format_short_time;
 use crate::settings::LangPref;
 use crate::tokens::{FONT_MONO, c, ca, floating_shadow_scaled, tok, u};
@@ -19,6 +22,14 @@ use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, div,
     prelude::*, px,
 };
+
+pub(crate) fn should_show_option_c_aligned_chip(
+    cfg: &LeverConfig,
+    opt_preview: OptionCOptimizeReport,
+    has_warnings: bool,
+) -> bool {
+    opt_preview.is_empty() && cfg.active_channel_count() > 0 && !has_warnings
+}
 
 impl TunerApp {
     pub(crate) fn render_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -596,7 +607,10 @@ impl TunerApp {
                     let diffs = prev.config.plain_diffs_from(&self.config);
                     let scope_changed = prev.config.scope != self.config.scope;
                     let total_diffs = diffs.len() + setting_change_count(&prev.config, &self.config);
-                    let prev_warnings = prev.config.validate_lang(self.lang).warnings;
+                    let prev_val = prev.config.validate_lang(self.lang);
+                    let prev_warnings = prev_val.warnings;
+                    let prev_notices = prev_val.notices;
+                    let prev_opt = prev.config.preview_option_c_optimization();
                     let diff_summary = if total_diffs == 0 {
                         self.t("與目前工作台設定完全相同。", "与当前工作台设置完全相同。", "Identical to your current workbench.", "현재 설정과 완전히 동일합니다.", "現在の設定と完全に同一です。").to_string()
                     } else {
@@ -742,8 +756,26 @@ impl TunerApp {
                                             .text_color(c(tok::INK))
                                             .child(diff_summary),
                                     )
+                                    .when(!prev_opt.is_empty(), |box_d| {
+                                        box_d.child(
+                                            div()
+                                                .px(u(8.))
+                                                .py(u(6.))
+                                                .rounded(u(6.))
+                                                .bg(c(tok::PRIMARY_SOFT))
+                                                .border_1()
+                                                .border_color(c(tok::PRIMARY))
+                                                .text_size(u(11.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(tok::INK))
+                                                .child(option_c_import_preview_note(prev_opt, self.lang)),
+                                        )
+                                    })
                                     .when(!prev_warnings.is_empty(), |box_d| {
                                         box_d.child(self.render_validation_warnings_box(&prev_warnings, 4))
+                                    })
+                                    .when(!prev_notices.is_empty(), |box_d| {
+                                        box_d.child(self.render_validation_notices_box(&prev_notices, 3))
                                     })
                                     .child(self.render_text_field(
                                         "pf-imp-name",
@@ -1293,13 +1325,215 @@ impl TunerApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_validation_notices_box(&self, notices: &[String], max_items: usize) -> AnyElement {
+        let total = notices.len();
+        let shown: Vec<String> = notices.iter().take(max_items).cloned().collect();
+        let overflow = total.saturating_sub(max_items);
+        div()
+            .flex_none()
+            .p(u(9.))
+            .rounded(u(8.))
+            .bg(c(tok::NERF_SOFT))
+            .border_1()
+            .border_color(c(tok::NERF))
+            .flex()
+            .flex_col()
+            .gap(u(4.))
+            .child(
+                div()
+                    .text_size(u(11.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(tok::NERF_INK))
+                    .child(match self.lang {
+                        Lang::ZhTw => format!("FM 27.2.0 引擎說明（{total} 項）"),
+                        Lang::ZhCn => format!("FM 27.2.0 引擎说明（{total} 项）"),
+                        Lang::En => format!("FM 27.2.0 Engine Notes ({total})"),
+                        Lang::Ko => format!("FM 27.2.0 엔진 참고 사항 ({total}건)"),
+                        Lang::Ja => format!("FM 27.2.0 エンジン補足（{total}件）"),
+                    }),
+            )
+            .children(shown.into_iter().map(|n| {
+                div()
+                    .text_size(u(11.))
+                    .line_height(u(15.5))
+                    .text_color(c(tok::INK))
+                    .child(format!("• {n}"))
+            }))
+            .when(overflow > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(u(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(tok::NERF_INK))
+                        .child(match self.lang {
+                            Lang::ZhTw => format!("…另有 {overflow} 項說明"),
+                            Lang::ZhCn => format!("…另有 {overflow} 项说明"),
+                            Lang::En => format!("…and {overflow} more"),
+                            Lang::Ko => format!("…외 {overflow}건"),
+                            Lang::Ja => format!("…他 {overflow} 件"),
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_conflict_warning_card(
+        &self,
+        conflicts: &[ConflictingPlugin],
+        plugins_dir: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = conflicts.len();
+        let has_rf = conflicts.iter().any(|c| c.kind == ConflictKind::RealFootball);
+        let title = match (self.lang, has_rf) {
+            (Lang::ZhTw, true) => format!("偵測到衝突的比賽引擎外掛（{count} 項）"),
+            (Lang::ZhTw, false) => format!("偵測到其他 levers.cfg 外掛（{count} 項）"),
+            (Lang::ZhCn, true) => format!("检测到冲突的比赛引擎插件（{count} 项）"),
+            (Lang::ZhCn, false) => format!("检测到其他 levers.cfg 插件（{count} 项）"),
+            (Lang::En, true) => format!("Conflicting Match-Engine Mod Detected ({count})"),
+            (Lang::En, false) => format!("Another levers.cfg Mod Detected ({count})"),
+            (Lang::Ko, true) => format!("충돌하는 경기 엔진 모드 감지 ({count}건)"),
+            (Lang::Ko, false) => format!("다른 levers.cfg 모드 감지 ({count}건)"),
+            (Lang::Ja, true) => format!("競合する試合エンジン Mod を検出（{count}件）"),
+            (Lang::Ja, false) => format!("別の levers.cfg Mod を検出（{count}件）"),
+        };
+        let desc = self.t(
+            "同時載入多個修改比賽引擎的外掛會造成重複計算，或觸發安全自動停用；請先移除或改名為 .disabled 再重開遊戲（本次仍可照常套用）。",
+            "同时加载多个比赛引擎插件会导致重复生效或触发自动停用保护；请先删除冲突文件或改名为 .disabled 后再重启 FM27（不影响本次应用）。",
+            "Running multiple match-engine mods together causes conflicts or triggers safe auto-disable. Remove or rename them to .disabled before launching FM27 (you can still apply settings now).",
+            "경기 엔진 모드를 여러 개 함께 실행하면 충돌하거나 안전 보호로 자동 비활성화됩니다. FM27 실행 전에 제거하거나 .disabled로 이름을 바꾸세요(적용은 계속 가능).",
+            "複数の試合エンジン改変 Mod を同時に読み込むと、競合や安全ガードによる自動停止の原因になります。FM27 起動前に削除するか拡張子を .disabled に変更してください（反映自体は続行できます）。",
+        );
+        div()
+            .flex_none()
+            .p(u(10.))
+            .rounded(u(8.))
+            .bg(c(tok::ERR_SOFT))
+            .border_1()
+            .border_color(c(tok::ERR))
+            .flex()
+            .flex_col()
+            .gap(u(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .text_size(u(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(tok::ERR))
+                            .child(title),
+                    )
+                    .when_some(plugins_dir, |row, dir| {
+                        row.child(
+                            div()
+                                .id("dep-open-plugins")
+                                .flex_none()
+                                .h(u(24.))
+                                .px(u(8.))
+                                .rounded(u(6.))
+                                .bg(c(tok::SURFACE))
+                                .border_1()
+                                .border_color(c(tok::ERR))
+                                .hover(|s| s.bg(c(tok::ERR_SOFT)))
+                                .text_size(u(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(tok::ERR))
+                                .flex()
+                                .items_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |_this, _, _, _| {
+                                    open_in_explorer(&dir);
+                                }))
+                                .child(self.t(
+                                    "開啟 plugins 資料夾",
+                                    "打开 plugins 文件夹",
+                                    "Open Plugins Folder",
+                                    "plugins 폴더 열기",
+                                    "plugins フォルダを開く",
+                                )),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(u(11.))
+                    .line_height(u(15.5))
+                    .text_color(c(tok::INK))
+                    .child(desc),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(3.))
+                    .children(conflicts.iter().map(|item| {
+                        let tag = match item.kind {
+                            ConflictKind::RealFootball => self.t(
+                                "RealFootball 引擎外掛",
+                                "RealFootball 引擎插件",
+                                "RealFootball hook",
+                                "RealFootball 훅",
+                                "RealFootball フック",
+                            ),
+                            ConflictKind::OtherLeversMod => self.t(
+                                "其他 levers.cfg",
+                                "其他 levers.cfg",
+                                "Other levers.cfg",
+                                "다른 levers.cfg",
+                                "別 Mod の levers.cfg",
+                            ),
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(6.))
+                            .px(u(7.))
+                            .py(u(3.))
+                            .rounded(u(5.))
+                            .bg(c(tok::SURFACE))
+                            .border_1()
+                            .border_color(c(tok::LINE))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(u(11.))
+                                    .text_color(c(tok::INK))
+                                    .child(item.rel_path.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(u(5.))
+                                    .py(u(1.))
+                                    .rounded(u(4.))
+                                    .bg(c(tok::ERR_SOFT))
+                                    .text_size(u(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(tok::ERR))
+                                    .child(tag),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// `修改摘要` Popover
     fn render_summary_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let diffs = self.config.plain_diffs_from(&self.baseline_config);
         let scope_changed = self.config.scope != self.baseline_config.scope;
         let star_label = star_diff_label(&self.baseline_config.star_flair, &self.config.star_flair, self.lang);
         let star_mode_kept = self.baseline_config.star_flair.mode == self.config.star_flair.mode;
-        let val_warnings = self.config.validate_lang(self.lang).warnings;
+        let val_rep = self.config.validate_lang(self.lang);
+        let val_warnings = val_rep.warnings;
+        let val_notices = val_rep.notices;
+        let opt_preview = self.config.preview_option_c_optimization();
+        let show_opt_aligned =
+            should_show_option_c_aligned_chip(&self.config, opt_preview, !val_warnings.is_empty());
         let base_lbl = if let Some(ref nm) = self.active_profile_name {
             match self.lang {
                 Lang::ZhTw => format!("方案「{nm}」"),
@@ -1386,11 +1620,102 @@ impl TunerApp {
                     .flex()
                     .flex_col()
                     .gap(u(3.))
+                    .when(!opt_preview.is_empty(), |box_d| {
+                        let has_fix = opt_preview.capped_to_100 > 0 || opt_preview.normalized_mixes > 0;
+                        let (bg_col, bd_col, txt_col) = if has_fix {
+                            (tok::BOOST_SOFT, tok::BOOST, tok::BOOST_INK)
+                        } else {
+                            (tok::PRIMARY_SOFT, tok::PRIMARY, tok::INK)
+                        };
+                        box_d.child(
+                            div()
+                                .flex_none()
+                                .mb(u(5.))
+                                .p(u(8.))
+                                .rounded(u(8.))
+                                .bg(c(bg_col))
+                                .border_1()
+                                .border_color(c(bd_col))
+                                .flex()
+                                .flex_col()
+                                .gap(u(6.))
+                                .child(
+                                    div()
+                                        .text_size(u(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(txt_col))
+                                        .child(option_c_preview_summary(opt_preview, self.lang)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id("sum-apply-option-c")
+                                                .h(u(26.))
+                                                .px(u(10.))
+                                                .rounded(u(6.))
+                                                .bg(c(tok::PRIMARY))
+                                                .hover(|s| s.bg(c(tok::PRIMARY_HOVER)))
+                                                .text_size(u(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c(tok::PRIMARY_INK))
+                                                .whitespace_nowrap()
+                                                .flex()
+                                                .items_center()
+                                                .cursor(CursorStyle::PointingHand)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.action_apply_option_c_recommended(cx);
+                                                }))
+                                                .child(option_c_apply_button_label(self.lang)),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(show_opt_aligned, |box_d| {
+                        box_d.child(
+                            div()
+                                .id("sum-option-c-aligned")
+                                .flex_none()
+                                .mb(u(5.))
+                                .px(u(8.))
+                                .py(u(5.))
+                                .rounded(u(7.))
+                                .bg(c(tok::SURFACE_SUBTLE))
+                                .border_1()
+                                .border_color(c(tok::LINE))
+                                .flex()
+                                .items_center()
+                                .gap(u(5.))
+                                .child(
+                                    div()
+                                        .text_size(u(11.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(tok::PRIMARY))
+                                        .child("✓"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(u(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(tok::MUTED))
+                                        .child(option_c_aligned_chip_label(self.lang)),
+                                ),
+                        )
+                    })
                     .when(!val_warnings.is_empty(), |box_d| {
                         box_d.child(
                             div()
                                 .pb(u(5.))
                                 .child(self.render_validation_warnings_box(&val_warnings, 5)),
+                        )
+                    })
+                    .when(!val_notices.is_empty(), |box_d| {
+                        box_d.child(
+                            div()
+                                .pb(u(5.))
+                                .child(self.render_validation_notices_box(&val_notices, 4)),
                         )
                     })
                     .when(scope_changed, |box_d| {
@@ -1885,7 +2210,17 @@ impl TunerApp {
         });
 
         let env_note = self.fm27_info.as_ref().map(|i| self.deploy_environment(i));
+        let conflicts: Vec<ConflictingPlugin> = self
+            .fm27_info
+            .as_ref()
+            .map(|i| i.conflicting_plugins.clone())
+            .unwrap_or_default();
+        let plugins_dir = self
+            .fm27_info
+            .as_ref()
+            .map(|i| i.path.join("BepInEx").join("plugins"));
         let (deploy_warnings, warning_rows) = self.deploy_warnings();
+        let deploy_notices = self.config.validate_lang(self.lang).notices;
         let watched_only = pending_scope == MatchScope::WatchedOnly;
         let next_scope = match pending_scope {
             MatchScope::All => MatchScope::WatchedOnly,
@@ -2114,26 +2449,38 @@ impl TunerApp {
                             .when(!deploy_warnings.is_empty(), |d| {
                                 d.child(self.render_validation_warnings_box(&deploy_warnings, warning_rows))
                             })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px(u(10.))
-                                    .py(u(7.))
-                                    .rounded(u(7.))
-                                    .bg(c(tok::SURFACE_SUBTLE))
-                                    .border_1()
-                                    .border_color(c(tok::LINE))
-                                    .text_size(u(11.))
-                                    .line_height(u(16.))
-                                    .text_color(c(tok::MUTED))
-                                    .child(self.t(
-                                        "提醒：若先前曾安裝過其他修改比賽引擎的模組，請先從 BepInEx/plugins/ 移除，以免發生衝突或重複套用。",
-                                        "提示：如果之前安装过其他修改比赛引擎的 Mod，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
-                                        "Note: If you previously installed any other match-engine-modifying mod, remove it from BepInEx/plugins/ first to avoid conflicts.",
-                                        "안내: 이전에 다른 경기 엔진 수정 모드를 설치한 적이 있다면 충돌을 피하기 위해 BepInEx/plugins/에서 먼저 제거하세요.",
-                                        "注意：他の試合エンジン改変 Mod を導入している場合は、競合を防ぐため先に BepInEx/plugins/ から削除してください。",
-                                    )),
-                            )
+                            .when(!deploy_notices.is_empty(), |d| {
+                                d.child(self.render_validation_notices_box(&deploy_notices, 3))
+                            })
+                            .when(!conflicts.is_empty(), |d| {
+                                d.child(self.render_conflict_warning_card(
+                                    &conflicts,
+                                    plugins_dir.clone(),
+                                    cx,
+                                ))
+                            })
+                            .when(conflicts.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .px(u(10.))
+                                        .py(u(7.))
+                                        .rounded(u(7.))
+                                        .bg(c(tok::SURFACE_SUBTLE))
+                                        .border_1()
+                                        .border_color(c(tok::LINE))
+                                        .text_size(u(11.))
+                                        .line_height(u(16.))
+                                        .text_color(c(tok::MUTED))
+                                        .child(self.t(
+                                            "提醒：若先前曾安裝過其他修改比賽引擎的模組，請先從 BepInEx/plugins/ 移除，以免發生衝突或重複套用。",
+                                            "提示：如果之前安装过其他修改比赛引擎的 Mod，请先从 BepInEx/plugins/ 删除，以免发生冲突或重复生效。",
+                                            "Note: If you previously installed any other match-engine-modifying mod, remove it from BepInEx/plugins/ first to avoid conflicts.",
+                                            "안내: 이전에 다른 경기 엔진 수정 모드를 설치한 적이 있다면 충돌을 피하기 위해 BepInEx/plugins/에서 먼저 제거하세요.",
+                                            "注意：他の試合エンジン改変 Mod を導入している場合は、競合を防ぐため先に BepInEx/plugins/ から削除してください。",
+                                        )),
+                                )
+                            })
                     )
                     .child(
                         div()
@@ -2459,5 +2806,63 @@ impl TunerApp {
             .children(preview_lines)
             .children(ime)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::BuiltinPreset;
+
+    #[test]
+    fn option_c_aligned_chip_hides_on_vanilla_off_star_only_and_warnings() {
+        // 1. Mod Off (VanillaOff): 0 active attribute channels -> never show aligned chip
+        let vanilla_off = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        assert_eq!(vanilla_off.active_channel_count(), 0);
+        let off_preview = vanilla_off.preview_option_c_optimization();
+        assert!(off_preview.is_empty());
+        assert!(!should_show_option_c_aligned_chip(
+            &vanilla_off,
+            off_preview,
+            !vanilla_off.validate_lang(Lang::En).warnings.is_empty(),
+        ));
+
+        // 2. 0-channel star-only config -> never show aligned chip
+        let star_only = LeverConfig::parse_strict("star_flair_mode vanilla_cap\n").unwrap();
+        assert_eq!(star_only.active_channel_count(), 0);
+        let star_preview = star_only.preview_option_c_optimization();
+        assert!(star_preview.is_empty());
+        assert!(!should_show_option_c_aligned_chip(
+            &star_only,
+            star_preview,
+            !star_only.validate_lang(Lang::En).warnings.is_empty(),
+        ));
+
+        // 3. Zero-mix warning config (0.000 sum) even after Option C pass -> active warning hides chip
+        let mut zero_mix = LeverConfig::parse_strict("mix 41 41 0.0\n").unwrap();
+        let _ = zero_mix.apply_option_c_recommended();
+        assert!(zero_mix.active_channel_count() > 0);
+        let zm_preview = zero_mix.preview_option_c_optimization();
+        assert!(zm_preview.is_empty());
+        let zm_warnings = zero_mix.validate_lang(Lang::En).warnings;
+        assert!(!zm_warnings.is_empty(), "zero-mix 0.000 must emit validation warning");
+        assert!(!should_show_option_c_aligned_chip(&zero_mix, zm_preview, true));
+
+        // 4. Unoptimized active config (Balanced before Option C) -> banner shows, aligned chip hides
+        let balanced = LeverConfig::balanced();
+        let bal_preview = balanced.preview_option_c_optimization();
+        assert!(!bal_preview.is_empty());
+        assert!(!should_show_option_c_aligned_chip(&balanced, bal_preview, false));
+
+        // 5. Aligned active config (Balanced after apply_option_c_recommended) -> aligned chip shows
+        let mut aligned = LeverConfig::balanced();
+        let _ = aligned.apply_option_c_recommended();
+        assert!(aligned.active_channel_count() > 0);
+        let aligned_preview = aligned.preview_option_c_optimization();
+        assert!(aligned_preview.is_empty());
+        assert!(aligned.validate_lang(Lang::En).warnings.is_empty());
+        assert!(should_show_option_c_aligned_chip(&aligned, aligned_preview, false));
+        // Even an aligned config hides the green chip if validation warnings are present
+        assert!(!should_show_option_c_aligned_chip(&aligned, aligned_preview, true));
     }
 }

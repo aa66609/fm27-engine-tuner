@@ -2,10 +2,11 @@ use crate::app::TunerApp;
 use crate::copy_app;
 use crate::engine::{
     PrecompTier, TextSpan, axis_max, curve_compact, curve_plain_phrase, engine_attr,
-    glossary_short_label, pairings_for, span_compare, split_glossary_spans, trace_attr,
+    glossary_short_label, pairings_for, span_compare_in_state, split_glossary_spans,
+    trace_attr_in_state,
 };
-use crate::i18n::{Lang, attr_name, category_name};
-use crate::model::{attr_category, pivot_fm_for};
+use crate::i18n::{AttrBadgeTone, Lang, attr_name, category_name, dossier_engine_notes};
+use crate::model::{ENGINE_MAX_RAW, attr_category, pivot_fm_for_bounds};
 use crate::tokens::{FONT_MONO, c, ca, tok, u};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, SharedString, div, prelude::*,
@@ -122,7 +123,8 @@ impl TunerApp {
         let info = engine_attr(id);
         let name = attr_name(id, self.lang);
         let cat = category_name(attr_category(id), self.lang);
-        let sp = span_compare(&self.config, id);
+        let sp = span_compare_in_state(&self.config, id, self.match_state);
+        let state_badge = self.match_state.badge_label(self.lang);
         let max_v = axis_max(id).max(1);
         let gated = info.gated();
         let help = self.config.help_share(id);
@@ -449,16 +451,37 @@ impl TunerApp {
                     )
                     .child(
                         div()
-                            .px(u(6.))
-                            .py(u(1.))
-                            .rounded(u(4.))
-                            .bg(c(tok::CODE_BG))
-                            .border_1()
-                            .border_color(c(tok::LINE))
-                            .font_family(FONT_MONO)
-                            .text_size(u(10.5))
-                            .text_color(c(tok::SUBTLE))
-                            .child(ref_tag),
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
+                            .when_some(state_badge.clone(), |row, sb| {
+                                row.child(
+                                    div()
+                                        .px(u(5.))
+                                        .py(u(1.))
+                                        .rounded(u(4.))
+                                        .bg(c(tok::BOOST_SOFT))
+                                        .border_1()
+                                        .border_color(c(tok::BOOST))
+                                        .text_size(u(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(tok::BOOST_INK))
+                                        .child(sb),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .px(u(6.))
+                                    .py(u(1.))
+                                    .rounded(u(4.))
+                                    .bg(c(tok::CODE_BG))
+                                    .border_1()
+                                    .border_color(c(tok::LINE))
+                                    .font_family(FONT_MONO)
+                                    .text_size(u(10.5))
+                                    .text_color(c(tok::SUBTLE))
+                                    .child(ref_tag),
+                            ),
                     ),
             )
             // Vanilla why line
@@ -670,7 +693,45 @@ impl TunerApp {
                         cx,
                     )),
             )
-            .child(self.render_rich_line("dz-m-note", &read_takeaway, tok::MUTED, 11.5, cx));
+            .child(self.render_rich_line("dz-m-note", &read_takeaway, tok::MUTED, 11.5, cx))
+            .children({
+                let v23_notes = dossier_engine_notes(id, self.lang);
+                (!v23_notes.is_empty()).then(|| {
+                    div()
+                        .pt(u(4.))
+                        .border_t_1()
+                        .border_color(c(tok::LINE))
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .children(v23_notes.into_iter().map(|(tone, txt)| {
+                            let (bg, border, fg) = match tone {
+                                AttrBadgeTone::Danger => (tok::ERR_SOFT, tok::ERR, tok::ERR),
+                                AttrBadgeTone::FreshGreen => {
+                                    (tok::PRIMARY_SOFT, tok::PRIMARY, tok::PRIMARY)
+                                }
+                                AttrBadgeTone::HeadroomBlue
+                                | AttrBadgeTone::HeadroomBlueActive => {
+                                    (tok::NERF_SOFT, tok::NERF, tok::NERF_INK)
+                                }
+                                AttrBadgeTone::FlatTopAmber | AttrBadgeTone::AvoidIsoAmber => {
+                                    (tok::BOOST_SOFT, tok::BOOST, tok::BOOST_INK)
+                                }
+                            };
+                            div()
+                                .px(u(7.))
+                                .py(u(4.))
+                                .rounded(u(6.))
+                                .bg(c(bg))
+                                .border_1()
+                                .border_color(c(border))
+                                .text_size(u(11.))
+                                .line_height(u(15.5))
+                                .text_color(c(fg))
+                                .child(txt)
+                        }))
+                })
+            });
 
         // Section 3: 實戰動作搭配公式 (flows naturally inside unified `.dz-body`, NO nested scroll!)
         let pairs_section = div()
@@ -970,9 +1031,17 @@ impl TunerApp {
     }
 
     fn render_score5_table(&self, id: i32) -> AnyElement {
-        let a = self.config.channel(id).remap.map(|r| r.a).unwrap_or(1.0);
-        let anc_fm = pivot_fm_for(id, a);
-        let traces: Vec<_> = SCORE5_FM.iter().map(|&fm| trace_attr(&self.config, id, fm)).collect();
+        let (a, hi) = self
+            .config
+            .channel(id)
+            .remap
+            .map(|r| (r.a, r.hi))
+            .unwrap_or((1.0, ENGINE_MAX_RAW));
+        let anc_fm = pivot_fm_for_bounds(id, a, hi);
+        let traces: Vec<_> = SCORE5_FM
+            .iter()
+            .map(|&fm| trace_attr_in_state(&self.config, id, fm, self.match_state))
+            .collect();
         div()
             .rounded(u(7.))
             .border_1()

@@ -510,6 +510,19 @@ pub enum Fm27DetectSource {
     Manual,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConflictKind {
+    RealFootball,
+    OtherLeversMod,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictingPlugin {
+    pub kind: ConflictKind,
+    pub rel_path: String,
+    pub file_name: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Fm27InstallInfo {
     pub path: PathBuf,
@@ -517,6 +530,85 @@ pub struct Fm27InstallInfo {
     pub has_bepinex: bool,
     pub has_mod_installed: bool,
     pub existing_levers: Option<PathBuf>,
+    pub conflicting_plugins: Vec<ConflictingPlugin>,
+}
+
+/// Read-only scan of `<game_dir>/BepInEx/plugins` (up to directory depth 3, case-insensitive)
+/// for known conflicting match-engine mods:
+/// - `realfootball_native.dll` / `realfootball*.dll` -> [`ConflictKind::RealFootball`]
+/// - Any `levers.cfg` outside `FM27EngineTuner/` -> [`ConflictKind::OtherLeversMod`]
+///
+/// Skips our own `FM27EngineTuner/` folder, symlinks, and `.disabled` / `.bak` entries.
+pub fn scan_conflicting_plugins(plugins_dir: &Path) -> Vec<ConflictingPlugin> {
+    const MAX_DIR_DEPTH: usize = 3;
+    let mut found = Vec::new();
+    if !plugins_dir.is_dir() {
+        return found;
+    }
+
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        out: &mut Vec<ConflictingPlugin>,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".disabled") || lower.ends_with(".bak") {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if depth == 0 && lower == PLUGIN_DIR_NAME.to_ascii_lowercase() {
+                    continue;
+                }
+                if depth < MAX_DIR_DEPTH {
+                    walk(root, &path, depth + 1, out);
+                }
+            } else if ft.is_file() {
+                let kind = if lower.starts_with("realfootball") && lower.ends_with(".dll") {
+                    Some(ConflictKind::RealFootball)
+                } else if lower == FILE_LEVERS_CFG {
+                    Some(ConflictKind::OtherLeversMod)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push(ConflictingPlugin {
+                        kind,
+                        rel_path: rel,
+                        file_name: name.into_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    walk(plugins_dir, plugins_dir, 0, &mut found);
+    found.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| a.rel_path.to_ascii_lowercase().cmp(&b.rel_path.to_ascii_lowercase()))
+    });
+    found
 }
 
 /// Validates that `dir` is an actual Football Manager 27 installation (excluding FM26/older versions
@@ -582,12 +674,14 @@ pub fn inspect_fm27_dir(dir: &Path, source: Fm27DetectSource) -> Fm27InstallInfo
         plugin_dir.join(FILE_CSHARP_DLL).is_file() && plugin_dir.join(FILE_NATIVE_DLL).is_file();
     let cfg = plugin_dir.join(FILE_LEVERS_CFG);
     let existing_levers = if cfg.is_file() { Some(cfg) } else { None };
+    let conflicting_plugins = scan_conflicting_plugins(&plugins_root);
     Fm27InstallInfo {
         path: dir.to_path_buf(),
         source,
         has_bepinex,
         has_mod_installed,
         existing_levers,
+        conflicting_plugins,
     }
 }
 
@@ -1517,5 +1611,51 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp_preflight);
         let _ = fs::remove_dir_all(&tmp_game);
         let _ = fs::remove_dir_all(&mock_root);
+    }
+
+    #[test]
+    fn scan_conflicting_plugins_detects_realfootball_and_other_levers_with_depth_and_exclusions() {
+        let tmp_game = std::env::temp_dir().join("fm27_tuner_conflict_scan_test");
+        let _ = fs::remove_dir_all(&tmp_game);
+        let plugins = tmp_game.join("BepInEx").join("plugins");
+        let own = plugins.join("fm27enginetuner");
+        let rf_dir = plugins.join("RealFootball");
+        let other_dir = plugins.join("AnotherMod");
+        let disabled_dir = plugins.join("RealFootball.disabled");
+        let depth3 = plugins.join("a").join("b").join("c");
+        let depth4 = depth3.join("d");
+        for d in [&own, &rf_dir, &other_dir, &disabled_dir, &depth3, &depth4] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(tmp_game.join("fm.exe"), b"").unwrap();
+        fs::write(own.join("levers.cfg"), b"remap 38 1 0 1 100\n").unwrap();
+        fs::write(own.join("fm27_engine_hook.dll"), b"MZ").unwrap();
+        fs::write(rf_dir.join("realfootball_native.dll.disabled"), b"MZ").unwrap();
+        fs::write(other_dir.join("levers.cfg.bak"), b"").unwrap();
+        fs::write(disabled_dir.join("realfootball_native.dll"), b"MZ").unwrap();
+        fs::write(plugins.join("UnityExplorer.dll"), b"MZ").unwrap();
+        fs::write(depth4.join("realfootball_deep.dll"), b"MZ").unwrap();
+        fs::write(rf_dir.join("RealFootball_Native.DLL"), b"MZ").unwrap();
+        fs::write(other_dir.join("LEVERS.CFG"), b"remap 22 1 0 1 100\n").unwrap();
+        fs::write(depth3.join("realfootball27.dll"), b"MZ").unwrap();
+
+        let info = inspect_fm27_dir(&tmp_game, Fm27DetectSource::Manual);
+        assert_eq!(info.conflicting_plugins.len(), 3);
+        assert_eq!(info.conflicting_plugins[0].kind, ConflictKind::RealFootball);
+        assert_eq!(info.conflicting_plugins[0].rel_path, "a/b/c/realfootball27.dll");
+        assert_eq!(info.conflicting_plugins[1].kind, ConflictKind::RealFootball);
+        assert_eq!(
+            info.conflicting_plugins[1].rel_path,
+            "RealFootball/RealFootball_Native.DLL"
+        );
+        assert_eq!(info.conflicting_plugins[2].kind, ConflictKind::OtherLeversMod);
+        assert_eq!(info.conflicting_plugins[2].rel_path, "AnotherMod/LEVERS.CFG");
+
+        fs::remove_file(rf_dir.join("RealFootball_Native.DLL")).unwrap();
+        fs::remove_file(other_dir.join("LEVERS.CFG")).unwrap();
+        fs::remove_file(depth3.join("realfootball27.dll")).unwrap();
+        assert!(scan_conflicting_plugins(&plugins).is_empty());
+
+        let _ = fs::remove_dir_all(&tmp_game);
     }
 }

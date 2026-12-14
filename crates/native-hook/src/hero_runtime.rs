@@ -461,6 +461,7 @@ unsafe fn apply_hero_mode_to_match_inner(
                 salt_modified: false,
             },
         );
+        let first_raw_write = snapshot.last_raw_flair.is_none();
 
         let my_goals = team_goals[sp.team_idx];
         let opp_goals = team_goals[1 - sp.team_idx];
@@ -487,6 +488,15 @@ unsafe fn apply_hero_mode_to_match_inner(
             opps_within_radius,
         ) {
             if plan.new_raw_flair != cur_raw_flair {
+                if first_raw_write {
+                    unsafe {
+                        ensure_role_isolation_snapshot_before_raw_write(
+                            sp.player_ptr,
+                            sp.uid,
+                            snapshot.orig_raw_flair,
+                        );
+                    }
+                }
                 unsafe {
                     *(sp.player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *mut i8) = plan.new_raw_flair;
                 }
@@ -620,6 +630,30 @@ pub unsafe fn apply_hero_mode_to_match(
     }
 }
 
+/// Captures the 69-byte pre-boost attribute block from `player_ptr + MP_GK_POS_OFFSET` on a
+/// Hero player's first in-match `MP_FLAIR_SIGNED_OFFSET` write and registers it into Option C's
+/// snapshot registry only if absent (never overwriting an existing pre-remap `vtable[20]` snapshot).
+///
+/// # Safety
+/// `player_ptr + MP_GK_POS_OFFSET` must be verified readable for [`crate::hook::ATTR_BLOCK_LEN`]
+/// bytes (guaranteed by `scan::check_hero_player_rw`).
+pub(super) unsafe fn ensure_role_isolation_snapshot_before_raw_write(
+    player_ptr: *const u8,
+    uid: u32,
+    orig_raw_flair: i8,
+) {
+    let mut pre_block = [0u8; crate::hook::ATTR_BLOCK_LEN];
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            player_ptr.add(MP_GK_POS_OFFSET),
+            pre_block.as_mut_ptr(),
+            crate::hook::ATTR_BLOCK_LEN,
+        );
+    }
+    pre_block[crate::role_isolation::ATTR_IDX_FLAIR] = orig_raw_flair as u8;
+    let _ = crate::role_isolation::ensure_vanilla_snapshot_for_player(uid, &pre_block);
+}
+
 #[cfg(test)]
 mod tests {
     mod hookfix_tests;
@@ -635,6 +669,7 @@ mod tests {
     #[cfg(windows)]
     use crate::win32;
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     #[inline]
     fn range_readable(addr: usize, len: usize) -> bool {
         #[cfg(windows)]
@@ -647,6 +682,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     #[inline]
     fn range_writable(addr: usize, len: usize) -> bool {
         #[cfg(windows)]
@@ -2839,5 +2875,221 @@ mod tests {
             apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
         };
         assert!(players[0] == vanilla[0], "the remaining hero's snapshot was kept");
+    }
+
+    #[test]
+    fn mid_match_hero_activation_and_hot_add_isolate_role_rating_without_clobbering_vt20_remap() {
+        use std::sync::Arc;
+        use crate::hook::{ATTR_BLOCK_LEN, apply_in_match_post_call};
+        use crate::role_isolation::{
+            ATTR_IDX_FLAIR, BasePlayingDataShadow, PLAYING_DATA_ATTRS_OFFSET,
+            dispatch_role_rating, global_registry_ref, lookup_vanilla_snapshot,
+            record_vanilla_snapshot,
+        };
+
+        unsafe extern "system" fn mock_orig_flair(
+            this: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            unsafe { *this.add(PLAYING_DATA_ATTRS_OFFSET + ATTR_IDX_FLAIR) }
+        }
+
+        unsafe extern "system" fn mock_base_flair(
+            shadow_ptr: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            let shadow = unsafe { &*(shadow_ptr as *const BasePlayingDataShadow) };
+            shadow.attrs[ATTR_IDX_FLAIR]
+        }
+
+        let fill_valid_attrs = |p: &mut [u8], uid_salt: u8, finishing: u8, flair: u8| {
+            for (i, slot) in p[MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + 15].iter_mut().enumerate() {
+                *slot = if i == 9 { 20 } else { 1 };
+            }
+            for (i, slot) in p[MP_GK_POS_OFFSET + 15..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]
+                .iter_mut()
+                .enumerate()
+            {
+                *slot = (((i + 15 + uid_salt as usize * 3) * 7) % 60 + 20) as u8;
+            }
+            p[MP_GK_POS_OFFSET + 22] = finishing;
+            p[MP_GK_POS_OFFSET + ATTR_IDX_FLAIR] = flair;
+        };
+
+        let eval_flair = |p: &mut [u8], uid: u32, role_mask: u64| unsafe {
+            dispatch_role_rating(
+                p.as_mut_ptr().add(0x478),
+                role_mask,
+                0x10,
+                18,
+                -1,
+                1,
+                false,
+                false,
+                mock_orig_flair as *const () as usize,
+                mock_base_flair as *const () as usize,
+                0x1_84EF_4B48,
+                global_registry_ref(),
+                |_| uid,
+            )
+        };
+
+        let uid_off_to_on: u32 = 2_000_990_001;
+        let uid_obs_to_on: u32 = 2_000_990_002;
+        let uid_hot_add: u32 = 2_000_990_003;
+        let uid_balanced: u32 = 2_000_990_004;
+        let uid_fast_sub: u32 = 2_000_990_005;
+        let uid_in_range: u32 = 2_000_990_006;
+
+        // 1. Mid-match Off -> On, Observe -> On, hot-added UID, bench->sub fast-path first write,
+        //    and both negative-remapped & in-range-remapped vtable[20] players.
+        let mut players = vec![
+            make_hero_player(uid_off_to_on, 1, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9901),
+            make_hero_player(uid_obs_to_on, 1, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9902),
+            make_hero_player(uid_hot_add, 1, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9903),
+            make_hero_player(uid_balanced, 1, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9904),
+            make_hero_player(uid_fast_sub, 2, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9905), // starts on bench!
+            make_hero_player(uid_in_range, 1, 1, 20, 20, HERO_PPM_PMOO, 80, 10, 4, 3, 9906),
+        ];
+        fill_valid_attrs(&mut players[0], 1, 55, 20);
+        fill_valid_attrs(&mut players[1], 2, 56, 20);
+        fill_valid_attrs(&mut players[2], 3, 57, 20);
+        fill_valid_attrs(&mut players[3], 4, 40, 20);
+        fill_valid_attrs(&mut players[4], 5, 58, 20);
+        fill_valid_attrs(&mut players[5], 6, 40, 20);
+
+        // Pre-remap player 3 (uid_balanced) negative (`#22` 40 -> -1) AND player 5 (uid_in_range)
+        // in-range (`#22` 40 -> 80) like vtable[20] and record both in GLOBAL_REGISTRY.
+        let mut balanced_vanilla = [0u8; ATTR_BLOCK_LEN];
+        balanced_vanilla.copy_from_slice(&players[3][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        players[3][MP_GK_POS_OFFSET + 22] = (-1i8) as u8;
+        let mut balanced_remapped = [0u8; ATTR_BLOCK_LEN];
+        balanced_remapped.copy_from_slice(&players[3][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        assert!(record_vanilla_snapshot(uid_balanced, &balanced_remapped, &balanced_vanilla));
+
+        let mut in_range_vanilla = [0u8; ATTR_BLOCK_LEN];
+        in_range_vanilla.copy_from_slice(&players[5][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        players[5][MP_GK_POS_OFFSET + 22] = 80;
+        let mut in_range_remapped = [0u8; ATTR_BLOCK_LEN];
+        in_range_remapped.copy_from_slice(&players[5][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        assert!(record_vanilla_snapshot(uid_in_range, &in_range_remapped, &in_range_vanilla));
+
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 0, 0x0B50_9901, 1, 100);
+
+        // Tick 1: Observe mode on uid_obs_to_on (populates MATCH_CACHE without writing Flair).
+        let mut obs_cfg = hero_on_cfg(&[uid_obs_to_on]);
+        obs_cfg.mode = HeroMode::Observe;
+        let obs_cfg = Arc::new(obs_cfg);
+        unsafe {
+            apply_in_match_post_call(m.as_mut_ptr(), MatchTickSource::Pressing, None, Some(&obs_cfg), None);
+        }
+        assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
+
+        // Tick 2: Switch Off -> On for uid_off_to_on, Observe -> On for uid_obs_to_on, and cache
+        // bench player uid_fast_sub (status == 2) in MATCH_CACHE without writing Flair yet.
+        let cfg_on = Arc::new(hero_on_cfg(&[
+            uid_off_to_on,
+            uid_obs_to_on,
+            uid_balanced,
+            uid_fast_sub,
+            uid_in_range,
+        ]));
+        set_tick(&mut m, 2);
+        unsafe {
+            apply_in_match_post_call(m.as_mut_ptr(), MatchTickSource::Pressing, None, Some(&cfg_on), None);
+        }
+        assert_eq!(players[0][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(players[1][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(players[3][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(players[4][MP_FLAIR_SIGNED_OFFSET] as i8, 20, "benched sub not boosted yet");
+        assert_eq!(players[5][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(eval_flair(&mut players[0], uid_off_to_on, 101), 20);
+        assert_eq!(eval_flair(&mut players[1], uid_obs_to_on, 102), 20);
+
+        // Tick 3: Sub uid_fast_sub ON (status 2 -> 1) under the SAME Arc<HeroConfig>, forcing
+        // `fast_path::apply_one_fast_candidate` -> `write_plan_if_changed` first raw write!
+        players[4][MP_STATUS_OFFSET] = 1;
+        set_tick(&mut m, 3);
+        unsafe {
+            apply_in_match_post_call(m.as_mut_ptr(), MatchTickSource::Pressing, None, Some(&cfg_on), None);
+        }
+        assert_eq!(players[4][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(
+            eval_flair(&mut players[4], uid_fast_sub, 103),
+            20,
+            "fast-path first raw write must isolate boosted sub back to vanilla Flair 20"
+        );
+
+        // Tick 4: Hot-add uid_hot_add initially with low floor, then raise floor on Tick 5.
+        let mut hot_on = hero_on_cfg(&[
+            uid_off_to_on,
+            uid_obs_to_on,
+            uid_hot_add,
+            uid_balanced,
+            uid_fast_sub,
+            uid_in_range,
+        ]);
+        hot_on.players[2].raw_flair_override = Some(15);
+        let hot_on_low = Arc::new(hot_on);
+        set_tick(&mut m, 4);
+        unsafe {
+            apply_in_match_post_call(
+                m.as_mut_ptr(),
+                MatchTickSource::Pressing,
+                None,
+                Some(&hot_on_low),
+                None,
+            );
+        }
+        assert_eq!(players[2][MP_FLAIR_SIGNED_OFFSET] as i8, 20);
+
+        let hot_on_high = Arc::new(hero_on_cfg(&[
+            uid_off_to_on,
+            uid_obs_to_on,
+            uid_hot_add,
+            uid_balanced,
+            uid_fast_sub,
+            uid_in_range,
+        ]));
+        set_tick(&mut m, 5);
+        unsafe {
+            apply_in_match_post_call(
+                m.as_mut_ptr(),
+                MatchTickSource::Pressing,
+                None,
+                Some(&hot_on_high),
+                None,
+            );
+        }
+        assert_eq!(players[2][MP_FLAIR_SIGNED_OFFSET] as i8, 98);
+        assert_eq!(eval_flair(&mut players[2], uid_hot_add, 104), 20);
+
+        // Verify BOTH negative-remapped (`-1`) and in-range-remapped (`80`) players kept their
+        // pre-remap vanilla `#22 = 40, #41 = 20` snapshots without clobbering.
+        let mut balanced_live = [0u8; ATTR_BLOCK_LEN];
+        balanced_live.copy_from_slice(&players[3][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        let recovered_neg = lookup_vanilla_snapshot(uid_balanced, &balanced_live)
+            .expect("negative-remapped player must keep vtable[20] vanilla snapshot");
+        assert_eq!(recovered_neg[22], 40);
+        assert_eq!(recovered_neg[ATTR_IDX_FLAIR], 20);
+
+        let mut in_range_live = [0u8; ATTR_BLOCK_LEN];
+        in_range_live.copy_from_slice(&players[5][MP_GK_POS_OFFSET..MP_GK_POS_OFFSET + ATTR_BLOCK_LEN]);
+        let recovered_in_range = lookup_vanilla_snapshot(uid_in_range, &in_range_live)
+            .expect("in-range-remapped player must keep vtable[20] vanilla snapshot");
+        assert_eq!(recovered_in_range[22], 40);
+        assert_eq!(recovered_in_range[ATTR_IDX_FLAIR], 20);
+
+        // Clean up global Hero snapshots for this test match.
+        let _ = unsafe { restore_match_if_needed(m.as_mut_ptr(), None) };
+        crate::match_cache::evict_match(m.as_ptr() as usize);
     }
 }

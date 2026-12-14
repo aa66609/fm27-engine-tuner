@@ -199,6 +199,7 @@ mod tests {
             has_bepinex: false,
             has_mod_installed: false,
             existing_levers: None,
+            conflicting_plugins: Vec::new(),
         };
         assert_eq!(
             Lang::ALL.map(|lang| deployment_environment(lang, &info)),

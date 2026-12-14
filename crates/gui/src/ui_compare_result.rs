@@ -116,8 +116,32 @@ impl TunerApp {
             .when(result == &CompareResult::Paused, |d| d.opacity(0.38))
             .child(header)
             .children(rows.iter().filter(|r| r.kind != CompareRowKind::AttrTuning).map(|row| {
+                let fresh_capped = row.is_fresh_engine_capped();
                 let after = match &row.after {
                     CompareValue::Traits(tags) => trait_cell(tags, self.lang).into_any_element(),
+                    other if fresh_capped => div()
+                        .flex()
+                        .items_center()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(value_ink(row)))
+                                .child(value_text(other, self.lang)),
+                        )
+                        .child(
+                            div()
+                                .px(u(5.))
+                                .py(u(1.))
+                                .rounded(u(4.))
+                                .bg(c(tok::BOOST_SOFT))
+                                .text_size(u(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(tok::BOOST_INK))
+                                .child("→100"),
+                        )
+                        .into_any_element(),
                     other => div().font_family(FONT_MONO).font_weight(FontWeight::SEMIBOLD).text_color(c(value_ink(row))).child(value_text(other, self.lang)).into_any_element(),
                 };
                 let before = match &row.before {
@@ -126,9 +150,13 @@ impl TunerApp {
                 };
                 let source = row_source(row, tier, self.lang);
                 let line = self.result_line(row_label(row.kind, self.lang).to_owned(), source, before, after, false);
-                match (row.kind, clutch) {
-                    (CompareRowKind::RareRate, Some(rate)) => line.child(note(format!("{} {rate}%", field_text(FieldText::PreviewClutchRate, self.lang)), tok::MUTED).pl(u(6.))),
-                    _ => line,
+                if fresh_capped {
+                    line.child(note(field_text(FieldText::PreviewFreshCap, self.lang).to_owned(), tok::BOOST_INK).pl(u(6.)))
+                } else {
+                    match (row.kind, clutch) {
+                        (CompareRowKind::RareRate, Some(rate)) => line.child(note(format!("{} {rate}%", field_text(FieldText::PreviewClutchRate, self.lang)), tok::MUTED).pl(u(6.))),
+                        _ => line,
+                    }
                 }
             }))
             .into_any_element()

@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](docs/README.zh-TW.md) · [简体中文](docs/README.zh-CN.md) · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md)
 
-A desktop workbench (`fm27-engine-tuner.exe`) and BepInEx 6 plugin suite (`FM27EngineTuner.dll`, optional daily-screen `FM27EngineTuner.Panel.dll`, and the native **Match Plugin** `fm27_engine_hook.dll`) for Football Manager 27 (FM 27.2.0+). I built it because vanilla FM27 compresses technical and mental attributes so heavily that raw pace and jumping end up deciding too many matches. The Rust + GPUI app spans five workspaces — **Attributes**, **Stars**, **Heroes**, **Sandbox**, and **Move Library** — showing how each rating maps into the match engine, letting you tune attribute curves, tiered **Star Boost**, and per-player **Hero Mode**, test 1vN duels side-by-side on a 2.5D tactical stage, browse FM27's official animations read-only, optionally apply SHA-256-verified `sianim` animation patches with one-click revert, manage your hero roster in-game through the optional **Hero Panel**, and apply changes straight into FM27 without restarting the game.
+A desktop workbench (`fm27-engine-tuner.exe`) and BepInEx 6 plugin suite (`FM27EngineTuner.dll`, optional daily-screen `FM27EngineTuner.Panel.dll`, and the native **Match Plugin** `fm27_engine_hook.dll`) for Football Manager 27 (FM 27.2.0+). I built it because vanilla FM27 compresses technical and mental attributes so heavily that raw pace and jumping end up deciding too many matches. The Rust + GPUI app spans five workspaces — **Attributes**, **Stars**, **Heroes**, **Sandbox**, and **Move Library** — showing how each rating maps into the match engine, letting you tune attribute curves, tiered **Star Boost**, and per-player **Hero Mode**, test 1vN duels side-by-side on a 3D tactical stage, browse FM27's official animations read-only, optionally apply SHA-256-verified `sianim` animation patches with one-click revert, manage your hero roster in-game through the optional **Hero Panel**, and apply changes straight into FM27 without restarting the game.
 
 ![FM27 Engine Tuner inspecting #38 Technique on Balanced](assets/docs/gui-technical-en.png)
 *The Windows workbench inspecting `#38 Technique` on the `Balanced` preset: 54 modifiable attributes on the left, live vanilla vs. tuned curves in the middle, and match-engine usage notes on the right.*
@@ -13,7 +13,7 @@ A desktop workbench (`fm27-engine-tuner.exe`) and BepInEx 6 plugin suite (`FM27E
 
 Three mechanics in the default match engine combine to flatten technical and mental quality while letting physical stats carry far more weight than their 1–20 numbers suggest.
 
-### 1. Asymmetric Stage-1 compression
+### 1. Uneven pre-curve compression
 
 Before an attribute reaches the main 1–50 match curve, the engine applies a category floor that squeezes technical and mental stats much harder than physical ones:
 
@@ -32,7 +32,7 @@ Mental and technical attributes work very differently: **93.0%** of mental check
 
 Several key contest formulas already lean physical. A 1v1 chase-down tackle weighs **83.3% physical stats vs. 16.7% Tackling**, cross target selection weighs **3x Jumping Reach vs. 1x Heading**, and going from Stamina 1 to 20 changes drain rate only from `1.11x` to `0.92x`.
 
-FM 27.2.0 added another wrinkle: non-foot attributes are now capped at `<= 100` before Stage 1 runs. Older mods that pushed ratings past 100 ended up flattening everyone from FM 16 to FM 20 onto the exact same ceiling. Since v2.1.0, presets use a **dual-anchor** curve instead. Expanding categories (Technical, Vision & Composure, Mental) anchor **FM 20 at raw `100`** and stretch the lower end into the negative range, which the game leaves unclamped. Pace and Acceleration stay anchored at **FM 12 (raw `60`)** and gently compress. Every point from 1 to 20 stays distinct, with no flat-top at the elite end.
+FM 27.2.0 added another wrinkle: non-foot attributes are capped at `<= 100` before category compression runs (with specific verified exceptions for `#41 Flair` and 9 fatigue/out-of-position shields, detailed below). Older mods that pushed ratings past 100 ended up bunching everyone from FM 16 to FM 20 onto the exact same ceiling. Since v2.1.0, built-in presets use a **dual-anchor** curve instead. Expanding categories (Technical, Vision & Composure, Mental) anchor **FM 20 at raw `100`** and stretch the lower end into the negative range, which the match curve leaves uncapped. Pace and Acceleration stay anchored at **FM 12 (raw `60`)** and gently compress. Every point from 1 to 20 stays distinct, with no ceiling bunching at the elite end.
 
 ---
 
@@ -43,8 +43,8 @@ flowchart LR
     A["Player Attributes (FM 1-20)"] --> B["Attribute Mix + Dual-Anchor Remap (levers.cfg)"]
     B --> C["Pre-Match Star Gate (Vanilla Check, Base Flair Floor + Player Traits)"]
     C --> D["FM 27.2.0 Cap (<= 100)"]
-    D --> E["Stage 1 Category Compression"]
-    E --> F["Stage 2 Match Curves"]
+    D --> E["Category Compression"]
+    E --> F["Match Curves"]
     F --> G["In-Match Hero Mode (heroes.cfg) + Star Boost (levers.cfg)"]
     G --> H["Steady Physics vs. Dice Roll"]
     H --> I["On-Pitch Action"]
@@ -54,7 +54,8 @@ flowchart LR
     J -.-> G
     K["Hot-Reload (heroes.cfg)"] -.-> G
     L["Daily-Screen Hero Panel (FM27EngineTuner.Panel.dll)"] -.-> K
-    M["Layout Safety Check (Auto-Disable on Mismatch)"] -.-> B
+    M["Layout & Coexistence Guard (Auto-Disable on Mismatch / Conflict)"] -.-> B
+    A --> N["Engine-Level AI Role Isolation (Vanilla 1-100 Snapshots, 89 Roles)"]
 ```
 
 ---
@@ -63,7 +64,7 @@ flowchart LR
 
 ### Category summary
 
-| Category | Stage-1 Compression | Dice Roll % | Vanilla Span (`1–20`) | `Balanced` Span (`1–20`) | What `Balanced` changes |
+| Category | Category Compression | Dice Roll % | Vanilla Span (`1–20`) | `Balanced` Span (`1–20`) | What `Balanced` changes |
 |---|---|---:|:---:|:---:|---|
 | **Technical** *(Technique, Passing, Dribbling, Finishing, etc.)* | `0.60x + 40` | **62.0%** *(Technique 77%)* | `22–50` **(28)** | `3–50` **(47)** | Undoes compression (`1.65x - 65`, FM 20 anchor) and blends Technique, Composure, and Vision |
 | **Vision & Composure** | `0.70x + 30` | **82%–85%** | `17–50` **(33)** | `2–50` **(48)** | Widens playmaker gap (`1.45x - 45`, FM 20 anchor) with Passing and Decisions feeds |
@@ -78,7 +79,7 @@ flowchart LR
 
 ### End-to-end engine output across FM 1–20
 
-Values below show exact FM 27.2.0 two-stage main-curve outputs (excluding temporary morale or fatigue modifiers) as `Vanilla → Balanced (Gentle 50%)`:
+Values below show exact FM 27.2.0 match-engine curve outputs (excluding temporary morale or fatigue modifiers) as `Vanilla → Balanced (Gentle 50%)`:
 
 | Rating (FM 1–20) | Technical (`0.60x+40`) | Vision & Composure (`0.70x+30`) | Mental (`0.75x+25`) | Pace & Acceleration (`0.90x+10`) |
 |---:|:---:|:---:|:---:|:---:|
@@ -91,7 +92,42 @@ Values below show exact FM 27.2.0 two-stage main-curve outputs (excluding tempor
 | **FM 20** | `50` → **`50`** *(50, anchor)* | `50` → **`50`** *(50, anchor)* | `50` → **`50`** *(50, anchor)* | `50` → **`47`** *(49)* |
 | **Span (`20 − 1`)** | `28` → **`47`** *(37)* | `33` → **`48`** *(40)* | `36` → **`48`** *(42)* | `43` → **`36`** *(40)* |
 
-`Vanilla Pace` leaves Pace and Acceleration completely vanilla (`7–50`, span `43`) while keeping the rest of `Balanced`. `Mod Off` empties attribute rules in `levers.cfg` so curves run unmodded without uninstalling anything.
+`Gentle 50%` also keeps every curve floor at `>= -27` (preventing negative-number overflow in AI role calculations even without role isolation). `Vanilla Pace` leaves Pace and Acceleration completely vanilla (`7–50`, span `43`) while keeping the rest of `Balanced`. `Mod Off` empties attribute rules in `levers.cfg` so curves run unmodded without uninstalling anything.
+
+---
+
+## FM 27.2.0 cap tiers, safety limits & AI role isolation
+
+Full testing across all 54 modifiable attributes (`15–68`) in FM 27.2.0 shows that values above `100` and negative floors behave very differently from one attribute to the next. Both the desktop workbench and native **Match Plugin** enforce safety guardrails tailored to each tier.
+
+### Four verified cap tiers for 54 attributes
+
+| Tier | Count | Attributes | FM 27.2.0 behavior & guidance |
+|---|---:|---|---|
+| **Fresh-Safe Over-100** | `1` | `#41 Flair` | The **only** attribute that gets a real lift above `100` at full fitness: FM halves raw Flair before adding tactical Creative Freedom (0–20 scale), so whenever Creative Freedom is `15` or lower, values up to `127` deliver a genuine fresh-match boost while staying safely below the internal Flair danger limit (`< 120`). |
+| **Fatigue & Out-of-Position Shields** | `9` | `#20 Marking`, `#21 Off The Ball`, `#25 Vision`, `#32 Anticipation`, `#33 Decisions`, `#35 Positioning`, `#44 Work Rate`, `#67 Composure`, `#68 Concentration` | Capped at `100` when fresh, while `101–127` acts as a buffer that absorbs heavy match fatigue and out-of-position penalties (`#44 Work Rate` buffers out-of-position and situational drops). Outfield Technical attributes do not take out-of-position penalties, so pushing them past `100` adds no out-of-position buffer. |
+| **Avoid Over-100** | `13` | `#39 Left Foot`, `#40 Right Foot`, `#49 Acceleration`, `#51 Strength`, `#53 Pace`, `#54 Jumping Reach`, `#55 Leadership`, `#56 Dirtiness`, `#57 Balance`, `#61 Agility`, `#63 Injury Proneness`, `#65 Natural Fitness`, `#66 Determination` | Keep at `100` or below (see critical limits below) to avoid inverted cut-in angles and turn bias, lost touchline shout reactions, 4× squared tactical distortion, or skewed AI injury and substitution timing. |
+| **Capped at 100 / Low Benefit** | `31` | All remaining `15–68` attributes (including outfield Technical & Goalkeeping slots) | Capped at `100` when fresh with little or no fatigue buffer; anchor FM 20 at `100` so ratings `16–20` stay cleanly separated. |
+
+### Critical safety limits
+
+The workbench flags unsafe limits immediately in all 5 languages:
+
+- **`#39 Left Foot` & `#40 Right Foot` — strictly `[1, 100]`**: even though FM 27.2.0's main cap skips foot ratings, values above `100` invert cut-in angles, flip strong-foot turn bias negative, and distort out-of-position penalties, while values below `1` produce negative kick-speed scaling and sharply amplify out-of-position penalties.
+- **`#55 Leadership` & `#66 Determination` — `<= 101`**: values of `102` or higher drop players out of the **Born Leader** window, stripping Born Leader status and reversing touchline shout morale swings (`#66 Determination` also delays AI fatigue substitutions).
+- **`#59 Consistency` & `#62 Important Matches` — `>= 0`**: negative values break the pre-match form roll, triggering severe off-day penalties in nearly every match.
+- **`#53 Pace` — `<= 100`**: values above `100` cause up to 4× squared distortion in AI tactical checks.
+
+### Option C: engine-level AI role isolation (`role_isolation.rs`)
+
+Without isolation, a floor of `lo <= -28` can cause overflow in vanilla AI scoring. With `hi > 100`, even a top player's in-possession **IP Avoid** score can wrap at `lo <= -35`. Keep `lo >= -27` when exporting to tools without isolation, as **Gentle 50%** does.
+
+Stretching Technical and Mental curves below `0` restores full FM 1–20 separation on the pitch, but raw negative values inside FM27's AI role suitability math can wrap negative numbers back up to huge values on 12 role-sensitive attributes, drop key-attribute weights, or falsely inflate role suitability to `100%`.
+
+To solve this cleanly inside the engine, `fm27_engine_hook.dll` hooks FM27's in-match AI role suitability evaluators across all **89** In-Possession and Out-of-Possession roles and evaluates them against read-only **vanilla `1–100` snapshots** captured before remapping (without altering live match player memory). As a result:
+
+- **Live on-pitch gameplay** keeps the full negative-offset curves and cross-attribute mixes from `levers.cfg`.
+- **In-match AI lineup, role suitability, and substitution decisions** read pure vanilla `1–100` ratings with no negative wraparound, no dropped key-attribute weights, and no inflated `100%` role scores (and older `.pkm` replays safely clamp any out-of-range inputs back into `1–100`).
 
 ---
 
@@ -174,9 +210,13 @@ Every player on your hero roster inherits their chosen preset and can also overr
 
 The **Sandbox** workspace lets you verify how your attribute curves, **Star Boost**, **Hero Mode**, and optional `sianim` animation patches change real on-pitch outcomes before entering a match. Both sides run the exact same FM 27.2.0 formulas and paired PCG32 random seed so you can see where **Vanilla FM27** and **Tuned** actually split.
 
-### 2.5D Tactical Stage & divergence workflow
+### Free-Stage Sandbox & Broadcast Theater
 
-- **Dual-pod 2.5D stage (`Vanilla FM27` vs. `Tuned`)**: compares both actors side-by-side on an interactive turf pitch (`Drag to orbit · Scroll to zoom · Double-click to reset`) with **Broadcast**, **Close-up**, and **Top-Down** camera presets, **Dual / Vanilla / Tuned** focus switching (narrow viewports automatically focus the Tuned pod so mannequins stay readable), `0.25×` / `0.5×` / `1×` playback, single-frame stepping (`Space`, `Left`, `Right`), and toggleable tactical overlays (15°/20° narrow-cone veto, 45° forward cone, 110° rear-pursuit sector, 12m crowd-pressure lines, and exit-angle arrow).
+The Sandbox and Move Library share a true 3D renderer (`stage3d`) that animates local FM27 player models on 86-bone rigs, with a 2.5D fallback. Switch between **Light** and **Dark** themes with WCAG AA contrast. In **Broadcast Theater**, pin the controls or let them hide during playback.
+
+- **Same Player vs. Dual-Player PK**: keep both sides linked to isolate the effect of tuning, or unlock the right-hand player to compare two different profiles under the same conditions.
+
+- **Dual-pod tactical stage (`Vanilla FM27` vs. `Tuned`)**: compares both actors side-by-side on an interactive turf pitch (`Drag to orbit · Scroll to zoom · Double-click to reset`) with **Broadcast**, **Close-up**, and **Top-Down** camera presets, **Dual / Vanilla / Tuned** focus switching (narrow viewports automatically focus the Tuned pod so mannequins stay readable), `0.25×` / `0.5×` / `1×` playback, single-frame stepping (`Space`, `Left`, `Right`), and toggleable tactical overlays (15°/20° narrow-cone veto, 45° forward cone, 110° rear-pursuit sector, 12m crowd-pressure lines, and exit-angle arrow).
 - **Real PCG32 seeds, Find divergent & Divergence reel**: inspect or lock any hex seed (`#XXXXXXXX`), click **Find divergent** to scan up to 512 real PCG32 seeds in cancellable background chunks until a genuine Vanilla vs. Tuned split is found, or generate a 10-step **Divergence reel** to step through multiple real split duels in sequence.
 - **5-Gate Causal Chain**: breaks every single duel down into five engine checkpoints — **1. Attributes & Flair Entry**, **2. 1vN Pressure & Attempt**, **3. Action Tier Trigger**, **4. 16-D Matcher & Demotion**, and **5. Defender Outcome** — highlighting the exact **First Split** and downstream **Cascade** gates. Clicking any gate row jumps the stage playhead straight to that moment of the duel.
 
@@ -189,23 +229,25 @@ The **Sandbox** workspace lets you verify how your attribute curves, **Star Boos
 
 - **Test Player & 1vN Scenario controls**: choose from **7 built-in player presets** (from `Low-CA Hero Test` and `Average Player` through `3-Star Maxed Superstar` and `GK Exclusion Control`) or quick-pick any player directly from your live **Hero Roster**, tweak 12 core attributes, **Current Ability**, **Reputation**, **Creative Freedom**, GK flag, and **18 verified Player Traits**. Pick from **8 built-in scenarios** (1v1 Frontal Take-On, 1v1 Rear-Chase Break, 1v1 Wing Cut-In, 1v2 Front Block + Rear Chase, 1v3 Box-Edge Triple Surround, Weak-Foot Rabona Cross, Aerial Overhead Kick, 25m Trivela Diagonal Pass) across all **4 Pitch Zones**, and drag up to 3 defenders and the exit direction directly on the **360° interactive radar**.
 - **Statistical dossier**: runs a **10,000-trial parallel Monte Carlo comparison** (`Rare Skill`, `Flair Skill`, `Basic Skill`, `Special Kick`, `Defender Beaten`, `Dispossessed`, `RARE Demotion`), a **Hero 4-Tier Ladder** comparing current player, vanilla superstar, 3-Star Beyond Cap, and Hero Mode, and a **16-D Cost Breakdown** (`Tuned` / `Vanilla` / `Both`).
-- **Works with or without FM27 installed**: when FM27's `shared/data/sianim/` folder is detected, the Sandbox drives its 16-D Motion-Matcher and 2.5D mannequins from FM27's real archives; when absent, it automatically switches to a calibrated built-in synthetic pool so all numerical simulations stay active.
+- **Works with or without FM27 installed**: when FM27's `shared/data/sianim/` folder is detected, the Sandbox drives its 16-D Motion-Matcher and player poses from FM27's real archives; when absent, it automatically switches to a calibrated built-in synthetic pool so all numerical simulations stay active.
 
 ---
 
 ## Official Move Library (`Ctrl+5`)
 
-The **Move Library** is a read-only browser for `<FM27_GAME_DIR>\shared\data\sianim\`, decoding `pack.cat`, locomotion banks (`locomotion_male`, `locomotion_female`, `locomotion_official`), and FM27's 86-bone skeletons onto a 25-joint 2.5D mannequin stage.
+The **Move Library** is a read-only browser for `<FM27_GAME_DIR>\shared\data\sianim\`, decoding `pack.cat`, locomotion banks (`locomotion_male`, `locomotion_female`, `locomotion_official`), and FM27's 86-bone skeletons. In the **Floating Studio**, browse the filmstrip and inspect a clip in the floating panels. Press `H` to collapse the panels or enter **Theater** for uninterrupted playback.
 
 - **Fast search & filtering**: search across 5 languages by move name, alias, or clip ID; filter by 10 categories (`Featured`, `Skills`, `Special Kicks`, `Dribbling`, `Defending`, `Goalkeeper`, `Celebrations`, `Locomotion`, `Pass & Header`, `Official & Misc`), rig gender (`All` / `Male` / `Female`), and **Archived** (`0:NONE`) clips. Step between clips with `[` / `]` and scrub frames with `Space` / `Left` / `Right`.
-- **Solo 2.5D inspection & technical dossier**: toggle **Mirror** and **Root Motion** path trails, inspect archive path, bank, action enum, and duration, jump straight to any ball touch via clickable **Contact Timeline** chips, and check **Ball Kinematics (`slot[91]`)** (`Out Speed`, `Out Elev.`, `In Speed`) alongside **Trigger & Trait Hints**.
+- **Solo inspection & technical dossier**: toggle **Mirror** and **Root Motion** path trails, inspect archive path, bank, action enum, and duration, jump straight to any ball touch via clickable **Contact Timeline** chips, and check **Ball Kinematics (`slot[91]`)** (`Out Speed`, `Out Elev.`, `In Speed`) alongside **Trigger & Trait Hints**.
 - **Hidden Clip Unlock Bridge**: for any of the 7 archived unlockable clips, add or remove the clip from your patch list right from the dossier, choose clip-specific options (`Mode B` 0.37s vs. `Mode A` 5.60s on `skills_long_HEh`; `6:KICK_SKILL_RARE` vs. `1:KICK` on `pass_skill_HEe`), and click **Test in Sandbox →** to switch to the Sandbox with a matching scenario and scan for a divergent seed.
 
 ---
 
 ## Opt-In `sianim` Animation Patching, Backup & Revert
 
-Animation patching is **strictly opt-in** and targets FM27 `27.2.0+2531741` only. Browsing the **Move Library**, simulating in the **Sandbox**, or deploying BepInEx DLLs and `levers.cfg` never writes to `shared/data/sianim/` unless you configure changes in the Sandbox / Move Library **and** explicitly tick **Also apply game animation patches** inside **Apply to FM27** (the checkbox resets to unchecked every time the dialog opens).
+Animation patching is **strictly opt-in** and targets FM27 `27.2.0+2531741` only. Browsing and simulation never write to `shared/data/sianim/`. During normal deployment, **Also apply game animation patches** resets to unchecked every time you open **Apply to FM27**.
+
+**Hidden Moves + 9999 recommendation dialog**: enabling Star Boost or Hero Mode, or entering the Sandbox, may prompt you to unlock all seven moves, raise the Basic / Flair / Rare thresholds to `9999`, or both. **Not now** skips the offer. **Tuner / Sandbox only** saves a local preview without changing game files. **Apply to FM27 now** explicitly installs the selected patches with the same verification and backup safeguards. Close FM27 before installing or reverting.
 
 ### What you can patch
 
@@ -224,22 +266,25 @@ Animation patching is **strictly opt-in** and targets FM27 `27.2.0+2531741` only
 
 Both the desktop app (`fm27-engine-tuner.exe`) and the native **Match Plugin** (`fm27_engine_hook.dll`) share the same pure-Rust core (`fm27-tuner-core`), and the **Sandbox** (`fm27-sandbox`) runs that same core against FM 27.2.0 match formulas so curves, targets, and 1vN simulations stay aligned with what runs in matches. Everything in this repo is written from scratch in Rust and minimal C# with no bundled third-party binaries.
 
-- **Top 5-Tab Workspace & Compare tab**: switch seamlessly across **Attributes** (`Ctrl+1`), **Stars** (**Star Boost**, `Ctrl+2`), **Heroes** (**Hero Mode**, `Ctrl+3`), **Sandbox** (`Ctrl+4`), and **Move Library** (`Ctrl+5`) from a unified top navigation bar with live status indicators, modified/roster/clip counters, and quick language switching, plus a **Compare** tab to inspect projected match-engine targets before applying changes.
-- **Four built-in FM 27.2.0 presets**: `Balanced` aligns Technical, Vision & Composure, and Mental onto the same clean scale (`FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50`) with 13 normalized (`1.000`) cross-attribute mixes. `Gentle 50%` cuts the adjustment in half, `Vanilla Pace` leaves speed alone, and `Mod Off` clears attribute rules in `levers.cfg`.
-- **Opt-in `Watched Only` Attribute Scope (`scope watched_only`)**: toggle the topbar **Watched Only** pill (or the switch inside the **Apply to FM27** dialog) to keep background unwatched Full Detail AI vs AI matches, pre-kickoff Instant Result, and Holiday sims 100% vanilla while remapping only live matches you enter to watch (including scheduled spectated AI vs AI). Default remains **All Matches** for full backward compatibility. **Scope boundary**: **Watched Only** applies **only** to attribute curve and mix remapping in `levers.cfg` — **Star Boost** and **Hero Mode** are not limited by **Watched Only** and apply to all matches.
+- **Five workspace tabs & Compare view**: switch seamlessly across **Attributes** (`Ctrl+1`), **Stars** (**Star Boost**, `Ctrl+2`), **Heroes** (**Hero Mode**, `Ctrl+3`), **Sandbox** (`Ctrl+4`), and **Move Library** (`Ctrl+5`) from a unified top navigation bar with live status indicators, modified/roster/clip counters, and quick language switching, plus a **Compare** tab to inspect projected match-engine targets before applying changes.
+- **Four original FM 27.2.0 presets (no built-in third-party presets)**: `Balanced` aligns Technical, Vision & Composure, and Mental onto the same clean scale (`FM 10 → 25`, `12 → 30`, `16 → 40`, `18 → 45`, `20 → 50`) with 13 balanced (`100%`) cross-attribute mixes. `Gentle 50%` cuts the adjustment in half while keeping every floor at `>= -27`, `Vanilla Pace` leaves speed alone, and `Mod Off` clears attribute rules in `levers.cfg`.
+- **Automatic `levers.cfg` optimization & one-click Option C setup for FM 27.2.0**: import any external `levers.cfg`, `.zip`, `.rfpreset.json`, or pasted config and the app automatically optimizes it for FM 27.2.0 — keeping every custom cross-attribute mix intact, enabling all 10 safe `127` attributes (`#41 Flair` + 9 Fatigue & Out-of-Position Shields), bringing non-127 caps cleanly back to `100` without bunching up ratings `16–20`, locking `#39/#40` feet to `[1, 100]` and `#59 Consistency` / `#62 Important Matches` to `>= 0`, evening out mix totals that don't sum to `100%` (`100.1% → 100%`), and keeping negative curve floors protected by native AI role isolation. Want the untouched file instead? Press **`Ctrl+Z` once** to revert to the exact raw imported config, or **`Ctrl+Z` twice** to return to your setup before import. Loading an older saved profile that still has FM 27.2.0 cap warnings or off-unit mix sums auto-optimizes the same way (press **`Ctrl+Z` once** for the saved copy, or click **`Update`** to persist), while clean saved profiles preserve your manual `100` vs `127` choices untouched. Whenever any FM 27.2.0 adjustment is available on your current config, both the workbench banner and the **`Diffs`** popover offer one clear button — **`Apply Recommended Setup`** — and you can still toggle `100 ↔ 127` individually on any of the 10 supported attributes.
+- **Compact Match-State Preview & Compare cap cues**: switch between **`Fresh 100%`**, **`50% Cond`**, and **`50% + OOP`** (cycling Makeshift, Competent, and Accomplished out-of-position familiarity) right inside the workbench to see how fatigue and out-of-position drops interact with `101–127` shields, `#41 Flair`'s fresh boost, and outfield Technical attributes being exempt from out-of-position penalties. In the **Compare** tab, `#38 Technique` shows a fresh-cap cue when pushed past `100`, while `#41 Flair` reflects its genuine fresh lift.
+- **Opt-in `Watched Only` Attribute Scope (`scope watched_only`)**: toggle the top-bar **Watched Only** pill (or the switch inside the **Apply to FM27** dialog) to keep background unwatched Full Detail AI vs AI matches, pre-kickoff Instant Result, and Holiday sims 100% vanilla while remapping only live matches you enter to watch (including scheduled spectated AI vs AI). Default remains **All Matches** for full backward compatibility. **Scope boundary**: **Watched Only** applies **only** to attribute curve and mix remapping in `levers.cfg` — **Star Boost** and **Hero Mode** are not limited by **Watched Only** and apply to all matches.
 
 ![FM27 Engine Tuner Apply to FM27 dialog with Attribute Scope set to Watched Only](assets/docs/gui-deploy-scope-en.png)
 *The **Watched Only** toggle in the top bar and inside the **Apply to FM27** confirmation dialog keeps background Full Detail AI vs AI matches 100% vanilla for attribute remapping while tuning only the matches you watch.*
 
-- **Hot-reload & layout safety check**: the native **Match Plugin** watches both `levers.cfg` and `heroes.cfg` timestamps (and reloads immediately after **Hero Panel** saves), so applying changes while FM27 is running (including toggling `Mod Off` or updating your hero roster) takes effect without restarting FM27 (on the next match for attribute curves; avoid changing **Star Boost** or **Hero Mode** mid-match). Half-written or invalid files are ignored without breaking the last valid rules. Before remapping, the hook also verifies the player attribute block layout and safely turns itself off if a future game patch shifts memory offsets. *(Custom rules on `#55 Leadership` apply only to live in-match checks; the pre-match cached tier stays vanilla.)*
-- **54 attributes, 17 formulas, 16 glossary entries**: position slots stay locked out of editing, while all 54 player attributes can be inspected with live curves, steady vs. dice-roll breakdowns, 17 plain-language match formulas, and hoverable glossary tooltips. You can also import `levers.cfg`, `.zip` archives, `.rfpreset.json` files, or pasted config text.
+- **Hot-reload, AI role isolation & runtime safety guards**: the native **Match Plugin** watches both `levers.cfg` and `heroes.cfg` timestamps (and reloads immediately after **Hero Panel** saves), so applying changes while FM27 is running (including toggling `Mod Off` or updating your hero roster) takes effect without restarting FM27 (on the next match for attribute curves; avoid changing **Star Boost** or **Hero Mode** mid-match). Half-written or invalid files are ignored without breaking the last valid rules. Before remapping, the hook verifies the player attribute block layout, isolates all 89 in-match AI role evaluators (in and out of possession) onto vanilla `1–100` snapshots, and checks for conflicting hooks on the same vtable slot. The three-point coexistence guard checks for `realfootball_native.dll` at startup, immediately before installing hooks, and during play to catch late loads. A conflict or layout mismatch disables remapping and logs an `[ERROR]`. *(Custom rules on `#55 Leadership` apply only to live in-match checks; the pre-match cached tier stays vanilla.)*
+- **54 attributes, 17 formulas, 16 glossary entries**: position slots stay locked out of editing, while all 54 player attributes display verified FM 27.2.0 cap-tier badges, safety warnings, live curves, steady vs. dice-roll breakdowns, 17 plain-language match formulas, and hoverable glossary tooltips.
 - **Five languages with Windows auto-detect**: ships with **English**, **Traditional Chinese**, **Simplified Chinese**, **Korean**, and **Japanese**. First launch picks up your Windows display language automatically, with **System Default (Auto)** at the top of the switcher.
 - **UI zoom and window auto-scale**: click the **`Aa 100%`** pill in the bottom bar (or press **`Ctrl +` / `Ctrl −` / `Ctrl 0`**, or **`Ctrl + Scroll Wheel`**) to step manual zoom between `90%` and `150%` or toggle auto-scaling with window size. Scaling uses logical viewport pixels so it never stacks on top of Windows DPI, keeps a `1200 × 740` minimum canvas guard so layouts don't clip, and remembers your preferred zoom when a smaller window temporarily caps it.
 
 ![FM27 Engine Tuner UI Scale popover open above status bar](assets/docs/gui-zoom-popover-en.png)
 *The `Aa` zoom popover above the bottom status bar, showing manual zoom steps, shortcut hints, the window auto-scale toggle, and the live scale breakdown.*
 
-- **Coordinated atomic deployment & opt-in `sianim` safety**: auto-finds FM27 across Steam, Epic, Xbox / PC Game Pass, and local drives (skipping Pre-Game Editor folders) and installs into `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. **Apply to FM27** validates `levers.cfg` before touching any DLL, coordinates atomic updates and rollback across the plugin DLLs (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and optional `FM27EngineTuner.Panel.dll`), leaves `heroes.cfg` untouched, and on existing compatible locked installs still writes and hot-reloads `levers.cfg` while FM27 is running. Any `shared/data/sianim/` edits remain unchecked by default and only apply when explicitly opted in, backed by SHA-256 version locking, a permanent vanilla backup, and one-click revert. If you previously installed any other match-engine-modifying mod, remove it from `BepInEx\plugins\` first to avoid conflicts.
+- **Coordinated atomic deployment & active conflict scanning**: auto-finds FM27 across Steam, Epic, Xbox / PC Game Pass, and local drives (skipping Pre-Game Editor folders) and installs into `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`. Opening **Apply to FM27** actively scans `BepInEx\plugins\` for `realfootball_native.dll` or other conflicting levers plugins and displays a non-blocking warning card with a one-click button to open the plugins folder. **Apply to FM27** validates `levers.cfg` before touching any DLL, coordinates atomic updates and rollback across the plugin DLLs (`FM27EngineTuner.dll`, `fm27_engine_hook.dll`, and optional `FM27EngineTuner.Panel.dll`), leaves `heroes.cfg` untouched, and on existing compatible locked installs still writes and hot-reloads `levers.cfg` while FM27 is running.
+- **Opt-in `sianim` safety**: animation patches are off by default and protected by SHA-256 verification, a permanent vanilla backup, and one-click revert.
 
 ---
 
@@ -250,7 +295,7 @@ You'll need **BepInEx 6 (IL2CPP x64)** installed in your `<FM27_GAME_DIR>` folde
 ### Using the desktop app (recommended)
 
 1. Open **`fm27-engine-tuner.exe`** and pick a preset (`Balanced`, `Gentle 50%`, `Vanilla Pace`, `Mod Off`) or customize curves (`Ctrl+1`), **Star Boost** (`Ctrl+2`), **Sandbox** experiments (`Ctrl+4`), and **Move Library** previews (`Ctrl+5`).
-2. Click **Apply to FM27** (and optionally tick **Also apply game animation patches** if you configured `sianim` weights or hidden move unlocks — leave it unchecked to touch only the BepInEx plugin folder). If you have any other match-engine-modifying mod installed under `BepInEx\plugins\`, remove it first to avoid conflicts. Once the plugin folder is installed, you can also configure **Hero Mode** in the **Heroes** workspace (`Ctrl+3`).
+2. Open **Apply to FM27**. If the scan finds `realfootball_native.dll` or another conflicting `levers` plugin, use the folder button to open `BepInEx\plugins\` and remove the conflict first. Leave **Also apply game animation patches** unchecked to update only the plugin folder, or close FM27 and check it to install your `sianim` changes. Once the plugin folder is installed, you can also configure **Hero Mode** in the **Heroes** workspace (`Ctrl+3`).
 3. Launch or restart FM27 once so BepInEx loads `FM27EngineTuner.dll`, `FM27EngineTuner.Panel.dll`, and `fm27_engine_hook.dll`. After that, any time you edit settings and click **Apply to FM27** — or save hero changes from the desktop **Heroes** workspace or the in-game **Hero Panel** — the updated `levers.cfg` or `heroes.cfg` reloads automatically without restarting FM27. *(If you applied opt-in `sianim` animation patches, close FM27 before applying or reverting so Windows does not lock `pack.cat`.)*
 
 ### Using the standalone ZIP
@@ -263,6 +308,7 @@ After playing a match, open `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM2
 
 - `Hook installed`: the pre-match hook loaded on startup and hot-reload is active.
 - `In-match pressing hook installed` / `In-match commentary fallback hook installed`: the in-match hooks for **Star Boost** (`Beyond Cap`) and **Hero Mode** loaded cleanly.
+- `AI role isolation` *(in-possession & out-of-possession hooks installed)*: engine-level AI role isolation is active, routing all 89 in-match AI role suitability evaluators to read-only vanilla `1–100` snapshots.
 - `Players remapped`: players were processed on match entry, along with the active channel, rule counts, and **Attribute Scope**.
 - `Players skipped by scope=watched_only`: when **Watched Only** is enabled, background Full Detail AI vs AI matches were skipped for attribute remapping and kept 100% vanilla.
 - `Pre-match Star Gate applied` / `In-match Star Boost`: **Star Boost** matched qualifying players pre-match and/or lifted their **Live Flair** in-match.
@@ -274,6 +320,7 @@ After playing a match, open `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM2
 | `Mod Off` *(0 active rules)* | `levers.cfg` is empty or missing. Apply `Balanced` (or another preset) and start your next match. *(Does not disable `heroes.cfg`.)* |
 | `Ignored invalid heroes.cfg` *(or `Hot-reload` / `Panel reload ignored invalid heroes.cfg`)* | `heroes.cfg` has a syntax or range error. At startup **Hero Mode** is disabled safely while `levers.cfg` stays active; on reload the previous valid hero roster is kept. Fix `heroes.cfg` in a text editor (or delete/rename it before recreating it in the app or panel). |
 | **Hero Panel** shows **Match Plugin outdated** / **Update needed** | The installed `fm27_engine_hook.dll` is from an older release without Hero Panel support (or was locked while FM27 was running during an update). Close FM27, click **Apply to FM27** (or extract the latest standalone ZIP), and restart the game. |
+| `[ERROR]` naming `realfootball_native.dll` *(or another DLL already hooking a target vtable slot)* | A conflicting match-engine hook mod is loaded alongside `fm27_engine_hook.dll`. To prevent silent double-remapping, FM27 Engine Tuner cleanly auto-disabled itself. Remove the conflicting plugin from `<FM27_GAME_DIR>\BepInEx\plugins\` (or use the folder link in the **Apply to FM27** warning card) and restart FM27. |
 | `Hook inactive` | The hook didn't activate at startup. Check the reason on that line and verify you have BepInEx 6 (IL2CPP x64) on a supported FM27 build. |
 | `Attribute block layout mismatch` | The safety guard caught a layout change from a game update and disabled remapping to avoid a crash. Check for a newer release. |
 | No `FM27EngineTuner.log` file at all | BepInEx didn't load `FM27EngineTuner.dll`. Check `<FM27_GAME_DIR>\BepInEx\LogOutput.log` to see if BepInEx 6 IL2CPP started properly. |
@@ -283,16 +330,22 @@ After playing a match, open `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\FM2
 ## FAQ
 
 **Does this touch my save files or game files?**
-Save files are never modified — attribute remapping, **Star Boost**, and **Hero Mode** run strictly in memory during match loading and live match execution. Switch to `Mod Off` / **Off** or delete `levers.cfg` and `heroes.cfg` at any time to return to vanilla. Game animation files (`shared/data/sianim/`) are also untouched by default; they are only patched when you explicitly tick **Also apply game animation patches** in **Apply to FM27**, and a permanent SHA-256-verified vanilla backup lets you restore them in one click via **Revert Vanilla sianim**.
+Save files are never modified — attribute remapping, **Star Boost**, and **Hero Mode** run strictly in memory during match loading and live match execution. Switch to `Mod Off` / **Off** or delete `levers.cfg` and `heroes.cfg` at any time to return to vanilla. Game animation files (`shared/data/sianim/`) are also untouched by default; they are only patched when you choose **Apply to FM27 now** in the recommendation dialog or tick **Also apply game animation patches** during deployment, and a permanent SHA-256-verified vanilla backup lets you restore them in one click via **Revert Vanilla sianim**.
 
 **What happens after an FM27 update?**
 Before touching any match data, the native **Match Plugin** checks that the attribute block layout still looks right; if a patch moves memory offsets, it stops remapping and writes a clear error to `FM27EngineTuner.log` instead of crashing. Likewise, the opt-in `sianim` patcher checks `pack.cat`'s SHA-256 against FM27 `27.2.0+2531741` and automatically locks animation writes on any mismatch (**Move Library** browsing and BepInEx deployment remain unaffected).
 
 **Can I use the Sandbox without FM27 installed on this PC?**
-Yes. When `shared/data/sianim/` is not present, the **Sandbox** automatically uses its calibrated built-in synthetic pool so all 1vN math, 5-Gate causal attribution, 10,000-trial Monte Carlo statistics, and 2.5D stage playback continue working. Only the **Move Library** (`Ctrl+5`) and opt-in `sianim` patching require FM27's local `sianim` folder.
+Yes. When `shared/data/sianim/` is not present, the **Sandbox** automatically uses its calibrated built-in synthetic pool so all 1vN math, 5-Gate causal attribution, 10,000-trial Monte Carlo statistics, and 2.5D stage playback continue working. Real 3D playback, the **Move Library** (`Ctrl+5`), and opt-in `sianim` patching require FM27's local `sianim` folder.
 
 **Why do the presets stop at 100 in FM 27.2.0?**
-Because FM 27.2.0 clamps non-foot attributes to `<= 100` before Stage 1 compression. Pushing numbers past 100 just makes FM 16–20 players tie at the ceiling. Anchoring FM 20 at `100` and stretching downward into the unclamped negative range keeps every rating from 1 to 20 separated.
+Because FM 27.2.0 caps non-foot attributes at `<= 100` before category compression. Pushing most ratings past 100 just makes FM 16–20 players bunch up on the exact same ceiling, and certain attributes carry side effects (`#39/#40` feet must stay strictly in `[1, 100]`, `#55 Leadership` & `#66 Determination` `<= 101`, `#53 Pace` `<= 100`). Only `#41 Flair` gains a real fresh-match boost above `100` (when tactical Creative Freedom is `15` or lower), while 9 Mental, Vision, Composure, and Work Rate attributes can safely use `101–127` as a fatigue and out-of-position shield. Anchoring FM 20 at `100` and stretching downward keeps every rating from 1 to 20 separated cleanly.
+
+**Do negative curve floors break AI lineup, role, or substitution decisions?**
+No. `fm27_engine_hook.dll` includes engine-level **AI role isolation** across all 89 In-Possession and Out-of-Possession roles, feeding AI role suitability evaluators read-only vanilla `1–100` snapshots. That eliminates negative wraparound, dropped key-attribute weights, and false `100%` role inflation while live on-pitch gameplay keeps full negative-offset curves. (`Gentle 50%` also keeps every floor at `>= -27` if you ever export `levers.cfg` for external use.)
+
+**Can I import an external `levers.cfg`, or run another levers mod alongside FM27 Engine Tuner?**
+Yes — you can import any external `levers.cfg`, `.zip`, `.rfpreset.json`, or pasted config. On import, the app automatically preserves your custom mixes, enables all 10 safe `127` attributes, brings unsafe or ceiling-capped attributes back to `100`, locks feet (`[1, 100]`) and Consistency / Important Matches (`>= 0`), and evens out mix totals to `100%`. Press **`Ctrl+Z` once** if you want the untouched raw imported file, or **`Ctrl+Z` twice** to revert before import (and click **`Apply Recommended Setup`** in the workbench or **`Diffs`** popover anytime to re-apply recommendations). Do **not** run two levers hook mods simultaneously: **Apply to FM27** scans `BepInEx\plugins\` and warns if `realfootball_native.dll` or another levers plugin is present, and `fm27_engine_hook.dll` cleanly auto-disables itself with an `[ERROR]` log naming the conflicting DLL if both are loaded at runtime.
 
 **Does `Watched Only` limit Star Boost or Hero Mode?**
 No. **Attribute Scope** (`Watched Only` / `scope watched_only`) applies strictly to attribute curve and mix remapping in `levers.cfg`. Both **Star Boost** and **Hero Mode** apply to all matches.
@@ -306,7 +359,7 @@ The hook monitors `levers.cfg` and `heroes.cfg` timestamps (and reloads immediat
 
 ```text
 fm27-engine-tuner/
-├── Cargo.toml                         # 4-member Cargo workspace
+├── Cargo.toml                         # 5-member Cargo workspace
 ├── LICENSE                            # MIT License + trademark disclaimer
 ├── README.md                          # English README (default)
 ├── docs/
@@ -318,7 +371,8 @@ fm27-engine-tuner/
 │   ├── core/                          # fm27-tuner-core: parser, simulator, 4 presets, Star Boost, Hero Mode & panel i18n (std-only)
 │   ├── native-hook/                   # fm27-engine-hook (cdylib -> fm27_engine_hook.dll)
 │   ├── sandbox/                       # fm27-sandbox: 1vN simulator, 16-D Motion-Matcher, sianim decoder/pose solver & safe patcher
-│   └── gui/                           # fm27-engine-tuner (GPUI 5-tab workbench, 2.5D stage & atomic deployer)
+│   ├── stage3d/                       # fm27-stage3d: local FM27 model extraction & 86-bone 3D rendering (wgpu)
+│   └── gui/                           # fm27-engine-tuner (GPUI 5-tab workbench, Free Stage & atomic deployer)
 ├── plugin/                            # .NET 6 C# BepInEx 6 (IL2CPP) loader (-> FM27EngineTuner.dll)
 ├── plugin-panel/                      # .NET 6 C# daily-screen Hero Panel (FM27EngineTuner.Panel.csproj -> FM27EngineTuner.Panel.dll)
 ├── assets/

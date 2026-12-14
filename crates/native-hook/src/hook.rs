@@ -15,10 +15,12 @@ use crate::hero_runtime;
 use crate::hot_reload::{HotConfig, HotHeroConfig};
 use crate::logger::{self, Logger};
 use crate::match_cache;
+use crate::role_isolation;
 use crate::star_gate;
+#[cfg(windows)]
 use crate::win32;
 
-mod patch;
+pub(crate) mod patch;
 
 /// Offset of the 69-byte match player attribute block inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
 pub const ATTR_BLOCK_OFFSET: usize = 0x1a0;
@@ -71,7 +73,9 @@ static ORIG_COMMENTARY_VT4: AtomicUsize = AtomicUsize::new(0);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static PLAYERS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 static PLAYERS_SKIPPED_SCOPE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
 static WARNED_MISSING_VT1: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static WARNED_INVALID_VT1_RET: AtomicBool = AtomicBool::new(false);
 static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
 static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
@@ -154,6 +158,19 @@ pub fn players_skipped_scope() -> u64 {
 
 pub fn is_disabled() -> bool { DISABLED.load(Ordering::Acquire) }
 
+/// Sets the process-wide hook disabled flag (latching `true` converts all installed wrappers into
+/// pure passthroughs and triggers Hero Mode snapshot restoration on the next in-match tick).
+pub fn set_disabled(disabled: bool) {
+    DISABLED.store(disabled, Ordering::Release);
+}
+
+/// Atomically latches `DISABLED = true` and returns `true` iff this call performed the
+/// `false -> true` transition (useful for emitting a single runtime coexistence `[ERROR]`).
+#[cfg(windows)]
+pub(crate) fn latch_disabled() -> bool {
+    !DISABLED.swap(true, Ordering::AcqRel)
+}
+
 pub fn hooks_installed() -> (bool, bool, bool) {
     (
         ORIG_VTABLE20.load(Ordering::Acquire) != 0,
@@ -162,12 +179,18 @@ pub fn hooks_installed() -> (bool, bool, bool) {
     )
 }
 
+/// Returns `(ip_vt1_installed, oop_vt2_installed)` for Option C AI role isolation hooks.
+pub fn role_isolation_hooks_installed() -> (bool, bool) {
+    role_isolation::role_isolation_hooks_installed()
+}
+
 pub fn active_levers_config() -> Option<Arc<LeverConfig>> {
     HOT_CONFIG.get().map(HotConfig::get_active)
 }
 
 pub fn hot_hero_config() -> Option<&'static HotHeroConfig> { HOT_HERO_CONFIG.get() }
 
+#[cfg(windows)]
 pub(crate) fn enable_background_config_polling() {
     if let Some(h) = HOT_CONFIG.get() {
         h.set_background_polled(true);
@@ -177,6 +200,7 @@ pub(crate) fn enable_background_config_polling() {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn poll_configs_once() {
     if let Some(h) = HOT_CONFIG.get() {
         h.poll_background();
@@ -184,6 +208,7 @@ pub(crate) fn poll_configs_once() {
     if let Some(h) = HOT_HERO_CONFIG.get() {
         h.poll_background();
     }
+    role_isolation::bump_role_mbi_epoch();
 }
 
 fn emit_info(custom_logger: Option<&Logger>, msg: &str) {
@@ -436,6 +461,94 @@ pub fn vtable20_is_passthrough(cfg: &LeverConfig, hero_mode_active: impl FnOnce(
     cfg.is_empty() && !hero_mode_active()
 }
 
+/// Option C snapshot registry target for [`apply_vtable20_post_call_with_sink`].
+pub enum SnapshotSink<'a> {
+    /// Process-wide global Option C snapshot registry (live `vtable[20]` hook).
+    Global,
+    /// Isolated registry instance (unit tests, avoiding cross-test global state interference).
+    Local(&'a role_isolation::SnapshotRegistry),
+    /// Disable Option C registry side effects (legacy isolated `apply_vtable20_post_call` tests).
+    None,
+}
+
+impl SnapshotSink<'_> {
+    #[inline]
+    fn has_entries(&self) -> bool {
+        match self {
+            Self::Global => role_isolation::has_vanilla_snapshots(),
+            Self::Local(reg) => reg.has_entries(),
+            Self::None => false,
+        }
+    }
+
+    #[inline]
+    fn record(
+        &self,
+        uid: u32,
+        live_attrs: &[u8; ATTR_BLOCK_LEN],
+        vanilla_attrs: &[u8; ATTR_BLOCK_LEN],
+        allow_unchanged: bool,
+    ) {
+        match self {
+            Self::Global => {
+                let _ = role_isolation::record_vanilla_snapshot_for_player(
+                    uid,
+                    live_attrs,
+                    vanilla_attrs,
+                    allow_unchanged,
+                );
+            }
+            Self::Local(reg) => {
+                let _ = reg.record_for_player(uid, live_attrs, vanilla_attrs, allow_unchanged);
+            }
+            Self::None => {}
+        }
+    }
+
+    #[inline]
+    fn evict(&self, uid: u32, live_attrs: &[u8; ATTR_BLOCK_LEN]) {
+        match self {
+            Self::Global => {
+                let _ = role_isolation::evict_vanilla_snapshot(uid, live_attrs);
+            }
+            Self::Local(reg) => {
+                let _ = reg.evict(uid, live_attrs);
+            }
+            Self::None => {}
+        }
+    }
+}
+
+/// Evicts any stale Option C snapshot for a player being built unremapped (`a10 == 0` and
+/// `sink.has_entries()`) without ever running the layout-mismatch `DISABLED` latch.
+///
+/// # Safety
+/// `playing_data` must be a plausible non-null `GAME_MATCH_BUILDER::vtable[20]` pointer; `a3`
+/// may be `0`.
+unsafe fn evict_unremapped_player_if_needed(
+    playing_data: *const u8,
+    a3: usize,
+    a10: u8,
+    sink: &SnapshotSink<'_>,
+) {
+    if !sink.has_entries() || a10 != 0 {
+        return;
+    }
+    let block_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
+    #[cfg(windows)]
+    if !win32::is_range_readable(block_ptr as usize, ATTR_BLOCK_LEN) {
+        return;
+    }
+    let mut raw_buf = [0u8; ATTR_BLOCK_LEN];
+    unsafe {
+        std::ptr::copy_nonoverlapping(block_ptr, raw_buf.as_mut_ptr(), ATTR_BLOCK_LEN);
+    }
+    if check_attr_block_layout(&raw_buf) == LayoutCheck::Valid {
+        let uid = unsafe { role_isolation::read_uid_from_vt20_a3(playing_data, a3) };
+        sink.evict(uid, &raw_buf);
+    }
+}
+
 /// Everything the `vtable[20]` hook does to one player's `playing_data` after the original
 /// returns: whole-tuner-off passthrough -> 69-byte layout guard -> `levers.cfg` mix/remap (the
 /// only step `MatchScope` can skip) -> pre-match Star Gate. One `cfg` snapshot decides all of
@@ -462,11 +575,81 @@ pub unsafe fn apply_vtable20_post_call(
     state: &Vtable20State<'_>,
     custom_logger: Option<&Logger>,
 ) -> Option<ProcessOutcome> {
+    unsafe {
+        apply_vtable20_post_call_with_sink(
+            playing_data,
+            0,
+            a10,
+            query_vt1,
+            cfg,
+            hero_mode_active,
+            |_| true,
+            state,
+            SnapshotSink::None,
+            custom_logger,
+        )
+    }
+}
+
+/// Full `vtable[20]` post-call path accepting raw argument `a3` (`MATCH_PLAYER + 0x10` when
+/// `playing_data - a3 == 0x2D0`) so Option C's vanilla snapshot registry can record the optional
+/// `MATCH_PLAYER + 0x50` UID disambiguator alongside `non_flair_68b`.
+///
+/// # Safety
+/// Same requirements as [`apply_vtable20_post_call`]; `a3` may be `0` if unavailable.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn apply_vtable20_post_call_with_a3(
+    playing_data: *mut u8,
+    a3: usize,
+    a10: u8,
+    query_vt1: impl FnOnce() -> Option<u8>,
+    cfg: &LeverConfig,
+    hero_mode_active: impl FnOnce() -> bool,
+    state: &Vtable20State<'_>,
+    custom_logger: Option<&Logger>,
+) -> Option<ProcessOutcome> {
+    unsafe {
+        apply_vtable20_post_call_with_sink(
+            playing_data,
+            a3,
+            a10,
+            query_vt1,
+            cfg,
+            hero_mode_active,
+            |_| true,
+            state,
+            SnapshotSink::Global,
+            custom_logger,
+        )
+    }
+}
+
+/// Production & testable `vtable[20]` post-call path with injectable per-UID Hero target predicate
+/// and Option C [`SnapshotSink`].
+///
+/// # Safety
+/// Same requirements as [`apply_vtable20_post_call`]; `a3` may be `0` if unavailable.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn apply_vtable20_post_call_with_sink(
+    playing_data: *mut u8,
+    a3: usize,
+    a10: u8,
+    query_vt1: impl FnOnce() -> Option<u8>,
+    cfg: &LeverConfig,
+    hero_mode_active: impl FnOnce() -> bool,
+    hero_targets_uid: impl FnOnce(u32) -> bool,
+    state: &Vtable20State<'_>,
+    sink: SnapshotSink<'_>,
+    custom_logger: Option<&Logger>,
+) -> Option<ProcessOutcome> {
     if state.disabled.load(Ordering::Acquire) {
         return Some(ProcessOutcome::Disabled);
     }
     if playing_data.is_null() || (playing_data as usize) < 0x10000 {
         return None;
+    }
+    if a10 == 0 {
+        role_isolation::bump_role_mbi_epoch();
     }
 
     let mut hero_query = Some(hero_mode_active);
@@ -476,6 +659,9 @@ pub unsafe fn apply_vtable20_post_call(
     };
 
     if vtable20_is_passthrough(cfg, &mut hero_active) {
+        unsafe {
+            evict_unremapped_player_if_needed(playing_data, a3, a10, &sink);
+        }
         return Some(ProcessOutcome::NoActiveRules);
     }
 
@@ -498,14 +684,17 @@ pub unsafe fn apply_vtable20_post_call(
         && !cfg.star_flair.is_enabled()
         && !hero_active()
     {
+        unsafe {
+            evict_unremapped_player_if_needed(playing_data, a3, a10, &sink);
+        }
         return Some(ProcessOutcome::SkippedByScope { total_skipped });
     }
 
     let block_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET) };
-    let will_remap = scope_skip_total.is_none() && cfg.active_channel_count() > 0;
 
     #[cfg(windows)]
     {
+        let will_remap = scope_skip_total.is_none() && cfg.active_channel_count() > 0;
         let accessible = if will_remap {
             win32::is_range_writable(block_ptr as usize, ATTR_BLOCK_LEN)
         } else {
@@ -553,6 +742,18 @@ pub unsafe fn apply_vtable20_post_call(
                 &cfg.star_flair,
                 custom_logger,
             );
+            // Reflect any pre-match Star Gate Flair write in `buf` before Option C snapshot check.
+            buf[role_isolation::ATTR_IDX_FLAIR] = *block_ptr.add(role_isolation::ATTR_IDX_FLAIR);
+        }
+    }
+
+    if !state.disabled.load(Ordering::Acquire) {
+        let uid = unsafe { role_isolation::read_uid_from_vt20_a3(playing_data, a3) };
+        let hero_mutates_player = hero_active() && hero_targets_uid(uid);
+        if buf != vanilla_snapshot || hero_mutates_player {
+            sink.record(uid, &buf, &vanilla_snapshot, hero_mutates_player);
+        } else if a10 == 0 && sink.has_entries() {
+            sink.evict(uid, &buf);
         }
     }
 
@@ -617,6 +818,7 @@ pub unsafe fn install_commentary_vtable4_hook(
 /// Compiler-emitted 10-argument Win64 return wrapper for `GAME_MATCH_BUILDER::vtable[20]`.
 /// Preserves all 4 register arguments and all 6 stack arguments (including byte-only `a10: u8`)
 /// with full SEH `.pdata` unwind metadata and zero shared mutable pointer globals.
+#[cfg(windows)]
 unsafe extern "system" fn vtable20_wrapper(
     this: *mut c_void,
     playing_data: *mut u8,
@@ -640,10 +842,11 @@ unsafe extern "system" fn vtable20_wrapper(
     }
 
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        post_vtable20_return(this, playing_data, a10);
+        post_vtable20_return(this, playing_data, a3, a10);
     }));
 }
 
+#[cfg(windows)]
 fn query_vtable1_flag(this: *mut c_void) -> Option<u8> {
     if this.is_null() || (this as usize) < 0x10000 {
         return None;
@@ -652,23 +855,21 @@ fn query_vtable1_flag(this: *mut c_void) -> Option<u8> {
     if vt1_addr == 0 {
         return None;
     }
-    #[cfg(windows)]
-    {
-        let offset = ORIG_VTABLE1_OFFSET.load(Ordering::Acquire) as usize;
-        let required_bytes = if offset > 0 {
-            offset.saturating_add(1)
-        } else {
-            std::mem::size_of::<usize>()
-        };
-        if !win32::is_range_readable(this as usize, required_bytes) {
-            return None;
-        }
+    let offset = ORIG_VTABLE1_OFFSET.load(Ordering::Acquire) as usize;
+    let required_bytes = if offset > 0 {
+        offset.saturating_add(1)
+    } else {
+        std::mem::size_of::<usize>()
+    };
+    if !win32::is_range_readable(this as usize, required_bytes) {
+        return None;
     }
     let vt1: Vtable1Fn = unsafe { std::mem::transmute(vt1_addr) };
     Some(unsafe { vt1(this) })
 }
 
-fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
+#[cfg(windows)]
+fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a3: usize, a10: u8) {
     if DISABLED.load(Ordering::Acquire) {
         return;
     }
@@ -687,21 +888,39 @@ fn post_vtable20_return(this: *mut c_void, playing_data: *mut u8, a10: u8) {
         warned_invalid_vt1: &WARNED_INVALID_VT1_RET,
     };
     hot_config.with_active_fast(|_ver, cfg| unsafe {
-        let _ = apply_vtable20_post_call(
+        let _ = apply_vtable20_post_call_with_sink(
             playing_data,
+            a3,
             a10,
             || query_vtable1_flag(this),
             cfg,
             hero_mode_is_active,
+            hero_targets_player,
             &state,
+            SnapshotSink::Global,
             None,
         );
     });
 }
 
+/// `true` while sibling `heroes.cfg` is active (`HeroMode::On` or `HeroMode::Observe`) and
+/// targets `uid` (or `uid == 0` when unavailable), so pre-match Option C snapshots are already
+/// captured if the user promotes `Observe -> On` mid-match.
+#[cfg(windows)]
+fn hero_targets_player(uid: u32) -> bool {
+    HOT_HERO_CONFIG.get().is_some_and(|h| {
+        h.with_active_fast(|_ver, cfg| {
+            cfg.mode.is_active()
+                && !cfg.players.is_empty()
+                && (uid == 0 || cfg.find_player(uid).is_some())
+        })
+    })
+}
+
 /// `true` while sibling `heroes.cfg` asks Hero Mode to act (`on` or `observe`) on at least one
 /// configured player. Its only caller is the `vtable[20]` passthrough / layout-guard decision;
 /// hero restores never depend on it (the in-match Star Boost hooks run them from `has_active_snapshots`).
+#[cfg(any(windows, test))]
 fn hero_mode_is_active() -> bool {
     HOT_HERO_CONFIG
         .get()
@@ -710,6 +929,7 @@ fn hero_mode_is_active() -> bool {
 
 /// Compiler-emitted 4-register Win64 return wrapper for in-match pressing hook
 /// `MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]` (`0x184838fc0`).
+#[cfg(windows)]
 unsafe extern "system" fn vtable_pressing1_wrapper(
     this: *mut u8,
     ctx: *mut c_void,
@@ -731,6 +951,7 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
     }));
 }
 
+#[cfg(windows)]
 fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
     if !match_cache::ptr_plausible(match_ptr) {
         return;
@@ -746,6 +967,7 @@ fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
     run_in_match_post_call(match_ptr, source);
 }
 
+#[cfg(windows)]
 fn post_pressing_vtable1_return(this: *mut u8) {
     dispatch_in_match(
         unsafe { match_cache::read_pressing_match_ptr(this) },
@@ -755,6 +977,7 @@ fn post_pressing_vtable1_return(this: *mut u8) {
 
 /// Compiler-emitted 2-register Win64 return wrapper for in-match commentary hook
 /// `COMMENTARY_SYSTEM::vtable[4]` (`0x1845cbaf0`).
+#[cfg(windows)]
 unsafe extern "system" fn vtable_commentary4_wrapper(
     listener: *mut c_void,
     match_ptr: *mut u8,
@@ -774,11 +997,13 @@ unsafe extern "system" fn vtable_commentary4_wrapper(
     }));
 }
 
+#[cfg(windows)]
 fn post_commentary_vtable4_return(match_ptr: *mut u8) {
     dispatch_in_match(match_ptr, MatchTickSource::Commentary);
 }
 
 /// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call_with_gen`].
+#[cfg(windows)]
 fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
     let dispatch = |levers: Option<&LeverConfig>, levers_gen: u64| {
         if let Some(hh) = HOT_HERO_CONFIG.get() {
@@ -2076,5 +2301,608 @@ mod tests {
         let off = LeverConfig::parse_strict("").expect("Mod Off");
         assert!(vtable20_is_passthrough(&off, hero_mode_is_active));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vtable20_records_option_c_vanilla_snapshot_with_uid_after_remap_and_star_gate() {
+        let cfg = LeverConfig::parse_strict(
+            "remap 22 2.25 -75.0 -55 127\nstar_flair_mode vanilla_cap\n",
+        )
+        .expect("remap + star_flair cfg");
+        let st = TestVt20State::new();
+
+        // Full synthetic MATCH_PLAYER with UID at +0x50, a3 at +0x10, playing_data at +0x2E0.
+        let uid: u32 = 2_000_919_001;
+        let mut mp = vec![0u8; 0x1400];
+        mp[0x50..0x54].copy_from_slice(&uid.to_le_bytes());
+
+        let pd_off = 0x2E0usize;
+        let block_off = pd_off + ATTR_BLOCK_OFFSET;
+        for i in 0..15 {
+            mp[block_off + i] = 1;
+        }
+        mp[block_off + 12] = 20;
+        for i in 15..ATTR_BLOCK_LEN {
+            mp[block_off + i] = ((i * 7 + 13) % 70 + 15) as u8;
+        }
+        mp[block_off + 22] = 31; // Finishing remaps negative: round(31*2.25 - 75) = -5
+        mp[block_off + star_gate::ATTR_IDX_FLAIR] = 84;
+        mp[block_off + star_gate::ATTR_IDX_TECHNIQUE] = 82;
+        mp[pd_off + star_gate::PA_OFFSET..pd_off + star_gate::PA_OFFSET + 2]
+            .copy_from_slice(&175u16.to_le_bytes());
+        mp[pd_off + star_gate::CURRENT_REPUTATION_OFFSET
+            ..pd_off + star_gate::CURRENT_REPUTATION_OFFSET + 2]
+            .copy_from_slice(&7600u16.to_le_bytes());
+        mp[pd_off + star_gate::CA_OFFSET..pd_off + star_gate::CA_OFFSET + 2]
+            .copy_from_slice(&162u16.to_le_bytes());
+
+        let mut vanilla = [0u8; ATTR_BLOCK_LEN];
+        vanilla.copy_from_slice(&mp[block_off..block_off + ATTR_BLOCK_LEN]);
+
+        let a3 = unsafe { mp.as_ptr().add(0x10) } as usize;
+        let pd_ptr = unsafe { mp.as_mut_ptr().add(pd_off) };
+
+        let out = unsafe {
+            apply_vtable20_post_call_with_a3(pd_ptr, a3, 0, || Some(1), &cfg, || false, &st.view(), None)
+        };
+        assert_eq!(out, Some(ProcessOutcome::Remapped { total_players: 1 }));
+
+        let mut after = [0u8; ATTR_BLOCK_LEN];
+        after.copy_from_slice(&mp[block_off..block_off + ATTR_BLOCK_LEN]);
+        assert_ne!(after, vanilla);
+        assert_eq!(after[star_gate::ATTR_IDX_FLAIR], 88, "Star Gate must lift live Flair to 88");
+
+        assert!(role_isolation::has_vanilla_snapshots());
+        assert_eq!(
+            role_isolation::lookup_vanilla_snapshot(uid, &after),
+            Some(vanilla),
+            "Option C registry must recover exact pre-remap + pre-Star-Gate vanilla block"
+        );
+        // Simulate Hero Mode mutating #41 Flair in-match -> lookup MUST still hit!
+        let mut hero_live = after;
+        hero_live[role_isolation::ATTR_IDX_FLAIR] = 99;
+        assert_eq!(
+            role_isolation::lookup_vanilla_snapshot(uid, &hero_live),
+            Some(vanilla)
+        );
+    }
+
+    fn make_full_mp_with_uid(uid: u32, flair: u8, finishing: u8) -> (Vec<u8>, [u8; ATTR_BLOCK_LEN]) {
+        let mut mp = vec![0u8; 0x1400];
+        mp[0x50..0x54].copy_from_slice(&uid.to_le_bytes());
+        let pd_off = 0x2E0usize;
+        let block_off = pd_off + ATTR_BLOCK_OFFSET;
+        for slot in mp[block_off..block_off + 15].iter_mut() {
+            *slot = 1;
+        }
+        mp[block_off + 12] = 20;
+        for (i, slot) in mp[block_off + 15..block_off + ATTR_BLOCK_LEN]
+            .iter_mut()
+            .enumerate()
+        {
+            *slot = (((i + 15) * 5 + 11) % 65 + 15) as u8;
+        }
+        mp[block_off + 22] = finishing;
+        mp[block_off + star_gate::ATTR_IDX_FLAIR] = flair;
+        mp[block_off + star_gate::ATTR_IDX_TECHNIQUE] = 82;
+        mp[pd_off + star_gate::PA_OFFSET..pd_off + star_gate::PA_OFFSET + 2]
+            .copy_from_slice(&175u16.to_le_bytes());
+        mp[pd_off + star_gate::CURRENT_REPUTATION_OFFSET
+            ..pd_off + star_gate::CURRENT_REPUTATION_OFFSET + 2]
+            .copy_from_slice(&7600u16.to_le_bytes());
+        mp[pd_off + star_gate::CA_OFFSET..pd_off + star_gate::CA_OFFSET + 2]
+            .copy_from_slice(&162u16.to_le_bytes());
+        let mut vanilla = [0u8; ATTR_BLOCK_LEN];
+        vanilla.copy_from_slice(&mp[block_off..block_off + ATTR_BLOCK_LEN]);
+        (mp, vanilla)
+    }
+
+    #[test]
+    fn vtable20_hero_on_records_unchanged_hero_player_and_skips_non_hero_teammate() {
+        let levers_off = LeverConfig::parse_strict("").expect("Mod Off levers.cfg");
+        let st = TestVt20State::new();
+        let reg = role_isolation::SnapshotRegistry::new();
+
+        let hero_uid: u32 = 2_000_810_001;
+        let teammate_uid: u32 = 2_000_810_002;
+        let (mut mp_hero, vanilla_hero) = make_full_mp_with_uid(hero_uid, 24, 65);
+        let (mut mp_mate, vanilla_mate) = make_full_mp_with_uid(teammate_uid, 50, 65);
+
+        let hero_a3 = unsafe { mp_hero.as_ptr().add(0x10) } as usize;
+        let hero_pd = unsafe { mp_hero.as_mut_ptr().add(0x2E0) };
+        let out_hero = unsafe {
+            apply_vtable20_post_call_with_sink(
+                hero_pd,
+                hero_a3,
+                0,
+                || Some(1),
+                &levers_off,
+                || true,
+                |uid| uid == hero_uid,
+                &st.view(),
+                SnapshotSink::Local(&reg),
+                None,
+            )
+        };
+        assert_eq!(out_hero, Some(ProcessOutcome::NoActiveRules));
+        // Hero player's unchanged block IS recorded; after in-match Hero Mode writes #41 -> 98,
+        // Option C still recovers vanilla Flair 24!
+        let mut hero_boosted = vanilla_hero;
+        hero_boosted[role_isolation::ATTR_IDX_FLAIR] = 98;
+        assert_eq!(reg.lookup(hero_uid, &hero_boosted), Some(vanilla_hero));
+
+        // Non-hero teammate is NOT recorded when unchanged.
+        let mate_a3 = unsafe { mp_mate.as_ptr().add(0x10) } as usize;
+        let mate_pd = unsafe { mp_mate.as_mut_ptr().add(0x2E0) };
+        let out_mate = unsafe {
+            apply_vtable20_post_call_with_sink(
+                mate_pd,
+                mate_a3,
+                0,
+                || Some(1),
+                &levers_off,
+                || true,
+                |uid| uid == hero_uid,
+                &st.view(),
+                SnapshotSink::Local(&reg),
+                None,
+            )
+        };
+        assert_eq!(out_mate, Some(ProcessOutcome::NoActiveRules));
+        assert_eq!(reg.lookup(teammate_uid, &vanilla_mate), None);
+    }
+
+    #[test]
+    fn vtable20_evicts_stale_snapshot_on_unremapped_build_and_clears_on_mod_off() {
+        let star_and_watched = LeverConfig::parse_strict(
+            "scope watched_only\nremap 41 1.0 10.0 1 100\n",
+        )
+        .expect("flair-only watched_only cfg");
+        let levers_off = LeverConfig::parse_strict("").expect("Mod Off");
+        let st = TestVt20State::new();
+        let reg = role_isolation::SnapshotRegistry::new();
+
+        let uid_a: u32 = 2_000_820_001;
+        let uid_b: u32 = 2_000_820_002;
+        let (mut mp_a1, vanilla_a) = make_full_mp_with_uid(uid_a, 70, 62);
+        let (mut mp_b1, vanilla_b) = make_full_mp_with_uid(uid_b, 72, 68);
+
+        // Match 1 (watched): Flair-only remap mutates byte #41 -> 68B non-Flair key equals vanilla!
+        let a3_a1 = unsafe { mp_a1.as_ptr().add(0x10) } as usize;
+        let pd_a1 = unsafe { mp_a1.as_mut_ptr().add(0x2E0) };
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    pd_a1,
+                    a3_a1,
+                    0,
+                    || Some(1),
+                    &star_and_watched,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::Remapped { total_players: 1 })
+        );
+        let a3_b1 = unsafe { mp_b1.as_ptr().add(0x10) } as usize;
+        let pd_b1 = unsafe { mp_b1.as_mut_ptr().add(0x2E0) };
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    pd_b1,
+                    a3_b1,
+                    0,
+                    || Some(1),
+                    &star_and_watched,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::Remapped { total_players: 2 })
+        );
+        assert_eq!(reg.lookup(uid_a, &vanilla_a), Some(vanilla_a));
+        assert_eq!(reg.lookup(uid_b, &vanilla_b), Some(vanilla_b));
+
+        // Match 2 (background `watched_only` skip for uid_a): stale snapshot for uid_a MUST be
+        // evicted while uid_b remains untouched (and corrupt non-match buffers must not trip latch).
+        let (mut mp_a2, _) = make_full_mp_with_uid(uid_a, 75, 62);
+        let a3_a2 = unsafe { mp_a2.as_ptr().add(0x10) } as usize;
+        let pd_a2 = unsafe { mp_a2.as_mut_ptr().add(0x2E0) };
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    pd_a2,
+                    a3_a2,
+                    0,
+                    || Some(0),
+                    &star_and_watched,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::SkippedByScope { total_skipped: 1 })
+        );
+        assert_eq!(reg.lookup(uid_a, &vanilla_a), None, "unremapped match must evict stale uid_a");
+        assert_eq!(reg.lookup(uid_b, &vanilla_b), Some(vanilla_b), "other player uid_b must stay");
+
+        // Corrupt buffer on scope skip must never trip DISABLED even when `reg.has_entries()`.
+        let mut corrupt_pd = playing_data_with_block([0xFFu8; 69]);
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    corrupt_pd.as_mut_ptr(),
+                    0,
+                    0,
+                    || Some(0),
+                    &star_and_watched,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::SkippedByScope { total_skipped: 2 })
+        );
+        assert!(!st.disabled.load(Ordering::Acquire));
+
+        // Hot-reload to `Mod Off` + `Hero Off` on corrupt / unrelated buffer must NOT wipe active
+        // match snapshot for uid_b until uid_b itself is rebuilt unremapped (Round-2 M1).
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    corrupt_pd.as_mut_ptr(),
+                    0,
+                    0,
+                    || None,
+                    &levers_off,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        assert!(reg.has_entries(), "Mod Off on corrupt buffer must not wipe unrelated active match");
+        assert_eq!(reg.lookup(uid_b, &vanilla_b), Some(vanilla_b));
+        assert!(!st.disabled.load(Ordering::Acquire));
+
+        // Rebuilding uid_b unremapped under `Mod Off` evicts uid_b cleanly.
+        let (mut mp_b2, _) = make_full_mp_with_uid(uid_b, 72, 68);
+        let a3_b2 = unsafe { mp_b2.as_ptr().add(0x10) } as usize;
+        let pd_b2 = unsafe { mp_b2.as_mut_ptr().add(0x2E0) };
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    pd_b2,
+                    a3_b2,
+                    0,
+                    || None,
+                    &levers_off,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        assert_eq!(reg.lookup(uid_b, &vanilla_b), None);
+        assert!(!st.disabled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn mid_match_mod_off_preserves_active_match_isolation_until_player_rebuilt_unremapped() {
+        unsafe extern "system" fn mock_orig_sum(
+            this: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            unsafe {
+                let p = this.add(role_isolation::PLAYING_DATA_ATTRS_OFFSET);
+                (*p.add(22)).wrapping_add(*p.add(role_isolation::ATTR_IDX_FLAIR))
+            }
+        }
+
+        unsafe extern "system" fn mock_base_sum(
+            shadow_ptr: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            let shadow = unsafe { &*(shadow_ptr as *const role_isolation::BasePlayingDataShadow) };
+            shadow.attrs[22].wrapping_add(shadow.attrs[role_isolation::ATTR_IDX_FLAIR])
+        }
+
+        let cfg_on = LeverConfig::parse_strict(
+            "remap 22 0.5 40.0 1 100\nremap 41 1.0 10.0 1 100\n",
+        )
+        .expect("in-range remap cfg");
+        let levers_off = LeverConfig::parse_strict("").expect("Mod Off");
+        let st = TestVt20State::new();
+        let reg = role_isolation::SnapshotRegistry::new();
+
+        let uid_a: u32 = 2_000_830_001;
+        let uid_b: u32 = 2_000_830_002;
+        let uid_c: u32 = 2_000_830_003;
+        let (mut mp_a, vanilla_a) = make_full_mp_with_uid(uid_a, 50, 32); // 32->56, 50->60
+        let (mut mp_b, vanilla_b) = make_full_mp_with_uid(uid_b, 40, 24); // 24->52, 40->50
+
+        let build_player = |mp: &mut Vec<u8>, a10: u8, cfg: &LeverConfig| unsafe {
+            let a3 = mp.as_ptr().add(0x10) as usize;
+            let pd = mp.as_mut_ptr().add(0x2E0);
+            apply_vtable20_post_call_with_sink(
+                pd,
+                a3,
+                a10,
+                || Some(1),
+                cfg,
+                || false,
+                |_| false,
+                &st.view(),
+                SnapshotSink::Local(&reg),
+                None,
+            )
+        };
+
+        assert_eq!(
+            build_player(&mut mp_a, 0, &cfg_on),
+            Some(ProcessOutcome::Remapped { total_players: 1 })
+        );
+        assert_eq!(
+            build_player(&mut mp_b, 0, &cfg_on),
+            Some(ProcessOutcome::Remapped { total_players: 2 })
+        );
+
+        let eval_mp = |mp: &mut Vec<u8>, uid: u32, role_mask: u64| unsafe {
+            role_isolation::dispatch_role_rating(
+                mp.as_mut_ptr().add(0x478),
+                role_mask,
+                0x10,
+                18,
+                -1,
+                1,
+                false,
+                false,
+                mock_orig_sum as *const () as usize,
+                mock_base_sum as *const () as usize,
+                0x1_84EF_4B48,
+                Some(&reg),
+                |_| uid,
+            )
+        };
+
+        // Both active-match players isolate back to vanilla sums (32+50=82, 24+40=64).
+        assert_eq!(eval_mp(&mut mp_a, uid_a, 1), vanilla_a[22] + vanilla_a[41]);
+        assert_eq!(eval_mp(&mut mp_b, uid_b, 2), vanilla_b[22] + vanilla_b[41]);
+
+        // Mid-match switch to Mod Off: corrupt buffer, a10=1 non-match call for uid_a, and a10=0
+        // build for unrelated uid_c must ALL preserve active match isolation for uid_a and uid_b.
+        let mut corrupt_pd = playing_data_with_block([0xFFu8; 69]);
+        assert_eq!(
+            unsafe {
+                apply_vtable20_post_call_with_sink(
+                    corrupt_pd.as_mut_ptr(),
+                    0,
+                    0,
+                    || None,
+                    &levers_off,
+                    || false,
+                    |_| false,
+                    &st.view(),
+                    SnapshotSink::Local(&reg),
+                    None,
+                )
+            },
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        let (mut mp_a_nonmatch, _) = make_full_mp_with_uid(uid_a, 50, 32);
+        assert_eq!(
+            build_player(&mut mp_a_nonmatch, 1, &levers_off),
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        let (mut mp_c, _) = make_full_mp_with_uid(uid_c, 60, 70);
+        assert_eq!(
+            build_player(&mut mp_c, 0, &levers_off),
+            Some(ProcessOutcome::NoActiveRules)
+        );
+
+        assert!(!st.disabled.load(Ordering::Acquire));
+        assert_eq!(eval_mp(&mut mp_a, uid_a, 3), vanilla_a[22] + vanilla_a[41]);
+        assert_eq!(eval_mp(&mut mp_b, uid_b, 4), vanilla_b[22] + vanilla_b[41]);
+
+        // Next match: rebuild uid_a unremapped under Mod Off (using a Flair-only remap case where
+        // 68B non-Flair key matches vanilla, or remapped key if recreated) -> evicts uid_a only.
+        let (mut mp_a_rebuilt, _) = make_full_mp_with_uid(uid_a, 50, 56);
+        assert_eq!(
+            build_player(&mut mp_a_rebuilt, 0, &levers_off),
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        assert_eq!(
+            eval_mp(&mut mp_a_rebuilt, uid_a, 5),
+            56 + 50,
+            "rebuilt unremapped uid_a must passthrough current vanilla attrs"
+        );
+        assert_eq!(
+            eval_mp(&mut mp_b, uid_b, 6),
+            vanilla_b[22] + vanilla_b[41],
+            "uid_b must stay isolated until uid_b is rebuilt unremapped"
+        );
+
+        // Rebuilding uid_b unremapped finally evicts uid_b too.
+        let (mut mp_b_rebuilt, _) = make_full_mp_with_uid(uid_b, 40, 52);
+        assert_eq!(
+            build_player(&mut mp_b_rebuilt, 0, &levers_off),
+            Some(ProcessOutcome::NoActiveRules)
+        );
+        assert_eq!(eval_mp(&mut mp_b_rebuilt, uid_b, 7), 52 + 40);
+    }
+
+    #[test]
+    fn a10_nonzero_non_match_call_never_evicts_active_snapshot_under_star_or_other_hero() {
+        unsafe extern "system" fn mock_orig_flair(
+            this: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            unsafe {
+                *this.add(role_isolation::PLAYING_DATA_ATTRS_OFFSET + role_isolation::ATTR_IDX_FLAIR)
+            }
+        }
+
+        unsafe extern "system" fn mock_base_flair(
+            shadow_ptr: *mut u8,
+            _role_mask: u64,
+            _pos_mask: u32,
+            _pos_rating: i8,
+            _arg5: i32,
+            _arg6: u8,
+        ) -> u8 {
+            let shadow = unsafe { &*(shadow_ptr as *const role_isolation::BasePlayingDataShadow) };
+            shadow.attrs[role_isolation::ATTR_IDX_FLAIR]
+        }
+
+        let levers_off = LeverConfig::parse_strict("").expect("Mod Off");
+        let star_cfg = LeverConfig::parse_strict(
+            "scope watched_only\nremap 41 1.0 10.0 1 100\nstar_flair_mode vanilla_cap\n",
+        )
+        .expect("watched_only + flair remap + star_flair");
+        let flair_cfg = LeverConfig::parse_strict(
+            "scope watched_only\nremap 41 1.0 10.0 1 100\n",
+        )
+        .expect("watched_only + flair remap");
+
+        let eval_live_flair =
+            |mp: &mut Vec<u8>, uid: u32, role_mask: u64, reg: &role_isolation::SnapshotRegistry| unsafe {
+                role_isolation::dispatch_role_rating(
+                    mp.as_mut_ptr().add(0x478),
+                    role_mask,
+                    0x10,
+                    18,
+                    -1,
+                    1,
+                    false,
+                    false,
+                    mock_orig_flair as *const () as usize,
+                    mock_base_flair as *const () as usize,
+                    0x1_84EF_4B48,
+                    Some(reg),
+                    |_| uid,
+                )
+            };
+
+        for (case_idx, (uid, cfg, hero_on, other_hero_uid)) in [
+            (2_000_840_001u32, &star_cfg, false, 0u32),
+            (2_000_840_002u32, &flair_cfg, true, 999u32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let st = TestVt20State::new();
+            let reg = role_isolation::SnapshotRegistry::new();
+
+            // Watched match build (a10 = 0, query_vt1 = Some(1)): Flair remaps 50 -> 60.
+            let (mut mp_live, vanilla) = make_full_mp_with_uid(uid, 50, 32);
+            let a3_live = unsafe { mp_live.as_ptr().add(0x10) } as usize;
+            let pd_live = unsafe { mp_live.as_mut_ptr().add(0x2E0) };
+            assert_eq!(
+                unsafe {
+                    apply_vtable20_post_call_with_sink(
+                        pd_live,
+                        a3_live,
+                        0,
+                        || Some(1),
+                        cfg,
+                        || hero_on,
+                        |u| u == other_hero_uid,
+                        &st.view(),
+                        SnapshotSink::Local(&reg),
+                        None,
+                    )
+                },
+                Some(ProcessOutcome::Remapped { total_players: 1 })
+            );
+            assert_eq!(mp_live[0x2E0 + ATTR_BLOCK_OFFSET + role_isolation::ATTR_IDX_FLAIR], 60);
+            assert_eq!(eval_live_flair(&mut mp_live, uid, 10 + case_idx as u64, &reg), 50);
+
+            // Mid-match non-match call (a10 = 1) for the SAME uid: falls past scope_skip_total
+            // because Star Gate or other-UID Hero Mode is active, and MUST NOT evict the live
+            // match snapshot!
+            let (mut mp_non_match, _) = make_full_mp_with_uid(uid, 50, 32);
+            let a3_nm = unsafe { mp_non_match.as_ptr().add(0x10) } as usize;
+            let pd_nm = unsafe { mp_non_match.as_mut_ptr().add(0x2E0) };
+            assert_eq!(
+                unsafe {
+                    apply_vtable20_post_call_with_sink(
+                        pd_nm,
+                        a3_nm,
+                        1,
+                        || Some(1),
+                        cfg,
+                        || hero_on,
+                        |u| u == other_hero_uid,
+                        &st.view(),
+                        SnapshotSink::Local(&reg),
+                        None,
+                    )
+                },
+                Some(ProcessOutcome::SkippedByScope { total_skipped: 1 })
+            );
+            let mut live_block = [0u8; ATTR_BLOCK_LEN];
+            live_block.copy_from_slice(&mp_live[0x2E0 + ATTR_BLOCK_OFFSET..0x2E0 + ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN]);
+            assert_eq!(
+                reg.lookup(uid, &live_block),
+                Some(vanilla),
+                "a10 != 0 non-match call must never evict active match snapshot"
+            );
+            assert_eq!(
+                eval_live_flair(&mut mp_live, uid, 20 + case_idx as u64, &reg),
+                50,
+                "live match AI role evaluation must stay isolated at vanilla Flair 50"
+            );
+
+            // Real next-match unremapped build (a10 = 0, Mod Off + Hero Off) DOES evict.
+            let (mut mp_next, _) = make_full_mp_with_uid(uid, 50, 32);
+            let a3_next = unsafe { mp_next.as_ptr().add(0x10) } as usize;
+            let pd_next = unsafe { mp_next.as_mut_ptr().add(0x2E0) };
+            assert_eq!(
+                unsafe {
+                    apply_vtable20_post_call_with_sink(
+                        pd_next,
+                        a3_next,
+                        0,
+                        || None,
+                        &levers_off,
+                        || false,
+                        |_| false,
+                        &st.view(),
+                        SnapshotSink::Local(&reg),
+                        None,
+                    )
+                },
+                Some(ProcessOutcome::NoActiveRules)
+            );
+            assert_eq!(reg.lookup(uid, &live_block), None);
+        }
     }
 }

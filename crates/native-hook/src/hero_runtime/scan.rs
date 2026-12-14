@@ -141,7 +141,7 @@ impl Teams {
 }
 
 pub(super) fn check_hero_player_rw(mbi: &mut MbiCache, p_addr: usize) -> bool {
-    mbi.is_readable(p_addr + MP_GK_POS_OFFSET, MP_POS_BLOCK_LEN)
+    mbi.is_readable(p_addr + MP_GK_POS_OFFSET, crate::hook::ATTR_BLOCK_LEN)
         && mbi.is_readable(p_addr + MP_CA_OFFSET, 2)
         && mbi.is_readable(p_addr + MP_BALL_CARRIER_OFFSET, std::mem::size_of::<usize>())
         && mbi.is_readable(p_addr + MP_CROWD_PRESSURE_OFFSET, 4)
