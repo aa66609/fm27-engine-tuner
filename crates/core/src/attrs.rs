@@ -92,7 +92,7 @@ pub fn has_inlined_no_stage1_gea(id: i32) -> bool {
 }
 
 /// Returns `true` for the exact 12 AI role-suitability "Avoid" slots where `lo <= -28`
-/// (`lo <= -37` even for maxed stars with `hi > 100`) can trigger `u8` wraparound if unisolated.
+/// (`lo <= -35` even for maxed stars with `hi > 100`) can trigger `u8` wraparound if unisolated.
 pub fn is_role_avoid_slot(id: i32) -> bool {
     matches!(
         id,

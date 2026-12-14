@@ -756,7 +756,7 @@ impl LeverConfig {
                         });
                     }
                     if is_role_avoid_slot(id) && r.lo <= -28 {
-                        let superstar_wrap = r.hi > ENGINE_MAX_RAW && r.lo <= -37;
+                        let superstar_wrap = r.hi > ENGINE_MAX_RAW && r.lo <= -35;
                         avoid_wrap_slots.push((id, superstar_wrap));
                     }
                     if is_role_weighted_slot(id) && r.lo <= 0 {
@@ -789,11 +789,11 @@ impl LeverConfig {
             let any_superstar_wrap = avoid_wrap_slots.iter().any(|&(_, ss)| ss);
             rep.notices.push(if any_superstar_wrap {
                 match lang {
-                    Lang::ZhTw => format!("AI 角色評分提醒（{list}）：下限 <= -28（若同時上限 > 100 且下限 <= -37 連頂級球星也會觸發）在原版 AI 角色評分裡會發生數值溢位反轉；v2.3 引擎外掛在比賽中已自動隔離保護，若要匯出給外部工具使用請維持 lo >= -27"),
-                    Lang::ZhCn => format!("AI 角色负值保护说明（{list}）：下限 ≤ −28（若同时上限 > 100 且下限 ≤ −37，连顶级球星也会受影响）在原版 AI 角色评分中会触发数值绕回异常；v2.3 引擎插件已在比赛中自动隔离 AI 角色评分，可放心使用（若导出给其他工具单独使用，建议下限保持在 −27 以上）"),
-                    Lang::En => format!("Protected by AI role isolation ({list}): floors at -28 or lower (and -37 or lower with max > 100, even on top stars) overflow vanilla AI role math, so the v2.3 Match Plugin isolates AI role scoring automatically in-game (keep floors >= -27 if exporting for external tools)"),
-                    Lang::Ko => format!("AI 역할 음수 보호 안내 ({list}): 하한 -28 이하(상한 100 초과 시 -37 이하는 최상급 스타도 포함)에서는 기본 AI 역할 점수 계산이 뒤집힐 수 있습니다. v2.3 매치 플러그인이 경기 중 자동으로 격리해 보호하며, 설정 파일을 외부에서 단독 사용할 때는 하한 -27 이상을 권장합니다"),
-                    Lang::Ja => format!("AI ロール評価の負値保護（{list}）：下限 -28 以下（上限 100 超かつ下限 -37 以下ではスター選手も対象）はバニラの AI ロール評価で数値の桁あふれを起こしますが、試合プラグインが試合中に自動分離するため安全です（他環境へ持ち出す場合は下限 -27 以上を推奨）"),
+                    Lang::ZhTw => format!("AI 角色評分提醒（{list}）：下限 <= -28（若同時上限 > 100 且下限 <= -35 連頂級球星也會觸發）在原版 AI 角色評分裡會發生數值溢位反轉；v2.3 引擎外掛在比賽中已自動隔離保護，若要匯出給外部工具使用請維持 lo >= -27"),
+                    Lang::ZhCn => format!("AI 角色负值保护说明（{list}）：下限 ≤ −28（若同时上限 > 100 且下限 ≤ −35，连顶级球星也会受影响）在原版 AI 角色评分中会触发数值绕回异常；v2.3 引擎插件已在比赛中自动隔离 AI 角色评分，可放心使用（若导出给其他工具单独使用，建议下限保持在 −27 以上）"),
+                    Lang::En => format!("Protected by AI role isolation ({list}): floors at -28 or lower (and -35 or lower with max > 100, even on top stars) overflow vanilla AI role math, so the v2.3 Match Plugin isolates AI role scoring automatically in-game (keep floors >= -27 if exporting for external tools)"),
+                    Lang::Ko => format!("AI 역할 음수 보호 안내 ({list}): 하한 -28 이하(상한 100 초과 시 -35 이하는 최상급 스타도 포함)에서는 기본 AI 역할 점수 계산이 뒤집힐 수 있습니다. v2.3 매치 플러그인이 경기 중 자동으로 격리해 보호하며, 설정 파일을 외부에서 단독 사용할 때는 하한 -27 이상을 권장합니다"),
+                    Lang::Ja => format!("AI ロール評価の負値保護（{list}）：下限 -28 以下（上限 100 超かつ下限 -35 以下ではスター選手も対象）はバニラの AI ロール評価で数値の桁あふれを起こしますが、試合プラグインが試合中に自動分離するため安全です（他環境へ持ち出す場合は下限 -27 以上を推奨）"),
                 }
             } else {
                 match lang {
@@ -3037,6 +3037,8 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
             ("headroom_25_hi", "remap 25 1.675 -40.5 1 127\n", 0, 1),
             ("headroom_44_hi", "remap 44 1.675 -40.5 1 127\n", 0, 1),
             ("avoid_wrap_std", "remap 22 1.65 -65.0 -40 100\n", 0, 2),
+            ("avoid_wrap_superstar_35", "remap 25 2.5 -90.0 -35 127\n", 0, 3),
+            ("avoid_wrap_superstar_below", "remap 25 2.5 -90.0 -34 127\n", 0, 3),
             ("avoid_wrap_superstar", "remap 25 2.5 -90.0 -40 127\n", 0, 3),
         ];
 
@@ -3066,6 +3068,24 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
                 }
             }
         }
+
+        // Exact IP Avoid wraparound boundary for Key=Pref=127: lo=-34 -> 255.83 (no wrap), lo=-35 -> 256.09 -> 0 (wraps)
+        let ss_at_35 = LeverConfig::parse_strict("remap 25 2.5 -90.0 -35 127\n")
+            .unwrap()
+            .validate_lang(Lang::En);
+        assert!(
+            ss_at_35.notices.iter().any(|n| n.contains("-35 or lower")),
+            "expected superstar wrap clause at lo=-35: {:?}",
+            ss_at_35.notices
+        );
+        let ss_at_34 = LeverConfig::parse_strict("remap 25 2.5 -90.0 -34 127\n")
+            .unwrap()
+            .validate_lang(Lang::En);
+        assert!(
+            !ss_at_34.notices.iter().any(|n| n.contains("-35 or lower")),
+            "unexpected superstar wrap clause at lo=-34: {:?}",
+            ss_at_34.notices
+        );
 
         // Verify #41 Flair inline CF=10 helper and boost-vs-neutral validate_lang gating across all 5 langs
         assert_eq!(eval_flair_inline_cf10(100), (75, 38));
