@@ -1,10 +1,12 @@
 use crate::app::TunerApp;
+use crate::copy_app;
 use crate::engine::{
     PrecompTier, TextSpan, axis_max, curve_compact, curve_plain_phrase, engine_attr,
-    glossary_short_label, pairings_for, span_compare, split_glossary_spans, trace_attr,
+    glossary_short_label, pairings_for, span_compare_in_state, split_glossary_spans,
+    trace_attr_in_state,
 };
-use crate::i18n::{Lang, attr_name, category_name};
-use crate::model::{attr_category, pivot_fm_for};
+use crate::i18n::{AttrBadgeTone, Lang, attr_name, category_name, dossier_engine_notes};
+use crate::model::{ENGINE_MAX_RAW, attr_category, pivot_fm_for_bounds};
 use crate::tokens::{FONT_MONO, c, ca, tok, u};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, SharedString, div, prelude::*,
@@ -30,7 +32,7 @@ impl TunerApp {
             .px(u(1.5))
             .rounded(u(2.))
             .border_b_1()
-            .border_color(if active { c(tok::PRIMARY) } else { ca(0x176B4699) })
+            .border_color(if active { c(tok::PRIMARY) } else { ca(tok::PRIMARY_ANN_A) })
             .when(active, |d| d.bg(c(tok::PRIMARY_SOFT)).text_color(c(tok::PRIMARY)))
             .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(tok::INK)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -121,7 +123,8 @@ impl TunerApp {
         let info = engine_attr(id);
         let name = attr_name(id, self.lang);
         let cat = category_name(attr_category(id), self.lang);
-        let sp = span_compare(&self.config, id);
+        let sp = span_compare_in_state(&self.config, id, self.match_state);
+        let state_badge = self.match_state.badge_label(self.lang);
         let max_v = axis_max(id).max(1);
         let gated = info.gated();
         let help = self.config.help_share(id);
@@ -175,21 +178,9 @@ impl TunerApp {
                 }
             }
         } else if info.curve == Some(0) || info.curve == Some(1) {
-            match self.lang {
-                Lang::ZhTw => format!("，讓 1–20 分被擠在 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::ZhCn => format!("，让 1–20 分被挤在 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::En => format!(", squeezing 1–20 into {}–{}.", sp.v_lo, sp.v_hi),
-                Lang::Ko => format!(", 1–20점이 {}–{} 구간에 압축됩니다.", sp.v_lo, sp.v_hi),
-                Lang::Ja => format!("。1–20点は{}–{}へ圧縮されます。", sp.v_lo, sp.v_hi),
-            }
+            copy_app::compressed_range(self.lang, sp.v_lo, sp.v_hi)
         } else {
-            match self.lang {
-                Lang::ZhTw => format!("，1–20 分對應 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::ZhCn => format!("，1–20 分对应 {}–{}。", sp.v_lo, sp.v_hi),
-                Lang::En => format!(", mapping 1–20 directly to {}–{}.", sp.v_lo, sp.v_hi),
-                Lang::Ko => format!(", 1–20점이 {}–{}로 매핑됩니다.", sp.v_lo, sp.v_hi),
-                Lang::Ja => format!("。1–20点は{}–{}に対応します。", sp.v_lo, sp.v_hi),
-            }
+            copy_app::direct_range(self.lang, sp.v_lo, sp.v_hi)
         };
 
         // Modded explanation + color class
@@ -199,7 +190,7 @@ impl TunerApp {
             let neg = if has_neg {
                 match self.lang {
                     Lang::ZhTw => "，含模組負值區",
-                    Lang::ZhCn => "，含模组负值区",
+                    Lang::ZhCn => "，含 Mod 负值区",
                     Lang::En => ", using Mod Negative Zone",
                     Lang::Ko => ", 모드 음수 구간 사용",
                     Lang::Ja => "、Mod負値領域を使用",
@@ -372,7 +363,7 @@ impl TunerApp {
             match self.lang {
                 Lang::ZhTw => format!("{name}共 {} 次判定：穩定發揮 {}、臨場擲骰 {}、直接查表 {}。", info.live, info.det, info.roll, other_cnt),
                 Lang::ZhCn => format!("{name}共 {} 次判定：稳定发挥 {}、临场掷骰 {}、直接查表 {}。", info.live, info.det, info.roll, other_cnt),
-                Lang::En => format!("{name} has {} match reads: {} Deterministic Reads, {} RNG Dice Rolls, and {} Direct Table Lookup.", info.live, info.det, info.roll, other_cnt),
+                Lang::En => format!("{name} has {} {}: {} Deterministic Reads, {} RNG Dice Rolls, and {} Direct Table Lookup.", info.live, if info.live == 1 { "match read" } else { "match reads" }, info.det, info.roll, other_cnt),
                 Lang::Ko => format!("{name} 총 {}회 판정: 안정 발휘 {}, 임장 주사위 {}, 직접 참조 {}.", info.live, info.det, info.roll, other_cnt),
                 Lang::Ja => format!("{name}は計{}回判定：安定反映{}・乱数ダイス{}・直接参照{}。", info.live, info.det, info.roll, other_cnt),
             }
@@ -460,16 +451,37 @@ impl TunerApp {
                     )
                     .child(
                         div()
-                            .px(u(6.))
-                            .py(u(1.))
-                            .rounded(u(4.))
-                            .bg(c(tok::CODE_BG))
-                            .border_1()
-                            .border_color(c(tok::LINE))
-                            .font_family(FONT_MONO)
-                            .text_size(u(10.5))
-                            .text_color(c(tok::SUBTLE))
-                            .child(ref_tag),
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
+                            .when_some(state_badge.clone(), |row, sb| {
+                                row.child(
+                                    div()
+                                        .px(u(5.))
+                                        .py(u(1.))
+                                        .rounded(u(4.))
+                                        .bg(c(tok::BOOST_SOFT))
+                                        .border_1()
+                                        .border_color(c(tok::BOOST))
+                                        .text_size(u(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(tok::BOOST_INK))
+                                        .child(sb),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .px(u(6.))
+                                    .py(u(1.))
+                                    .rounded(u(4.))
+                                    .bg(c(tok::CODE_BG))
+                                    .border_1()
+                                    .border_color(c(tok::LINE))
+                                    .font_family(FONT_MONO)
+                                    .text_size(u(10.5))
+                                    .text_color(c(tok::SUBTLE))
+                                    .child(ref_tag),
+                            ),
                     ),
             )
             // Vanilla why line
@@ -629,7 +641,7 @@ impl TunerApp {
                             .text_color(c(tok::MUTED))
                             .child(match self.lang {
                                 Lang::ZhTw | Lang::ZhCn => format!("共 {} 次（{}＋{}＋{}）", info.live, info.det, info.roll, other_cnt),
-                                Lang::En => format!("{} reads ({}+{}+{})", info.live, info.det, info.roll, other_cnt),
+                                Lang::En => format!("{} {} ({}+{}+{})", info.live, if info.live == 1 { "read" } else { "reads" }, info.det, info.roll, other_cnt),
                                 Lang::Ko => format!("총 {}회 ({}+{}+{})", info.live, info.det, info.roll, other_cnt),
                                 Lang::Ja => format!("計{}回（{}＋{}＋{}）", info.live, info.det, info.roll, other_cnt),
                             }),
@@ -681,7 +693,45 @@ impl TunerApp {
                         cx,
                     )),
             )
-            .child(self.render_rich_line("dz-m-note", &read_takeaway, tok::MUTED, 11.5, cx));
+            .child(self.render_rich_line("dz-m-note", &read_takeaway, tok::MUTED, 11.5, cx))
+            .children({
+                let v23_notes = dossier_engine_notes(id, self.lang);
+                (!v23_notes.is_empty()).then(|| {
+                    div()
+                        .pt(u(4.))
+                        .border_t_1()
+                        .border_color(c(tok::LINE))
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .children(v23_notes.into_iter().map(|(tone, txt)| {
+                            let (bg, border, fg) = match tone {
+                                AttrBadgeTone::Danger => (tok::ERR_SOFT, tok::ERR, tok::ERR),
+                                AttrBadgeTone::FreshGreen => {
+                                    (tok::PRIMARY_SOFT, tok::PRIMARY, tok::PRIMARY)
+                                }
+                                AttrBadgeTone::HeadroomBlue
+                                | AttrBadgeTone::HeadroomBlueActive => {
+                                    (tok::NERF_SOFT, tok::NERF, tok::NERF_INK)
+                                }
+                                AttrBadgeTone::FlatTopAmber | AttrBadgeTone::AvoidIsoAmber => {
+                                    (tok::BOOST_SOFT, tok::BOOST, tok::BOOST_INK)
+                                }
+                            };
+                            div()
+                                .px(u(7.))
+                                .py(u(4.))
+                                .rounded(u(6.))
+                                .bg(c(bg))
+                                .border_1()
+                                .border_color(c(border))
+                                .text_size(u(11.))
+                                .line_height(u(15.5))
+                                .text_color(c(fg))
+                                .child(txt)
+                        }))
+                })
+            });
 
         // Section 3: 實戰動作搭配公式 (flows naturally inside unified `.dz-body`, NO nested scroll!)
         let pairs_section = div()
@@ -771,7 +821,7 @@ impl TunerApp {
                         .child(match self.lang {
                             Lang::ZhTw => format!("它在引擎裡仍有 {} 次判定（{roll_pct_str} 靠臨場擲骰），分散在戰術判斷、AI 決策等零散位置。調整左側差距倍率仍會影響這些判定。", info.live),
                             Lang::ZhCn => format!("它在引擎里仍有 {} 次判定（{roll_pct_str} 靠临场掷骰），分散在战术判断、AI 决策等零散位置。调整左侧差距倍率仍会影响这些判定。", info.live),
-                            Lang::En => format!("It still has {} engine reads ({roll_pct_str} RNG rolls) across tactical and AI decisions. Adjusting the Gap slider still affects all of them.", info.live),
+                            Lang::En => format!("It still has {} {} ({roll_pct_str} RNG rolls) across tactical and AI decisions. Adjusting the Gap slider still affects all of them.", info.live, if info.live == 1 { "engine read" } else { "engine reads" }),
                             Lang::Ko => format!("그래도 엔진 내부에서 총 {}회 판정 ({roll_pct_str} 주사위)되며, 왼쪽 배율 슬라이더 조정이 이 판정들에 그대로 적용됩니다.", info.live),
                             Lang::Ja => format!("それでもエンジン内で計{}回（乱数{roll_pct_str}）判定されており、左の倍率調整はこれら全てに効きます。", info.live),
                         })
@@ -909,6 +959,7 @@ impl TunerApp {
                             .gap(u(10.))
                             .child(card1)
                             .child(card2)
+                            .children(self.render_star_active_card(cx))
                             .child(pairs_section)
                             .child(blind),
                     )
@@ -980,9 +1031,17 @@ impl TunerApp {
     }
 
     fn render_score5_table(&self, id: i32) -> AnyElement {
-        let a = self.config.channel(id).remap.map(|r| r.a).unwrap_or(1.0);
-        let anc_fm = pivot_fm_for(id, a);
-        let traces: Vec<_> = SCORE5_FM.iter().map(|&fm| trace_attr(&self.config, id, fm)).collect();
+        let (a, hi) = self
+            .config
+            .channel(id)
+            .remap
+            .map(|r| (r.a, r.hi))
+            .unwrap_or((1.0, ENGINE_MAX_RAW));
+        let anc_fm = pivot_fm_for_bounds(id, a, hi);
+        let traces: Vec<_> = SCORE5_FM
+            .iter()
+            .map(|&fm| trace_attr_in_state(&self.config, id, fm, self.match_state))
+            .collect();
         div()
             .rounded(u(7.))
             .border_1()

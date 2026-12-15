@@ -12,25 +12,27 @@ using BepInEx.Unity.IL2CPP;
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
 [assembly: AssemblyTitle("FM27 Engine Tuner")]
 [assembly: AssemblyProduct("FM27 Engine Tuner")]
-[assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyFileVersion("2.2.0.0")]
-[assembly: AssemblyInformationalVersion("2.2.0")]
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyInformationalVersion("2.3.0")]
 
 namespace FM27EngineTuner;
 
 /// <summary>
 /// Thin BepInEx 6 (IL2CPP / .NET 6) loader that resolves sibling paths as UTF-8 and hands off
-/// match-engine hooking to <c>fm27_engine_hook.dll</c>.
+/// match-engine hooking to the platform's native library.
 /// </summary>
 [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
 public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27enginetuner.plugin";
     public const string PluginName = "FM27 Engine Tuner";
-    public const string PluginVersion = "2.2.0";
+    public const string PluginVersion = "2.3.0";
 
-    // Intentionally retained for the lifetime of the game process while vtable[20] points into the DLL.
     private static IntPtr _nativeHookHandle;
+
+    public static IntPtr NativeHookHandle => _nativeHookHandle;
+    public static string? PluginDirectory { get; private set; }
 
     public override void Load()
     {
@@ -39,8 +41,11 @@ public sealed class Plugin : BasePlugin
         {
             pluginDir = Path.Combine(Paths.PluginPath, "FM27EngineTuner");
         }
+        PluginDirectory = pluginDir;
 
-        string hookDllPath = Path.Combine(pluginDir, "fm27_engine_hook.dll");
+        string hookName = OperatingSystem.IsMacOS() ? "libfm27_engine_hook.dylib"
+            : OperatingSystem.IsLinux() ? "libfm27_engine_hook.so" : "fm27_engine_hook.dll";
+        string hookDllPath = Path.Combine(pluginDir, hookName);
         string cfgPath = Path.Combine(pluginDir, "levers.cfg");
         string logPath = Path.Combine(pluginDir, "FM27EngineTuner.log");
 

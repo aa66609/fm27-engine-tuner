@@ -1,5 +1,257 @@
 use crate::i18n::{Lang, pick};
-use crate::model::{AttrCategory, ENGINE_MAX_RAW, LeverConfig, is_foot_attr};
+use crate::model::{AttrCategory, ENGINE_MAX_RAW, LeverConfig, attr_category, is_foot_attr};
+use crate::tokens::fmt_minus_int;
+
+/// FM 27.2.0 out-of-position familiarity penalty tiers (`Natural = 0`, `Accomplished = 4`,
+/// `Competent = 9`, `Makeshift = 19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OopLevel {
+    #[default]
+    Natural,
+    Accomplished,
+    Competent,
+    Makeshift,
+}
+
+impl OopLevel {
+    pub const fn penalty(self) -> i32 {
+        match self {
+            OopLevel::Natural => 0,
+            OopLevel::Accomplished => 4,
+            OopLevel::Competent => 9,
+            OopLevel::Makeshift => 19,
+        }
+    }
+
+    /// Cycles active out-of-position severity (`Makeshift -> Competent -> Accomplished -> Makeshift`).
+    pub const fn cycle_non_natural(self) -> Self {
+        match self {
+            OopLevel::Natural | OopLevel::Accomplished => OopLevel::Makeshift,
+            OopLevel::Makeshift => OopLevel::Competent,
+            OopLevel::Competent => OopLevel::Accomplished,
+        }
+    }
+}
+
+/// Interactive match-state preview parameters mirroring FM 27.2.0's pre-clamp modifier pipeline
+/// (condition fatigue, match sharpness, and out-of-position penalty).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchStatePreview {
+    pub condition_pct: u8,
+    pub sharpness_pct: u8,
+    pub oop: OopLevel,
+}
+
+impl Default for MatchStatePreview {
+    fn default() -> Self {
+        Self::fresh()
+    }
+}
+
+impl MatchStatePreview {
+    pub const fn fresh() -> Self {
+        Self {
+            condition_pct: 100,
+            sharpness_pct: 100,
+            oop: OopLevel::Natural,
+        }
+    }
+
+    pub const fn tired_50() -> Self {
+        Self {
+            condition_pct: 50,
+            sharpness_pct: 100,
+            oop: OopLevel::Natural,
+        }
+    }
+
+    pub const fn tired_50_oop() -> Self {
+        Self {
+            condition_pct: 50,
+            sharpness_pct: 100,
+            oop: OopLevel::Makeshift,
+        }
+    }
+
+    /// Activates `50% Cond + Makeshift OOP`, or cycles `Makeshift -> Competent -> Accomplished`
+    /// when already previewing an out-of-position state.
+    pub const fn toggle_or_cycle_oop(self) -> Self {
+        match self.oop {
+            OopLevel::Natural | OopLevel::Accomplished => Self::tired_50_oop(),
+            OopLevel::Makeshift | OopLevel::Competent => Self {
+                condition_pct: 50,
+                sharpness_pct: 100,
+                oop: self.oop.cycle_non_natural(),
+            },
+        }
+    }
+
+    pub const fn is_fresh(self) -> bool {
+        self.condition_pct >= 100
+            && self.sharpness_pct >= 100
+            && matches!(self.oop, OopLevel::Natural)
+    }
+
+    /// Compact localized label shown inside the curve plot when previewing a non-fresh state.
+    pub fn badge_label(self, lang: Lang) -> Option<String> {
+        if self.is_fresh() {
+            return None;
+        }
+        let cond = self.condition_pct;
+        let oop_tag = match self.oop {
+            OopLevel::Natural => None,
+            OopLevel::Accomplished => Some(pick(lang, "熟練客串", "熟练客串", "Accomp OOP", "비주포(능숙)", "適性熟練")),
+            OopLevel::Competent => Some(pick(lang, "勝任客串", "胜任客串", "Comp OOP", "비주포(가능)", "適性並")),
+            OopLevel::Makeshift => Some(pick(lang, "生疏客串", "生疏客串", "Makeshift OOP", "비주포", "適性外")),
+        };
+        Some(match (lang, oop_tag) {
+            (Lang::ZhTw, Some(o)) => format!("{cond}% 體力＋{o}"),
+            (Lang::ZhTw, None) => format!("{cond}% 體力"),
+            (Lang::ZhCn, Some(o)) => format!("{cond}% 体力 + {o}"),
+            (Lang::ZhCn, None) => format!("{cond}% 体力"),
+            (Lang::En, Some(o)) => format!("{cond}% Cond + {o}"),
+            (Lang::En, None) => format!("{cond}% Cond"),
+            (Lang::Ko, Some(o)) => format!("체력 {cond}% + {o}"),
+            (Lang::Ko, None) => format!("체력 {cond}%"),
+            (Lang::Ja, Some(o)) => format!("体力{cond}%＋{o}"),
+            (Lang::Ja, None) => format!("体力{cond}%"),
+        })
+    }
+}
+
+/// Verified FM 27.2.0 out-of-position penalty multiplier for attribute `id`:
+/// - `#33 Decisions`, `#35 Positioning`: `3` (`-3× OOP`)
+/// - Other 6 Mental/VisCom `ALL_MODS` (`#20, #21, #25, #32, #67, #68`), `#44 Work Rate`,
+///   and GK `#34 One On Ones`, `#36 Reflexes`: `2` (`-2× OOP`)
+/// - Outfield Technical, Physical, and all other slots: `0` (goalkeepers played outfield
+///   receive an extra `-1×` on Technical, noted in copy).
+pub const fn oop_multiplier(id: i32) -> i32 {
+    match id {
+        33 | 35 => 3,
+        20 | 21 | 25 | 32 | 34 | 36 | 44 | 67 | 68 => 2,
+        _ => 0,
+    }
+}
+
+/// Returns `true` for outfield Technical and Physical attributes exempt from normal outfield OOP
+/// penalties (`#20 Marking` is Mental-gated with `-2× OOP` and returns `false`).
+pub fn is_outfield_oop_exempt(id: i32) -> bool {
+    matches!(
+        attr_category(id),
+        AttrCategory::Technical | AttrCategory::Physical
+    ) && oop_multiplier(id) == 0
+}
+
+/// Pre-clamp `+20` bonus on the primary evaluation path (ONLY `#30 Kicking` applies `+20`
+/// unconditionally on its primary path; `#44 Work Rate` and `#60 Aggression` only receive `+20`
+/// on secondary conditional high-motivation branches and stay `0` here).
+pub const fn primary_preclamp_plus20(id: i32) -> i32 {
+    match id {
+        30 => 20,
+        _ => 0,
+    }
+}
+
+/// Formats Col 2 ("Modded Raw" / "Base Raw") of the Pipeline card so its displayed
+/// post-modifier and clamped value ALWAYS matches Col 3 Stage-1's exact input (including
+/// `#30 Kicking`'s unconditional pre-clamp `+20`).
+pub fn format_pipeline_raw_cell(id: i32, raw_val: i32, state: MatchStatePreview) -> String {
+    let tmod = temp_mod_for_attr(id, raw_val, state);
+    let plus20 = primary_preclamp_plus20(id);
+    let adjusted = raw_val + tmod + plus20;
+    let capped = if id == 41 || is_foot_attr(id) {
+        adjusted
+    } else {
+        adjusted.min(ENGINE_MAX_RAW)
+    };
+    match (tmod != 0, plus20 != 0) {
+        (true, true) => format!(
+            "{} ({} +{plus20}) → {}",
+            fmt_minus_int(raw_val),
+            fmt_minus_int(tmod),
+            fmt_minus_int(capped)
+        ),
+        (true, false) => format!(
+            "{} ({}) → {}",
+            fmt_minus_int(raw_val),
+            fmt_minus_int(tmod),
+            fmt_minus_int(capped)
+        ),
+        (false, true) => format!(
+            "{} (+{plus20}) → {}",
+            fmt_minus_int(raw_val),
+            fmt_minus_int(capped)
+        ),
+        (false, false) => {
+            if capped != raw_val {
+                format!("{} → {}", fmt_minus_int(raw_val), fmt_minus_int(capped))
+            } else {
+                fmt_minus_int(raw_val)
+            }
+        }
+    }
+}
+
+/// Effective raw value for 1–20 "Feel" readouts (`f18 - f8`, linked-attribute example):
+/// exempts `#41 Flair` (`FreshSafeOver100`, real fresh boost for `CF <= 15`) alongside feet
+/// (`#39/#40`), matching Comparator Feel mode while leaving [`engine_effective_raw`] unchanged.
+pub fn feel_effective_raw(id: i32, raw: i32) -> i32 {
+    if id == 41 || is_foot_attr(id) {
+        raw
+    } else {
+        raw.min(ENGINE_MAX_RAW)
+    }
+}
+
+pub use fm27_tuner_core::eval_flair_inline_cf10;
+
+/// Exact FM 27.2.0 pre-clamp temporary modifier (sharpness, fatigue, OOP) with soft-floor damping
+/// applied before `min(val, 100)`.
+pub fn temp_mod_for_attr(id: i32, raw: i32, state: MatchStatePreview) -> i32 {
+    if state.is_fresh() {
+        return 0;
+    }
+    let cond_loss = (100 - state.condition_pct.min(100)) as i32;
+    let sharp_loss = (100 - state.sharpness_pct.min(100)) as i32;
+    let oop_pen = state.oop.penalty();
+
+    let (sharp_mod, fat_mod, oop_mod) = match id {
+        // 8 Mental / VisCom ALL_MODS slots: sharp_D=500, fat_D=175, OOP=-3x (#33/#35) or -2x (other 6)
+        20 | 21 | 25 | 32 | 33 | 35 | 67 | 68 => (
+            -(90 * sharp_loss) / 500,
+            -(60 * cond_loss) / 175,
+            -oop_multiplier(id) * oop_pen,
+        ),
+        // #44 Work Rate & GK #34/#36: sharp=0, fat=0, -2x OOP
+        34 | 36 | 44 => (0, 0, -2 * oop_pen),
+        // Sprint Physical pair (#49 Acceleration, #53 Pace): sharp_D=250, fat_D=150, OOP=0
+        49 | 53 => (-(90 * sharp_loss) / 250, -(60 * cond_loss) / 150, 0),
+        // Other non-exempt Physical (#51, #54, #57, #61): sharp_D=250, fat_D=250, OOP=0
+        // (#52 Stamina takes Physical Morale/Fam only, not fatigue/sharpness; #65 is JT1-exempt)
+        51 | 54 | 57 | 61 => (-(90 * sharp_loss) / 250, -(60 * cond_loss) / 250, 0),
+        // Outfield Technical + GK Technical (#26, #30, #31): sharp_D=750, fat_D=400, OOP=0
+        15 | 16 | 17 | 18 | 19 | 22 | 23 | 24 | 26 | 30 | 31 | 37 | 38 | 42 | 45 | 50 => {
+            (-(90 * sharp_loss) / 750, -(60 * cond_loss) / 400, 0)
+        }
+        // #41 Flair (inline CF formula), feet (#39/#40), #52 Stamina, and exempt/static slots
+        _ => (0, 0, 0),
+    };
+
+    let total = sharp_mod + fat_mod + oop_mod;
+    if total >= 0 {
+        return total;
+    }
+    let knee = if raw > 40 {
+        -((20 + raw / 2) / 2)
+    } else {
+        -20
+    };
+    if total < knee {
+        -((-(knee + total)) >> 1)
+    } else {
+        total
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrecompTier {
@@ -206,6 +458,7 @@ pub fn engine_effective_raw(id: i32, raw: i32) -> i32 {
     }
 }
 
+#[allow(dead_code)]
 pub fn eval_precomp(id: i32, raw: i32) -> i32 {
     let capped = engine_effective_raw(id, raw);
     let info = engine_attr(id);
@@ -244,6 +497,7 @@ pub struct EngineTrace {
     pub m_out: i32,
 }
 
+#[allow(dead_code)]
 pub fn trace_attr(cfg: &LeverConfig, id: i32, fm: i32) -> EngineTrace {
     let raw = fm * 5;
     let mod_val = cfg.eval_channel_curve(id, raw as f64);
@@ -275,11 +529,98 @@ pub struct SpanSummary {
     pub m_mid: i32,
 }
 
+#[allow(dead_code)]
 pub fn span_compare(cfg: &LeverConfig, id: i32) -> SpanSummary {
     let t1 = trace_attr(cfg, id, 1);
     let t20 = trace_attr(cfg, id, 20);
     let t8 = trace_attr(cfg, id, 8);
     let t18 = trace_attr(cfg, id, 18);
+    let v_span = t20.v_out - t1.v_out;
+    let m_span = t20.m_out - t1.m_out;
+    let ratio = if v_span != 0 {
+        m_span as f64 / v_span as f64
+    } else {
+        1.0
+    };
+    SpanSummary {
+        v_lo: t1.v_out,
+        v_hi: t20.v_out,
+        m_lo: t1.m_out,
+        m_hi: t20.m_out,
+        v_span,
+        m_span,
+        ratio,
+        v_mid: t18.v_out - t8.v_out,
+        m_mid: t18.m_out - t8.m_out,
+    }
+}
+
+pub fn eval_precomp_in_state(id: i32, raw: i32, state: MatchStatePreview) -> i32 {
+    if id == 41 {
+        return eval_flair_inline_cf10(raw).0;
+    }
+    let adjusted = raw + temp_mod_for_attr(id, raw, state) + primary_preclamp_plus20(id);
+    let capped = engine_effective_raw(id, adjusted);
+    let info = engine_attr(id);
+    if info.gated() {
+        stage1_precomp(capped, info.tier)
+    } else {
+        capped
+    }
+}
+
+pub fn eval_engine_in_state(id: i32, raw: i32, state: MatchStatePreview) -> i32 {
+    if id == 41 {
+        return eval_flair_inline_cf10(raw).1;
+    }
+    let adjusted = raw + temp_mod_for_attr(id, raw, state) + primary_preclamp_plus20(id);
+    let capped = engine_effective_raw(id, adjusted);
+    let info = engine_attr(id);
+    let pre = if info.gated() {
+        stage1_precomp(capped, info.tier)
+    } else {
+        capped
+    };
+    stage2_curve(pre, info.curve)
+}
+
+pub fn trace_attr_in_state(
+    cfg: &LeverConfig,
+    id: i32,
+    fm: i32,
+    state: MatchStatePreview,
+) -> EngineTrace {
+    let raw = fm * 5;
+    let mod_val = cfg.eval_channel_curve(id, raw as f64);
+    let clamped = cfg.clamp_status_fm(id, fm as f64);
+    let engine_capped = if id == 41 || is_foot_attr(id) {
+        false
+    } else {
+        let adjusted = mod_val + temp_mod_for_attr(id, mod_val, state) + primary_preclamp_plus20(id);
+        mod_val > ENGINE_MAX_RAW && adjusted > ENGINE_MAX_RAW
+    };
+    EngineTrace {
+        fm,
+        raw,
+        mod_val,
+        clamped,
+        engine_capped,
+        v_pre: eval_precomp_in_state(id, raw, state),
+        m_pre: eval_precomp_in_state(id, mod_val, state),
+        v_out: eval_engine_in_state(id, raw, state),
+        m_out: eval_engine_in_state(id, mod_val, state),
+    }
+}
+
+pub fn span_compare_in_state(
+    cfg: &LeverConfig,
+    id: i32,
+    state: MatchStatePreview,
+) -> SpanSummary {
+    let t1 = trace_attr_in_state(cfg, id, 1, state);
+    let t20 = trace_attr_in_state(cfg, id, 20, state);
+    let t8 = trace_attr_in_state(cfg, id, 8, state);
+    let t18 = trace_attr_in_state(cfg, id, 18, state);
     let v_span = t20.v_out - t1.v_out;
     let m_span = t20.m_out - t1.m_out;
     let ratio = if v_span != 0 {
@@ -340,7 +681,7 @@ pub const ENGINE_ATTRS: &[EngineAttrInfo] = &[
     EngineAttrInfo { id: 22, curve: Some(8), tier: PrecompTier::Tech60, live: 17, det: 12, roll: 0, core: true, jt1_exempt: false,
         role_tw: "短傳與長傳的準度和力道", role_cn: "短传与长传的准度和力道", role_en: "Weight and precision of short and long passes", role_ko: "짧은 패스와 롱패스의 정확도와 세기", role_ja: "ショート・ロングパスの精度と強弱" },
     EngineAttrInfo { id: 23, curve: Some(8), tier: PrecompTier::Tech60, live: 5, det: 3, roll: 0, core: false, jt1_exempt: false,
-        role_tw: "主罰十二碼時的準度與把握度", role_cn: "主罚点球时的准度与把握度", role_en: "Reliability and placement from the penalty spot", role_ko: "페널티킥 키커로서의 정확도와 성공률", role_ja: "PKキッカーとしての精度と安定感" },
+        role_tw: "主罰點球時的準度與把握度", role_cn: "主罚点球时的准度与把握度", role_en: "Reliability and placement from the penalty spot", role_ko: "페널티킥 키커로서의 정확도와 성공률", role_ja: "PKキッカーとしての精度と安定感" },
     EngineAttrInfo { id: 24, curve: Some(8), tier: PrecompTier::Tech60, live: 8, det: 1, roll: 7, core: true, jt1_exempt: false,
         role_tw: "出腳斷球的時機與乾淨程度", role_cn: "出脚断球的时机与干净程度", role_en: "Timing and cleanliness when winning the ball cleanly", role_ko: "파울 없이 공을 빼앗는 태클 타이밍", role_ja: "クリーンにボールを奪うタックルの精度" },
     EngineAttrInfo { id: 25, curve: Some(8), tier: PrecompTier::VisCom70, live: 149, det: 15, roll: 122, core: true, jt1_exempt: false,
@@ -384,7 +725,7 @@ pub const ENGINE_ATTRS: &[EngineAttrInfo] = &[
     EngineAttrInfo { id: 44, curve: None, tier: PrecompTier::Exempt, live: 278, det: 5, roll: 271, core: true, jt1_exempt: true,
         role_tw: "願意跑、願意回追的程度", role_cn: "愿意跑、愿意回追的程度", role_en: "Willingness to press, track back, and cover ground", role_ko: "적극적인 압박과 수비 가담 의지", role_ja: "走り続け、献身的にプレス・帰陣する意識" },
     EngineAttrInfo { id: 45, curve: Some(0), tier: PrecompTier::Tech60, live: 26, det: 21, roll: 0, core: false, jt1_exempt: false,
-        role_tw: "手拋界外球能擲多遠", role_cn: "手抛界外球能掷多远", role_en: "Maximum distance on long throw-ins", role_ko: "롱 스로인 비거리 능력", role_ja: "ロングスローの飛距離" },
+        role_tw: "手拋界外球能擲多遠", role_cn: "手抛界外球能掷多远", role_en: "Maximum distance on long throw-ins", role_ko: "장거리 스로인 비거리 능력", role_ja: "ロングスローの飛距離" },
     EngineAttrInfo { id: 46, curve: None, tier: PrecompTier::Exempt, live: 18, det: 4, roll: 14, core: false, jt1_exempt: true,
         role_tw: "門將做出冒險、出人意表動作的傾向", role_cn: "门将做出冒险、出人意表动作的倾向", role_en: "Goalkeeper's tendency for risky or unorthodox moves", role_ko: "골키퍼의 모험적이고 변칙적인 플레이 성향", role_ja: "GKの型破り・リスクを取る行動傾向" },
     EngineAttrInfo { id: 47, curve: None, tier: PrecompTier::Exempt, live: 6, det: 6, roll: 0, core: false, jt1_exempt: true,
@@ -394,7 +735,7 @@ pub const ENGINE_ATTRS: &[EngineAttrInfo] = &[
     EngineAttrInfo { id: 49, curve: Some(8), tier: PrecompTier::Phys90, live: 21, det: 18, roll: 2, core: true, jt1_exempt: false,
         role_tw: "從靜止衝刺到全速的起步爆發", role_cn: "从静止冲刺到全速的起步爆发", role_en: "How quickly a player reaches top sprint speed", role_ko: "정지 상태에서 최고 속도에 도달하는 가속력", role_ja: "トップスピードに達するまでの初速の鋭さ" },
     EngineAttrInfo { id: 50, curve: Some(8), tier: PrecompTier::Tech60, live: 31, det: 28, roll: 0, core: false, jt1_exempt: false,
-        role_tw: "自由球直接射門或傳中的品質", role_cn: "任意球直接射门或传中的品质", role_en: "Quality of direct shots and deliveries from free kicks", role_ko: "직접 프리킥 슈팅 및 크로스 정확도", role_ja: "直接FK・間接FKのキック精度" },
+        role_tw: "任意球直接射門或傳中的品質", role_cn: "任意球直接射门或传中的品质", role_en: "Quality of direct shots and deliveries from free kicks", role_ko: "직접 프리킥 슈팅 및 크로스 정확도", role_ja: "直接FK・間接FKのキック精度" },
     EngineAttrInfo { id: 51, curve: Some(1), tier: PrecompTier::Phys90, live: 35, det: 20, roll: 13, core: false, jt1_exempt: false,
         role_tw: "身體對抗時扛住對手的力量", role_cn: "身体对抗时扛住对手的力量", role_en: "Physical power to hold off challenges in duels", role_ko: "몸싸움 경합에서 상대를 버텨내는 힘", role_ja: "フィジカルコンタクトで当たり負けない強さ" },
     EngineAttrInfo { id: 52, curve: Some(1), tier: PrecompTier::Phys90, live: 21, det: 19, roll: 0, core: true, jt1_exempt: false,
@@ -672,6 +1013,127 @@ mod tests {
             let spans = split_glossary_spans(p1_scenes, lang);
             let tip_count = spans.iter().filter(|sp| matches!(sp, TextSpan::Tip { .. })).count();
             assert_eq!(tip_count, 4, "Expected 4 interactive scene tips in {:?}, got {} in: {}", lang, tip_count, p1_scenes);
+        }
+    }
+
+    #[test]
+    fn match_state_preview_exact_0x184755770_and_flair_cf10_math() {
+        // #41 Flair inline CF=10 formula: raw=100 -> v=75 -> eff=38, raw=127 -> v=88 -> eff=44 (+15.8%)
+        assert_eq!(eval_engine_in_state(41, 100, MatchStatePreview::fresh()), 38);
+        assert_eq!(eval_engine_in_state(41, 127, MatchStatePreview::fresh()), 44);
+        let flair_127 = LeverConfig::parse("remap 41 1.675 -40.5 -27 127\n");
+        let tf = trace_attr_in_state(&flair_127, 41, 20, MatchStatePreview::fresh());
+        assert_eq!(tf.mod_val, 127);
+        assert_eq!(tf.v_out, 38);
+        assert_eq!(tf.m_out, 44);
+        assert!(!tf.engine_capped, "#41 Flair CF=10 is NOT capped at fresh 100");
+
+        // Outfield Technical (#38 Technique): sharp_D=750, fat_D=400, OOP=0
+        assert!(is_outfield_oop_exempt(38));
+        assert_eq!(temp_mod_for_attr(38, 100, MatchStatePreview::fresh()), 0);
+        assert_eq!(temp_mod_for_attr(38, 100, MatchStatePreview::tired_50()), -7);
+        assert_eq!(
+            temp_mod_for_attr(38, 100, MatchStatePreview::tired_50_oop()),
+            -7,
+            "Outfield Technical must stay OOP=0"
+        );
+        let sharp80 = MatchStatePreview {
+            condition_pct: 100,
+            sharpness_pct: 80,
+            oop: OopLevel::Natural,
+        };
+        assert_eq!(temp_mod_for_attr(38, 100, sharp80), -2);
+
+        // #20 Marking is Mental-gated (-2x OOP), NOT outfield OOP-exempt
+        assert!(!is_outfield_oop_exempt(20));
+        assert_eq!(oop_multiplier(20), 2);
+        assert_eq!(temp_mod_for_attr(20, 100, MatchStatePreview::tired_50()), -17);
+
+        // #33 Decisions & #35 Positioning: fat_D=175 (-17 at 50%), -3x OOP (-57 at Makeshift=19)
+        // Soft-floor damping: raw=100 knee=-35, total=-74 -> damped=-54 (46 -> engine 30)
+        // raw=127 knee=-41, total=-74 -> damped=-57 (70 -> engine 39)
+        for id in [33, 35] {
+            assert_eq!(oop_multiplier(id), 3);
+            assert_eq!(temp_mod_for_attr(id, 100, MatchStatePreview::tired_50()), -17);
+            assert_eq!(temp_mod_for_attr(id, 100, MatchStatePreview::tired_50_oop()), -54);
+            assert_eq!(temp_mod_for_attr(id, 127, MatchStatePreview::tired_50_oop()), -57);
+            assert_eq!(eval_engine_in_state(id, 100, MatchStatePreview::tired_50_oop()), 30);
+            assert_eq!(eval_engine_in_state(id, 127, MatchStatePreview::tired_50_oop()), 39);
+        }
+
+        // #44 Work Rate & GK #34/#36: sharp=0, fat=0, -2x OOP (-38 at Makeshift=19)
+        // raw=100 knee=-35 -> damped=-36 (64); raw=127 knee=-41 -> damped=-38 (89)
+        for id in [34, 36, 44] {
+            assert_eq!(oop_multiplier(id), 2);
+            assert_eq!(temp_mod_for_attr(id, 100, MatchStatePreview::tired_50()), 0);
+            assert_eq!(temp_mod_for_attr(id, 100, MatchStatePreview::tired_50_oop()), -36);
+            assert_eq!(temp_mod_for_attr(id, 127, MatchStatePreview::tired_50_oop()), -38);
+        }
+        assert_eq!(eval_engine_in_state(44, 100, MatchStatePreview::fresh()), 20);
+        assert_eq!(eval_engine_in_state(44, 100, MatchStatePreview::tired_50_oop()), 13);
+        assert_eq!(eval_engine_in_state(44, 127, MatchStatePreview::tired_50_oop()), 18);
+
+        // Physical: #49/#53 fat_D=150 (-20 at 50%), #51/#54/#57/#61 fat_D=250 (-12 at 50%), OOP=0; #52 Stamina=0
+        assert!(is_outfield_oop_exempt(53));
+        assert_eq!(temp_mod_for_attr(49, 100, MatchStatePreview::tired_50_oop()), -20);
+        assert_eq!(temp_mod_for_attr(53, 100, MatchStatePreview::tired_50_oop()), -20);
+        assert_eq!(temp_mod_for_attr(51, 100, MatchStatePreview::tired_50_oop()), -12);
+        assert_eq!(temp_mod_for_attr(52, 100, MatchStatePreview::tired_50_oop()), 0);
+
+        // Pre-clamp +20 applies unconditionally ONLY on #30 Kicking (raw=80 reaches fresh cap 100);
+        // #60 Aggression has NO primary +20 (raw=80 -> (80+3)/5 = 16, raw=100 -> 20).
+        assert_eq!(primary_preclamp_plus20(30), 20);
+        assert_eq!(primary_preclamp_plus20(60), 0);
+        assert_eq!(primary_preclamp_plus20(44), 0);
+        assert_eq!(eval_engine_in_state(30, 80, MatchStatePreview::fresh()), eval_engine(30, 100));
+        assert_eq!(eval_engine_in_state(60, 80, MatchStatePreview::fresh()), 16);
+        assert_eq!(eval_engine_in_state(60, 100, MatchStatePreview::fresh()), 20);
+
+        // M8: Pipeline Col 2 cell matches exact post-modifier + preclamp +20 + cap input to Stage-1
+        assert_eq!(format_pipeline_raw_cell(30, 80, MatchStatePreview::fresh()), "80 (+20) → 100");
+        assert_eq!(format_pipeline_raw_cell(30, 60, MatchStatePreview::fresh()), "60 (+20) → 80");
+        assert_eq!(format_pipeline_raw_cell(30, 105, MatchStatePreview::tired_50()), "105 (−7 +20) → 100");
+        assert_eq!(format_pipeline_raw_cell(30, 100, MatchStatePreview::tired_50()), "100 (−7 +20) → 100");
+        assert_eq!(format_pipeline_raw_cell(30, 60, MatchStatePreview::tired_50()), "60 (−7 +20) → 73");
+        assert_eq!(format_pipeline_raw_cell(33, 127, MatchStatePreview::tired_50()), "127 (−17) → 100");
+        assert_eq!(format_pipeline_raw_cell(33, 100, MatchStatePreview::tired_50()), "100 (−17) → 83");
+        assert_eq!(format_pipeline_raw_cell(38, 127, MatchStatePreview::fresh()), "127 → 100");
+        assert_eq!(format_pipeline_raw_cell(41, 127, MatchStatePreview::fresh()), "127");
+
+        // M9: feel_effective_raw exempts #41 Flair and feet (#39/#40), keeping engine_effective_raw unchanged
+        assert_eq!(feel_effective_raw(41, 110), 110);
+        assert_eq!(feel_effective_raw(39, 120), 120);
+        assert_eq!(feel_effective_raw(38, 110), 100);
+        assert_eq!(engine_effective_raw(41, 110), 100);
+
+        // OopLevel penalty ladder & cycle
+        assert_eq!(OopLevel::Natural.penalty(), 0);
+        assert_eq!(OopLevel::Accomplished.penalty(), 4);
+        assert_eq!(OopLevel::Competent.penalty(), 9);
+        assert_eq!(OopLevel::Makeshift.penalty(), 19);
+        let s1 = MatchStatePreview::fresh().toggle_or_cycle_oop();
+        assert_eq!(s1.oop, OopLevel::Makeshift);
+        let s2 = s1.toggle_or_cycle_oop();
+        assert_eq!(s2.oop, OopLevel::Competent);
+        let s3 = s2.toggle_or_cycle_oop();
+        assert_eq!(s3.oop, OopLevel::Accomplished);
+        assert_eq!(s3.toggle_or_cycle_oop().oop, OopLevel::Makeshift);
+
+        // Badge labels across all 5 languages
+        for lang in Lang::ALL {
+            assert!(MatchStatePreview::fresh().badge_label(lang).is_none());
+            for st in [
+                MatchStatePreview::tired_50(),
+                MatchStatePreview::tired_50_oop(),
+                s2,
+                s3,
+            ] {
+                let lbl = st.badge_label(lang).expect("non-fresh badge expected");
+                assert!(!lbl.is_empty() && !lbl.contains("0x"));
+                if matches!(lang, Lang::En | Lang::Ko) {
+                    assert!(!has_cjk(&lbl), "CJK leaked into {:?} badge: {}", lang, lbl);
+                }
+            }
         }
     }
 }

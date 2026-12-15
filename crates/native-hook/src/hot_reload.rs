@@ -1,14 +1,20 @@
 //! Throttled `mtime`-based hot-reload configuration store for `levers.cfg`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use fm27_tuner_core::{BuiltinPreset, LeverConfig, MatchScope};
 
 use crate::logger::{self, Logger};
+
+mod hero_reload;
+mod slot;
+pub use hero_reload::{HeroLoadSummary, HotHeroConfig, HotHeroStatus, parse_hero_strict};
 
 /// Default minimum interval between filesystem `mtime` checks (1000 ms).
 pub const DEFAULT_RELOAD_INTERVAL: Duration = Duration::from_millis(1000);
@@ -29,17 +35,24 @@ struct HotState {
     active: Arc<LeverConfig>,
 }
 
+thread_local! {
+    static TLS_LEVER_SLOT: RefCell<Option<(usize, u64, Arc<LeverConfig>)>> = const { RefCell::new(None) };
+}
+
 /// Thread-safe holder for the active `LeverConfig` with throttled `mtime` hot-reload.
 pub struct HotConfig {
     state: RwLock<HotState>,
     check_interval: Duration,
+    generation: AtomicU64,
+    background_polled: AtomicBool,
 }
 
 impl HotConfig {
     /// Loads and strictly parses the initial `levers.cfg` from `cfg_path`.
     ///
     /// - Missing (`NotFound`) or syntactically valid 0-rule (`VanillaOff` / empty / comments-only)
-    ///   files start cleanly in **Mod Off (vanilla passthrough)** mode so `vtable[20]` still
+    ///   files start cleanly in **Mod Off (vanilla passthrough)** mode (for `levers.cfg`; Hero
+    ///   Mode follows the sibling `heroes.cfg`) so `vtable[20]` still
     ///   installs and hot-reloads seamlessly when rules are deployed later in the same session.
     /// - Fails (`Err`) on syntax/validation errors or non-`NotFound` I/O errors.
     pub fn load_initial(cfg_path: PathBuf) -> Result<(Self, LoadSummary), String> {
@@ -87,8 +100,49 @@ impl HotConfig {
                 active: Arc::new(cfg),
             }),
             check_interval,
+            generation: AtomicU64::new(1),
+            background_polled: AtomicBool::new(false),
         };
         Ok((hot, summary))
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn set_background_polled(&self, enabled: bool) {
+        self.background_polled.store(enabled, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_background_polled(&self) -> bool {
+        self.background_polled.load(Ordering::Acquire)
+    }
+
+    pub fn poll_background(&self) {
+        let _ = self.reload_now(None);
+    }
+
+    fn read_active_arc(&self) -> Arc<LeverConfig> {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(&guard.active)
+    }
+
+    fn read_active_with_gen(&self) -> (u64, Arc<LeverConfig>) {
+        let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
+        (self.generation.load(Ordering::Acquire), Arc::clone(&guard.active))
+    }
+
+    pub fn with_active_fast<R>(&self, f: impl FnOnce(u64, &Arc<LeverConfig>) -> R) -> R {
+        if !self.is_background_polled() {
+            let _ = self.get_active();
+            let (ver, active) = self.read_active_with_gen();
+            return f(ver, &active);
+        }
+        let owner = self as *const Self as usize;
+        let ver = self.generation();
+        slot::with_tls_slot(&TLS_LEVER_SLOT, owner, ver, || self.read_active_arc(), f)
     }
 
     /// Returns the currently active `LeverConfig`, performing a throttled `mtime` hot-reload check
@@ -103,17 +157,21 @@ impl HotConfig {
     }
 
     fn get_active_inner(&self, custom_logger: Option<&Logger>) -> Arc<LeverConfig> {
-        // Fast path: shared read lock with zero filesystem I/O while within throttle window.
+        if self.is_background_polled() && custom_logger.is_none() {
+            return self.read_active_arc();
+        }
         {
             let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
             if guard.last_check.elapsed() < self.check_interval {
                 return Arc::clone(&guard.active);
             }
         }
+        self.reload_now(custom_logger)
+    }
 
-        // Slow path: acquire write lock, re-check elapsed time, then inspect mtime/len.
+    fn reload_now(&self, custom_logger: Option<&Logger>) -> Arc<LeverConfig> {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if guard.last_check.elapsed() < self.check_interval {
+        if !self.is_background_polled() && guard.last_check.elapsed() < self.check_interval {
             return Arc::clone(&guard.active);
         }
         guard.last_check = Instant::now();
@@ -121,7 +179,6 @@ impl HotConfig {
         let meta = match fs::metadata(&guard.cfg_path) {
             Ok(m) => m,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                // Deleting levers.cfg explicitly turns the mod off (vanilla passthrough).
                 let had_file = guard.last_mtime.is_some()
                     || guard.last_len.is_some()
                     || !guard.active.is_empty()
@@ -130,10 +187,11 @@ impl HotConfig {
                     guard.last_mtime = None;
                     guard.last_len = None;
                     guard.active = Arc::new(LeverConfig::from_preset(BuiltinPreset::VanillaOff));
+                    self.generation.fetch_add(1, Ordering::Release);
                     emit_info(
                         custom_logger,
                         &format!(
-                            "Hot-reload detected deleted {} — switched to Mod Off (vanilla passthrough)",
+                            "Hot-reload detected deleted {} — switched to Mod Off (vanilla passthrough) (levers.cfg only: Hero Mode follows heroes.cfg)",
                             guard.cfg_path.display()
                         ),
                     );
@@ -141,7 +199,6 @@ impl HotConfig {
                 return Arc::clone(&guard.active);
             }
             Err(e) => {
-                // Transient non-NotFound I/O error: keep previous valid config intact.
                 emit_warn(
                     custom_logger,
                     &format!(
@@ -162,7 +219,6 @@ impl HotConfig {
         let text = match fs::read_to_string(&guard.cfg_path) {
             Ok(t) => t,
             Err(e) => {
-                // Keep old mtime/len so transient write locks retry on the next check interval.
                 emit_warn(
                     custom_logger,
                     &format!(
@@ -174,7 +230,6 @@ impl HotConfig {
             }
         };
 
-        // Record observed file version so broken files don't spam warnings every second until edited.
         guard.last_mtime = new_mtime;
         guard.last_len = new_len;
 
@@ -182,13 +237,19 @@ impl HotConfig {
             Ok(new_cfg) => {
                 let channels = new_cfg.active_channel_count();
                 let rules = new_cfg.active_rule_count();
+                let sf_suffix = if new_cfg.star_flair.is_enabled() {
+                    format!(" | star_flair={}", new_cfg.star_flair.mode.as_str())
+                } else {
+                    String::new()
+                };
                 let scope = new_cfg.scope;
                 guard.active = Arc::new(new_cfg);
+                self.generation.fetch_add(1, Ordering::Release);
                 if rules == 0 {
                     emit_info(
                         custom_logger,
                         &format!(
-                            "Hot-reloaded levers.cfg — Mod Off (0 active rules, vanilla passthrough) [scope={}]",
+                            "Hot-reloaded levers.cfg — Mod Off (0 active rules, vanilla passthrough) [scope={}] (levers.cfg only: Hero Mode follows heroes.cfg)",
                             scope.as_str()
                         ),
                     );
@@ -196,7 +257,7 @@ impl HotConfig {
                     emit_info(
                         custom_logger,
                         &format!(
-                            "Hot-reloaded levers.cfg ({channels} channels, {rules} rules) [scope={}]",
+                            "Hot-reloaded levers.cfg ({channels} channels, {rules} rules){sf_suffix} [scope={}]",
                             scope.as_str()
                         ),
                     );
@@ -232,24 +293,15 @@ pub fn parse_strict_allow_empty(text: &str) -> Result<LeverConfig, String> {
 }
 
 fn emit_info(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.info(msg);
-    } else {
-        logger::info(msg);
-    }
+    if let Some(l) = custom_logger { l.info(msg); } else { logger::info(msg); }
 }
 
 fn emit_warn(custom_logger: Option<&Logger>, msg: &str) {
-    if let Some(l) = custom_logger {
-        l.warn(msg);
-    } else {
-        logger::warn(msg);
-    }
+    if let Some(l) = custom_logger { l.warn(msg); } else { logger::warn(msg); }
 }
 
 #[cfg(test)]
 pub(crate) fn write_file_and_bump_mtime(path: &std::path::Path, content: &str) {
-    // Sleep slightly past Windows coarse 15.6ms filetime granularity so mtime reliably advances.
     std::thread::sleep(Duration::from_millis(35));
     fs::write(path, content).expect("failed to write test levers.cfg");
 }
@@ -257,6 +309,7 @@ pub(crate) fn write_file_and_bump_mtime(path: &std::path::Path, content: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fm27_tuner_core::HeroMode;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -427,6 +480,60 @@ mod tests {
             .err()
             .expect("syntax/range error must fail initial load");
         assert!(err.contains("parse error"), "unexpected error: {err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_hero_config_handles_missing_valid_invalid_and_delete_independently() {
+        let dir = unique_temp_dir("hero_hotreload");
+        let levers_path = dir.join("levers.cfg");
+        let hero_path = HotHeroConfig::sibling_path_for(&levers_path);
+        let log_path = dir.join("FM27EngineTuner.log");
+
+        let test_log = Logger::new();
+        test_log.init(&log_path).expect("init hero log");
+
+        // 1. Missing heroes.cfg starts cleanly in Off mode
+        let (hot, sum) = HotHeroConfig::load_initial_with_interval(
+            hero_path.clone(),
+            Duration::from_millis(10),
+            Some(&test_log),
+        );
+        assert!(!sum.file_present);
+        assert_eq!(sum.mode, HeroMode::Off);
+        assert_eq!(sum.player_count, 0);
+        assert!(!sum.had_parse_error);
+
+        // 2. Creating valid heroes.cfg hot-reloads cleanly
+        write_file_and_bump_mtime(
+            &hero_path,
+            "hero_mode on\nhero_player 2000123456 showman archetype=samba\n",
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        let c1 = hot.get_active_with_logger(&test_log);
+        assert_eq!(c1.mode, HeroMode::On);
+        assert_eq!(c1.players.len(), 1);
+        assert_eq!(c1.players[0].uid, 2000123456);
+
+        // 3. Invalid edit preserves previous valid HeroConfig and logs WARN
+        write_file_and_bump_mtime(&hero_path, "hero_mode on\nhero_player 0 overload\n");
+        std::thread::sleep(Duration::from_millis(20));
+        let c2 = hot.get_active_with_logger(&test_log);
+        assert_eq!(c2.mode, HeroMode::On);
+        assert_eq!(c2.players.len(), 1);
+
+        // 4. Deleting heroes.cfg reverts cleanly to HeroMode::Off
+        fs::remove_file(&hero_path).expect("remove heroes.cfg");
+        std::thread::sleep(Duration::from_millis(20));
+        let c3 = hot.get_active_with_logger(&test_log);
+        assert_eq!(c3.mode, HeroMode::Off);
+        assert!(c3.players.is_empty());
+
+        let log_txt = fs::read_to_string(&log_path).expect("read hero log");
+        assert!(log_txt.contains("Hot-reloaded heroes.cfg (mode=on, players=1)"));
+        assert!(log_txt.contains("Hot-reload ignored invalid heroes.cfg"));
+        assert!(log_txt.contains("Hero Mode switched to off"));
 
         let _ = fs::remove_dir_all(&dir);
     }

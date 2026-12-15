@@ -11,8 +11,8 @@
 /// - Jumping Reach (54): `1.0x + 0.0` clamped `[1, 100]`
 /// - All 13 mix channels use clean 5%/10% increments summing to exact `1.000`.
 pub const DEFAULT_BALANCED_CFG: &str = r#"# FM27 Engine Tuner — Balanced (FM 27.2.0+)
-# mix <channel> <source> <weight>: the channel's value becomes the weighted sum of the source attributes
-# remap <attr> <a> <b> <lo> <hi>: value -> a*value + b, rounded, clamped to [lo, hi] (raw 1-100 scale)
+# mix <channel> <source> <weight>: weighted sum of ORIGINAL 1-100 snapshot sources (no chaining, no intermediate rounding; mix-only defaults to [1, 100])
+# remap <attr> <a> <b> <lo> <hi>: a*(mix or original) + b, round-to-even, clamped to [lo, hi] within signed [-128, 127] (FM 27.2.0 caps fresh match curves at 100 before modifiers; keep #39/#40 feet in [1, 100])
 # Delete or empty this file to turn the mod off.
 mix 15 15 0.8   # Crossing <- Crossing
 mix 15 38 0.15   # Crossing <- Technique

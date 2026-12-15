@@ -66,6 +66,10 @@ pub fn sanitize_filename(name: &str) -> String {
 /// Default persistent storage file: `%APPDATA%\FM27EngineTuner\profiles.json`
 /// (falls back to `<exe_dir>\fm27-engine-tuner-profiles.json`).
 pub fn default_profiles_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = crate::settings::macos_appdata_dir() {
+        return dir.join("profiles.json");
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = PathBuf::from(appdata).join("FM27EngineTuner");
         return dir.join("profiles.json");
@@ -418,13 +422,12 @@ pub fn import_from_file_lang(path: &Path, lang: crate::i18n::Lang) -> Result<Par
     })?;
 
     let trimmed = text.trim_start_matches('\u{feff}').trim();
-    if ext == "json" || ext == "rfpreset" || trimmed.starts_with('{') {
-        let lbl = pick(lang, "分享檔 · .rfpreset.json", "分享档 · .rfpreset.json", "Share File · .rfpreset.json", "공유 파일 · .rfpreset.json", "共有ファイル · .rfpreset.json");
-        parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
+    let lbl = if ext == "json" || ext == "rfpreset" || trimmed.starts_with('{') {
+        pick(lang, "分享檔 · .rfpreset.json", "分享档 · .rfpreset.json", "Share File · .rfpreset.json", "공유 파일 · .rfpreset.json", "共有ファイル · .rfpreset.json")
     } else {
-        let lbl = pick(lang, "檔案 · levers.cfg", "文件 · levers.cfg", "File · levers.cfg", "파일 · levers.cfg", "ファイル · levers.cfg");
-        parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
-    }
+        pick(lang, "檔案 · levers.cfg", "文件 · levers.cfg", "File · levers.cfg", "파일 · levers.cfg", "ファイル · levers.cfg")
+    };
+    parse_import_text_lang(trimmed, &file_name, &stem, lbl, lang)
 }
 
 fn import_from_zip_lang(
@@ -481,22 +484,16 @@ fn import_from_zip_lang(
             Some((3u8, false))
         } else if base.ends_with(".rfpreset.json") {
             Some((4u8, true))
-        } else if base.ends_with(".cfg") {
+        } else if base.ends_with(".cfg") && !matches!(base, "heroes.cfg" | "heroes.import.cfg") {
             Some((5u8, false))
         } else {
             None
         };
-        if let Some((rank, is_json)) = candidate {
-            let take = match best_match {
-                Some((cur_rank, _, _, _)) => rank < cur_rank,
-                None => true,
-            };
-            if take {
-                best_match = Some((rank, i, norm, is_json));
-                if rank == 0 {
-                    break;
-                }
-            }
+        if let Some((rank, is_json)) = candidate
+            && best_match.as_ref().is_none_or(|(cur_rank, _, _, _)| rank < *cur_rank)
+        {
+            best_match = Some((rank, i, norm, is_json));
+            if rank == 0 { break; }
         }
     }
     let target_idx = best_match.map(|(_, i, norm, is_json)| (i, norm, is_json));
@@ -649,6 +646,12 @@ pub fn parse_import_text_lang(
         cfg_body = trimmed.to_string();
     }
 
+    if crate::levers_file::has_lone_cr(cfg_body.as_bytes()) {
+        return Err(ImportError {
+            source_label: source_name.to_string(),
+            lines: vec![crate::levers_file::lone_cr_content_message(lang).to_string()],
+        });
+    }
     let config = LeverConfig::parse_strict_lang(&cfg_body, lang).map_err(|lines| ImportError {
         source_label: source_name.to_string(),
         lines,
@@ -725,7 +728,38 @@ fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
     local_win_secs - WINDOWS_TO_UNIX_EPOCH_SECS as i64
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(unix, target_pointer_width = "64", any(target_os = "macos", target_os = "linux")))]
+fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
+    use std::ffi::{c_char, c_int, c_long};
+
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        tm_gmtoff: c_long,
+        tm_zone: *const c_char,
+    }
+
+    unsafe extern "C" {
+        fn localtime_r(time: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+
+    let Ok(secs) = c_long::try_from(unix_secs) else { return unix_secs as i64 };
+    let mut local = std::mem::MaybeUninit::<Tm>::uninit();
+    if unsafe { localtime_r(&secs, local.as_mut_ptr()) }.is_null() {
+        return secs;
+    }
+    secs.checked_add(unsafe { local.assume_init() }.tm_gmtoff).unwrap_or(secs)
+}
+
+#[cfg(not(any(target_os = "windows", all(target_pointer_width = "64", any(target_os = "macos", target_os = "linux")))))]
 fn unix_secs_to_local_secs(unix_secs: u64) -> i64 {
     unix_secs as i64
 }
@@ -1139,7 +1173,7 @@ mod tests {
         } else {
             ModAssetOrigin::External(mock_root.clone())
         };
-        package_mod_zip(&origin, &cfg_text, &tmp_zip).unwrap();
+        package_mod_zip(&origin, &cfg_text, &tmp_zip, None, fm27_tuner_core::Lang::En).unwrap();
 
         let imported = import_from_file(&tmp_zip).unwrap();
         assert_eq!(imported.channel_count, 22);

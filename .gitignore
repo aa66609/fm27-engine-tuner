@@ -11,6 +11,8 @@
 # .NET / C# build outputs
 plugin/bin/
 plugin/obj/
+plugin-panel/bin/
+plugin-panel/obj/
 *.user
 .vs/
 
