@@ -39,11 +39,12 @@ pub struct ClipTriggerHint {
 impl ClipTriggerHint {
     /// Undo square-root speeds and incoming-ball yaw alignment. Keep slow flair and
     /// rare approaches outside the forced-basic speed/turn gates in `run_skill_motion_match`.
-    fn from_entry(entry: &MatcherEntry) -> Self {
+    pub(super) fn from_entry(entry: &MatcherEntry) -> Self {
         let f = &entry.feats;
         let root_speed = (f[10].powi(2) + f[13].powi(2)) * 0.5;
         let mut carry = (root_speed + f[1].powi(2)) * 0.5 / CARRY_TO_ROOT_SPEED;
-        let mut exit = angle_diff(f[2], f[4]).to_degrees() / EXIT_TO_ROOT_TURN;
+        // Negate SI angle diff (+SI angle = SI -X = glTF +X = LEFT) to match Stage +exit_angle_deg = RIGHT.
+        let mut exit = -angle_diff(f[2], f[4]).to_degrees() / EXIT_TO_ROOT_TURN;
         if entry.action_id >= 5 {
             if carry < 2.5 / 0.6 { exit = exit.clamp(-44.0, 44.0); }
             carry = carry.max(if exit.abs() < 30.0 { 2.6 } else { 1.8 });

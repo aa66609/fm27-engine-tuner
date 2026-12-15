@@ -888,6 +888,7 @@ impl TunerApp {
         self.baseline_preset = snap.baseline_preset;
         self.active_profile_id = snap.active_profile_id;
         self.active_profile_name = snap.active_profile_name;
+        self.mark_workbench_dirty();
     }
 
     fn restore_undo(&mut self, snap: UndoSnapshot) {
@@ -896,7 +897,6 @@ impl TunerApp {
         self.apply_snapshot_fields(resolved);
         self.ws.star.clear_drafts();
         self.cancel_star_hold();
-        self.mark_workbench_dirty();
     }
 
     pub(crate) fn cancel_star_hold(&mut self) {
@@ -2105,6 +2105,19 @@ impl TunerApp {
     pub(crate) fn action_execute_deploy(&mut self, pending_scope: MatchScope, cx: &mut Context<Self>) {
         if self.ws.anim.deploy.revert_busy { return; }
         let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
+        if self.fm27_info.is_none() {
+            self.pick_fm27_folder(cx);
+            if self.fm27_info.is_some() {
+                if let Some(job) = self.ws.hero.sync_and_reload() {
+                    self.read_heroes(job, cx);
+                }
+                self.ws.hero.refresh_deploy(self.lang);
+                self.prepare_deploy_sianim(cx);
+                self.modal = Some(OpenModal::DeployConfirm(pending_scope));
+                cx.notify();
+            }
+            return;
+        }
         let Some((game_dir, detect_src)) = self.checked_deploy_folder(cx) else { return };
         let text = deploy_cfg.serialize();
         let opt_in_sianim = (self.ws.anim.deploy_opt_in() && self.ws.sianim_patch.has_any_changes())

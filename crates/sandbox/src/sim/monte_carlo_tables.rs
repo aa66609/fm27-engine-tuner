@@ -46,8 +46,8 @@ pub struct HeroArenaComparison {
     pub hero_preset: String,
     pub hero_mode_live: String,
     pub rows: Vec<HeroArenaRow>,
-    pub hero_vs_t3_rare_mult: f64,
-    pub hero_vs_t3_flair_plus_mult: f64,
+    pub hero_vs_t3_rare_mult: Option<f64>,
+    pub hero_vs_t3_flair_plus_mult: Option<f64>,
 }
 
 /// One row of the 4-tier ladder comparison (`avg`, `t1`, `t2`, `t3`).
@@ -92,11 +92,11 @@ pub(crate) fn trial_rngs(t: u32) -> (Pcg32, Pcg32) {
     (r, q)
 }
 
-pub(crate) fn ratio_mult(a: f64, b: f64) -> f64 {
+pub(crate) fn ratio_mult(a: f64, b: f64) -> Option<f64> {
     if a <= 0.0001 {
-        if b <= 0.0001 { 1.0 } else { round_dec(b, 2) }
+        if b <= 0.0001 { Some(1.0) } else { None }
     } else {
-        round_dec(b / a, 2)
+        Some(round_dec(b / a, 2))
     }
 }
 

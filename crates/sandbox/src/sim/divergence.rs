@@ -12,7 +12,7 @@ pub use super::choreography::is_pod_pair_divergent;
 
 use super::choreography::{
     ChoreographyPools, DuelMode, DuelPayload, PayloadMeta, PodBuildInput, PodLayout, PodVariant,
-    assemble_duel_payload_with_genders, build_pod_choreography, compute_pod_layout,
+    assemble_duel_payload_with_genders, build_pod_choreography_with_sync, compute_pod_layout,
 };
 use super::clip_hunt::{ClipHunt, ClipHuntTarget};
 use super::duel::{
@@ -180,7 +180,9 @@ fn build_duel_from_pair(
     let (_, _, mut vr_v) = paired_seed_rngs(seed);
     let (_, _, mut vr_t) = paired_seed_rngs(seed);
 
-    let van_pod = build_pod_choreography(
+    let sync_telemetry = van_res.chosen_branch != DecisionBranch::Dispossessed
+        && tun_res.chosen_branch != DecisionBranch::Dispossessed;
+    let van_pod = build_pod_choreography_with_sync(
         prep.pools,
         &PodBuildInput {
             variant: PodVariant::Vanilla, seed, profile: prep.req.profile, scenario: prep.req.scenario,
@@ -189,8 +191,9 @@ fn build_duel_from_pair(
         },
         &mut van_res,
         &mut vr_v,
+        sync_telemetry,
     );
-    let tun_pod = build_pod_choreography(
+    let tun_pod = build_pod_choreography_with_sync(
         prep.pools,
         &PodBuildInput {
             variant: PodVariant::Tuned, seed, profile: prep.tuned_profile, scenario: prep.req.scenario,
@@ -199,6 +202,7 @@ fn build_duel_from_pair(
         },
         &mut tun_res,
         &mut vr_t,
+        sync_telemetry,
     );
 
     let gate_chain = build_divergence_gate_chain(
@@ -346,7 +350,15 @@ fn find_divergent_with_prep(prep: &PreparedDuel<'_>, base_seed: u32, max_trials:
         let cand_seed = base_seed.wrapping_add(k);
         let (van_res, tun_res) = eval_pair_on_seed(prep, cand_seed, false);
         let mut is_div = is_eval_pair_divergent_for_genders(&van_res, &tun_res, same_gender);
+        let both_skipped_bounds = !is_div
+            && !prep.scan_action1
+            && same_gender
+            && super::monte_carlo::skipped_kick(&van_res)
+            && super::monte_carlo::skipped_kick(&tun_res)
+            && super::motion_matcher::action1_propagated_mins(prep.bank.vanilla_sets(), van_res.requested_action_id)
+                != super::motion_matcher::action1_propagated_mins(&prep.tun_sets, tun_res.requested_action_id);
         if (!is_div && prep.allow_hidden_5253 && tun_res.had_tackle_lunge)
+            || both_skipped_bounds
             || ((is_div || van_res.chosen_contact_frame != tun_res.chosen_contact_frame)
                 && van_res.final_action_id == 1
                 && tun_res.final_action_id == 1
@@ -453,21 +465,65 @@ mod tests {
 
     #[test]
     fn monte_carlo_counts_match_detailed_stage_gates_and_hidden_outcomes() {
-        check_stage_counts(&SandboxEngine::new_synthetic());
+        let syn = SandboxEngine::new_synthetic();
+        check_stage_counts(&syn, "1v2_front_rear");
+        check_stage_counts(&syn, "1v1_wing_cut");
         if let Some(dir) = std::env::var_os("FM27_SIANIM_DIR") {
             let cat = crate::sianim::AnimCatalog::load_from_sianim_dir(std::path::Path::new(&dir));
-            check_stage_counts(&SandboxEngine::from_catalog(Some(&cat)));
+            let live = SandboxEngine::from_catalog(Some(&cat));
+            check_stage_counts(&live, "1v2_front_rear");
+            check_stage_counts(&live, "1v1_wing_cut");
+            check_avg_balanced_one_side_dispossessed_parity(&live);
         }
     }
 
-    fn check_stage_counts(eng: &SandboxEngine) {
+    fn check_avg_balanced_one_side_dispossessed_parity(eng: &SandboxEngine) {
+        let avg = player_preset_by_id("avg", Lang::En).profile;
+        let bal = LeverConfig::from_preset(BuiltinPreset::Balanced);
+        let target = SandboxHeroEvalTarget::default();
+        let patch = SianimPatchConfig::default();
+
+        // 1v1_wing_cut seed 249: both sides demote to offstage Action 1 with identical matcher clip,
+        // only Tuned is dispossessed -> Gate 4 must stay Match (not false Downstream).
+        let wing = scenario_preset_by_id("1v1_wing_cut", Lang::En).scenario;
+        let d249 = eng.generate_duel(&DuelRequest {
+            profile: &avg, scenario: &wing, tuned_levers: &bal, tuned_hero: None,
+            hero_target: &target, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
+        }, 249);
+        assert_eq!(d249.gate_chain.gates[3].status, GateStatus::Match, "seed=249 G4 must stay Match");
+
+        // 1v2_front_rear 10,000 trials: MC gate_diff_counts[3] must match detailed Stage exactly.
+        let fr = scenario_preset_by_id("1v2_front_rear", Lang::En).scenario;
+        let req = DuelRequest {
+            profile: &avg, scenario: &fr, tuned_levers: &bal, tuned_hero: None,
+            hero_target: &target, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
+        };
+        let prep = prepare_duel(eng.bank(), eng.pools(), &req, None);
+        let sim = eng.run_simulation(&SimRequest {
+            profile: &avg, scenario: &fr, tuned_levers: &bal, tuned_hero: None,
+            hero_target: &target, patch_cfg: &patch, is_watched_match: true, trials: 10_000, lang: Lang::En,
+        });
+        let (mut gates, mut first) = ([0; 5], [0; 5]);
+        for t in 0..sim.trials {
+            let pair = eval_pair(&prep, t, true, trial_rngs(t));
+            let duel = build_duel_from_pair(&prep, t, DuelMode::Random, 1, pair);
+            for (i, gate) in duel.gate_chain.gates.iter().enumerate() {
+                gates[i] += u32::from(gate.status != GateStatus::Match);
+                first[i] += u32::from(gate.status == GateStatus::FirstDivergence);
+            }
+        }
+        assert_eq!(sim.first_gate_counts, first);
+        assert_eq!(sim.gate_diff_counts, gates);
+    }
+
+    fn check_stage_counts(eng: &SandboxEngine, scenario_id: &str) {
         let hero = HeroConfig { mode: HeroMode::On, ..Default::default() };
         let target = SandboxHeroEvalTarget { apply_to_sandbox_player: true, ..Default::default() };
         let mut patch = SianimPatchConfig::default();
         patch.enabled_hidden_ids.extend([5098, 5253]);
         let req = DuelRequest {
             profile: &player_preset_by_id("avg", Lang::En).profile,
-            scenario: &scenario_preset_by_id("1v2_front_rear", Lang::En).scenario,
+            scenario: &scenario_preset_by_id(scenario_id, Lang::En).scenario,
             tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: Some(&hero),
             hero_target: &target, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
         };

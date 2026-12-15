@@ -100,6 +100,9 @@ pub(crate) fn evaluate_trial_with_kick1(
     };
     let pre_disp_branch = d.branch;
     let pre_disp_action_id = d.final_action;
+    let pre_disp_clip_id = d.matched_clip_id;
+    let pre_disp_mirror = d.mirror;
+    let pre_disp_is_hidden = d.is_hidden;
 
     let dodge_bonus = match d.branch {
         DecisionBranch::Rare => 160, DecisionBranch::Flair => 110, DecisionBranch::Basic => 60, _ => 0,
@@ -139,8 +142,8 @@ pub(crate) fn evaluate_trial_with_kick1(
         pressure_escaped: d.pressure_escaped, dribble_score: d.dribble_score, pass_bias: d.pass_bias,
         attempted_skill: d.attempted_skill, is_rear_chase_evasion: d.is_rear_evasion,
         salt_locked: d.salt_locked, requested_action_id: d.req_action, pre_disp_action_id,
-        pre_disp_branch, final_branch: d.branch, demoted: d.demoted, is_hidden_clip: d.is_hidden,
-        matched_clip_id: d.matched_clip_id, chosen_mirror: d.mirror, best_cost, cost_threshold,
+        pre_disp_branch, final_branch: d.branch, demoted: d.demoted, is_hidden_clip: pre_disp_is_hidden,
+        matched_clip_id: pre_disp_clip_id, chosen_mirror: pre_disp_mirror, best_cost, cost_threshold,
         dispossessing_def_id: def_out.dispossessing_def_id.clone(),
         defender_outcomes: def_out.outcomes.clone(),
     };
@@ -202,8 +205,30 @@ pub fn evaluate_paired_seed(
 
     let trial_idx = seed % 100_000;
     let scan_action1 = has_kick1_unlock(van_env) || has_kick1_unlock(tun_env);
-    let van_res = evaluate_trial_with_kick1(van_env, &mut rng_v, &mut q_rng_v, trial_idx, scan_action1);
-    let tun_res = evaluate_trial_with_kick1(tun_env, &mut rng_t, &mut q_rng_t, trial_idx, scan_action1);
+    let mut van_res = evaluate_trial_with_kick1(van_env, &mut rng_v, &mut q_rng_v, trial_idx, scan_action1);
+    let mut tun_res = evaluate_trial_with_kick1(tun_env, &mut rng_t, &mut q_rng_t, trial_idx, scan_action1);
+    let same_gender = van_env.player.gender == tun_env.player.gender;
+    let (skip_v, skip_t) = (
+        super::monte_carlo::skipped_kick(&van_res),
+        super::monte_carlo::skipped_kick(&tun_res),
+    );
+    if !scan_action1
+        && same_gender
+        && (skip_v != skip_t
+            || (skip_v
+                && skip_t
+                && super::motion_matcher::action1_propagated_mins(van_env.action_sets, van_res.requested_action_id)
+                    != super::motion_matcher::action1_propagated_mins(tun_env.action_sets, tun_res.requested_action_id)))
+    {
+        if skip_v {
+            let (mut rv2, mut qv2, _) = paired_seed_rngs(seed);
+            van_res = evaluate_trial_with_kick1(van_env, &mut rv2, &mut qv2, trial_idx, true);
+        }
+        if skip_t {
+            let (mut rt2, mut qt2, _) = paired_seed_rngs(seed);
+            tun_res = evaluate_trial_with_kick1(tun_env, &mut rt2, &mut qt2, trial_idx, true);
+        }
+    }
     let chain = build_divergence_gate_chain(van_env.player, tun_env.player, &van_res.telemetry, &tun_res.telemetry, tun_env.lang);
     (van_res, tun_res, chain)
 }

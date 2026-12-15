@@ -89,6 +89,22 @@ fn feature_distance_sq(w: &[f64; 16], q: &[f64; 16], c: &[f64], yaw_off: f64) ->
     sum
 }
 
+/// Computes the `(min_lead_in, min_follow_out)` floor propagated down the demotion chain to Action 1 (`1:KICK`).
+pub(crate) fn action1_propagated_mins(
+    sets: &BTreeMap<u32, ActionSet>,
+    start_action_id: u32,
+) -> (f64, f64) {
+    let (mut cur, mut lead, mut follow, mut steps) = (start_action_id, 0.0_f64, 0.0_f64, 0u8);
+    while cur != 1 && cur != 0 && steps < 8 {
+        let Some(a) = sets.get(&cur) else { break };
+        lead = lead.max(a.min_lead_in);
+        follow = follow.max(a.min_follow_out);
+        cur = a.fallback_id;
+        steps += 1;
+    }
+    (lead, follow)
+}
+
 /// Fast inner motion-matcher loop for parallel Monte Carlo simulation (`0x1808455b0`).
 pub fn match_action_set_fast<'a>(
     action_sets: &'a BTreeMap<u32, ActionSet>,
@@ -97,6 +113,7 @@ pub fn match_action_set_fast<'a>(
     skip_action1_scan: bool,
 ) -> FastMatchResult<'a> {
     let mut cur_action = start_action_id;
+    let (mut cur_p6, mut cur_p7) = (query.param6, query.param7);
     let (mut start_cost, mut start_threshold, mut demoted) = (0.0, f64::INFINITY, false);
     let lcg_init = u32::from(query.meta.seed_byte).wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
 
@@ -114,8 +131,8 @@ pub fn match_action_set_fast<'a>(
             };
         };
 
-        let eff_lead = query.param6.max(aset.min_lead_in);
-        let eff_follow = query.param7.max(aset.min_follow_out);
+        let eff_lead = cur_p6.max(aset.min_lead_in);
+        let eff_follow = cur_p7.max(aset.min_follow_out);
         let w = scaled_query_weights(&aset.eff_w, &query.feats);
         let check_side = (aset.flag21 & 8) != 0;
         let mut best_cost = 3.402_823_5e38_f64;
@@ -123,8 +140,8 @@ pub fn match_action_set_fast<'a>(
         let mut lcg = lcg_init;
 
         for idx in 0..aset.entries.len() {
-            if query.param6 > 0.0 && eff_lead < aset.flat_lead_in[idx] { continue; }
-            if query.param7 > 0.0 && eff_follow < aset.flat_follow_out[idx] - 0.25 { continue; }
+            if cur_p6 > 0.0 && eff_lead < aset.flat_lead_in[idx] { continue; }
+            if cur_p7 > 0.0 && eff_follow < aset.flat_follow_out[idx] { continue; }
             if check_side {
                 let es = aset.flat_side[idx];
                 if (query.meta.side == 1 && es == -1) || (query.meta.side == -1 && es == 1) { continue; }
@@ -156,6 +173,8 @@ pub fn match_action_set_fast<'a>(
             };
         }
         demoted = true;
+        cur_p6 = eff_lead;
+        cur_p7 = eff_follow;
         cur_action = aset.fallback_id;
     }
 }
@@ -191,17 +210,19 @@ fn score_action_set_entries(
     aset: &ActionSet,
     w: &[f64; 16],
     query: &MatchQuery,
+    cur_p6: f64,
+    cur_p7: f64,
+    eff_lead: f64,
+    eff_follow: f64,
     lcg_init: u32,
 ) -> Vec<(usize, f64, f64, f64)> {
-    let eff_lead = query.param6.max(aset.min_lead_in);
-    let eff_follow = query.param7.max(aset.min_follow_out);
     let check_side = (aset.flag21 & 8) != 0;
     let mut scored = Vec::with_capacity(aset.entries.len());
     let mut lcg = lcg_init;
 
     for (idx, e) in aset.entries.iter().enumerate() {
-        if query.param6 > 0.0 && e.t_blend_in + eff_lead < e.t_contact { continue; }
-        if query.param7 > 0.0 && eff_follow < e.t_blend_out - e.t_contact { continue; }
+        if cur_p6 > 0.0 && eff_lead < aset.flat_lead_in[idx] { continue; }
+        if cur_p7 > 0.0 && eff_follow < aset.flat_follow_out[idx] { continue; }
         if check_side && ((query.meta.side == 1 && e.side == -1) || (query.meta.side == -1 && e.side == 1)) {
             continue;
         }
@@ -225,6 +246,7 @@ pub fn match_action_set_detailed(
     lang: Lang,
 ) -> DetailedMatchResult {
     let mut cur_action = start_action_id;
+    let (mut cur_p6, mut cur_p7) = (query.param6, query.param7);
     let mut demotion_path = Vec::new();
     let lcg_init = u32::from(query.meta.seed_byte).wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
     let mut first_report: Option<(f64, f64, Vec<MatcherCandidate>, Vec<FeatureCostItem>)> = None;
@@ -235,8 +257,10 @@ pub fn match_action_set_detailed(
             demotion_path.push(format!("{cur_action}:{}(empty)", action_enum_name(cur_action)));
             break;
         };
+        let eff_lead = cur_p6.max(aset.min_lead_in);
+        let eff_follow = cur_p7.max(aset.min_follow_out);
         let w = scaled_query_weights(&aset.eff_w, &query.feats);
-        let scored = score_action_set_entries(aset, &w, query, lcg_init);
+        let scored = score_action_set_entries(aset, &w, query, cur_p6, cur_p7, eff_lead, eff_follow, lcg_init);
         let top = scored.first().copied();
         let norm_cost = top.map(|x| x.2).unwrap_or(f64::INFINITY);
         let passed = aset.fallback_id == 0 || norm_cost <= aset.fallback_thresh_sq;
@@ -266,6 +290,8 @@ pub fn match_action_set_detailed(
             final_res = Some((cur_action, top.map(|(idx, ..)| aset.entries[idx].clone()), norm_cost, candidates, breakdown));
             break;
         }
+        cur_p6 = eff_lead;
+        cur_p7 = eff_follow;
         cur_action = aset.fallback_id;
     }
 

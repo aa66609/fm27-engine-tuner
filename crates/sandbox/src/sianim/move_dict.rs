@@ -311,8 +311,12 @@ pub fn classify_pack_clip(rel_path: &str, action_ids: &[u32]) -> ClipClassificat
             let (t, tl, h, hint) = classify_skills(action_ids, only_none);
             (AnimCategoryId::Skills, t, tl, h, hint)
         } else if is_special_kick_clip(&low, action_ids) {
-            let (t, tl, hint) = classify_special_kicks(&low, action_ids);
-            (AnimCategoryId::SpecialKicks, t, tl, false, hint)
+            if is_action_folder && only_none {
+                (AnimCategoryId::SpecialKicks, AnimTier::Hidden, "隱藏封存", true, PpmHintKind::PassHiddenNone)
+            } else {
+                let (t, tl, hint) = classify_special_kicks(&low, action_ids);
+                (AnimCategoryId::SpecialKicks, t, tl, false, hint)
+            }
         } else if low.contains("/gk") || low.contains("goalkeeper") || action_ids.iter().any(|&id| id == 7 || (17..=25).contains(&id) || id == 45) {
             let (tl, hint) = classify_goalkeeper(action_ids);
             (AnimCategoryId::Goalkeeper, AnimTier::Gk, tl, false, hint)
@@ -363,5 +367,29 @@ pub fn classify_pack_clip(rel_path: &str, action_ids: &[u32]) -> ClipClassificat
         ppm_hint_en: ppm_hint_kind.text(Lang::En).to_string(),
         ppm_hint_ko: ppm_hint_kind.text(Lang::Ko).to_string(),
         ppm_hint_ja: ppm_hint_kind.text(Lang::Ja).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a19_special_kick_action_folder_only_none_clip_4152_is_classified_hidden() {
+        let hidden = classify_pack_clip(
+            "male/actions/kick/pass/move/forward_in_135d_out_270d_soft_10cm_heel_01a",
+            &[0],
+        );
+        assert_eq!(hidden.category, AnimCategoryId::SpecialKicks);
+        assert_eq!(hidden.tier, AnimTier::Hidden);
+        assert!(hidden.is_hidden);
+
+        let active = classify_pack_clip(
+            "male/actions/kick/pass/move/forward_in_135d_out_270d_soft_10cm_heel_01a",
+            &[1],
+        );
+        assert_eq!(active.category, AnimCategoryId::SpecialKicks);
+        assert_eq!(active.tier, AnimTier::Flair);
+        assert!(!active.is_hidden);
     }
 }

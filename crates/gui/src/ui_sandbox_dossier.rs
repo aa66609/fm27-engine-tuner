@@ -331,11 +331,11 @@ impl TunerApp {
         let tun_beaten = sim.tuned.defender_slip_pct + sim.tuned.defender_dummy_pct;
         card()
             .child(card_title(text(SandboxText::McTitle, lang).to_owned(), Some(aside)))
-            .child(mc_row(text(SandboxText::BucketRare, lang), sim.vanilla.rare_pct, sim.tuned.rare_pct, Some(sim.multipliers.rare)))
+            .child(mc_row(text(SandboxText::BucketRare, lang), sim.vanilla.rare_pct, sim.tuned.rare_pct, sim.multipliers.rare))
             .child(mc_row(text(SandboxText::BucketFlair, lang), sim.vanilla.flair_pct, sim.tuned.flair_pct, None))
             .child(mc_row(text(SandboxText::BucketBasic, lang), sim.vanilla.basic_pct, sim.tuned.basic_pct, None))
-            .child(mc_row(text(SandboxText::BucketSpecial, lang), sim.vanilla.special_kick_pct, sim.tuned.special_kick_pct, Some(sim.multipliers.special_kick)))
-            .child(mc_row(text(SandboxText::BucketBeaten, lang), van_beaten, tun_beaten, Some(sim.multipliers.defender_beaten)))
+            .child(mc_row(text(SandboxText::BucketSpecial, lang), sim.vanilla.special_kick_pct, sim.tuned.special_kick_pct, sim.multipliers.special_kick))
+            .child(mc_row(text(SandboxText::BucketBeaten, lang), van_beaten, tun_beaten, sim.multipliers.defender_beaten))
             .child(mc_row(text(SandboxText::BucketDisp, lang), sim.vanilla.dispossessed_pct, sim.tuned.dispossessed_pct, None))
             .child(mc_row(text(SandboxText::BucketDemote, lang), sim.vanilla.rare_demoted_pct, sim.tuned.rare_demoted_pct, None))
             .children(sim.no_op_reason.clone().map(|m| note(m, tok::BOOST_INK)))
@@ -344,8 +344,18 @@ impl TunerApp {
 
     fn render_hero_ladder_card(&self, sim: &SimResult) -> Div {
         let lang = self.lang;
+        let rare_badge = sim
+            .hero_arena_comparison
+            .hero_vs_t3_rare_mult
+            .map(|m| format!("{m:.2}× RARE"))
+            .or_else(|| {
+                sim.hero_arena_comparison
+                    .rows
+                    .get(3)
+                    .map(|hero| format!("+{:.1}pp RARE", hero.rare_pct))
+            });
         card()
-            .child(card_title(text(SandboxText::HeroLadderTitle, lang).to_owned(), Some(format!("{:.2}× RARE", sim.hero_arena_comparison.hero_vs_t3_rare_mult))))
+            .child(card_title(text(SandboxText::HeroLadderTitle, lang).to_owned(), rare_badge))
             .child(
                 div().flex().items_center().gap(u(4.)).pb(u(3.)).border_b_1().border_color(c(tok::LINE))
                     .text_size(u(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok::MUTED))

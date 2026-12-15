@@ -240,6 +240,9 @@ impl TunerApp {
         if writes_hook_dll() {
             rows.push(file_row("FM27EngineTuner.dll", plain(DeployText::LoaderDll), tok::MUTED));
             rows.push(file_row(crate::packager::FILE_NATIVE_DLL, plain(DeployText::HookDll), tok::MUTED));
+            if self.mod_status.has_panel_dll() {
+                rows.push(file_row(crate::packager::FILE_PANEL_DLL, plain(DeployText::PanelDll), tok::MUTED));
+            }
         }
         rows.push(file_row("levers.cfg", plain(DeployText::Levers), tok::MUTED));
         let deploy = self.ws.hero.deploy.as_ref();

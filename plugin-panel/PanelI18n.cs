@@ -33,6 +33,8 @@ public sealed class PanelI18n
         ["entry.needs_update"] = "Update needed",
         ["entry.open_aria"] = "Open Engine Tuner Hero Panel ({hotkey})",
         ["entry.close_aria"] = "Close Engine Tuner Hero Panel ({hotkey})",
+        ["sync.mode_observe"] = "Log Only — switch to On to apply",
+        ["sync.mode_off"] = "Hero Mode is Off",
         ["sync.needs_update"] = "Update needed",
         ["sync.no_panel_api"] = "Match Plugin outdated; roster unreadable",
         ["heroes.mode.off"] = "Off",
@@ -84,6 +86,10 @@ public sealed class PanelI18n
         ["settings.entry_ok"] = "Added (left of Search)",
         ["settings.entry_failed"] = "Not inserted; F1 only",
         ["settings.scope_note"] = "Attribute Scope only affects attribute tuning in levers.cfg, not Star Boost or Hero Mode.",
+        ["toast.added_body_observe"] = "Preset: {preset}. Log Only is active; switch to On to apply in matches.",
+        ["toast.added_body_off"] = "Preset: {preset}. Hero Mode is Off; switch to On to apply in matches.",
+        ["toast.mode_set_observe_body"] = "Logs only without changing values. Switch to On when ready.",
+        ["toast.mode_set_off_body"] = "Boosts are off; players revert to normal next match.",
         ["toast.close"] = "Close",
     };
 
@@ -103,6 +109,8 @@ public sealed class PanelI18n
         ["entry.needs_update"] = "需要更新",
         ["entry.open_aria"] = "開啟 Engine Tuner 英雄面板（{hotkey}）",
         ["entry.close_aria"] = "關閉 Engine Tuner 英雄面板（{hotkey}）",
+        ["sync.mode_observe"] = "目前為僅記日誌（切為開啟才生效）",
+        ["sync.mode_off"] = "英雄模式已關閉",
         ["sync.needs_update"] = "需要更新",
         ["sync.no_panel_api"] = "引擎外掛版本過舊，無法讀取名單",
         ["heroes.mode.off"] = "關閉",
@@ -154,6 +162,10 @@ public sealed class PanelI18n
         ["settings.entry_ok"] = "已加入（搜尋左側）",
         ["settings.entry_failed"] = "加入失敗，僅能使用 F1",
         ["settings.scope_note"] = "屬性套用範圍只影響 levers.cfg 的屬性調校，不影響明星加成與英雄模式。",
+        ["toast.added_body_observe"] = "預設組「{preset}」。目前為僅記日誌，切為開啟才會生效。",
+        ["toast.added_body_off"] = "預設組「{preset}」。英雄模式目前關閉，切為開啟才會生效。",
+        ["toast.mode_set_observe_body"] = "只寫日誌、不改數值；確認名單後再切為開啟。",
+        ["toast.mode_set_off_body"] = "已停用強化，下一場比賽將還原球員數值。",
         ["toast.close"] = "關閉通知",
     };
 
@@ -198,6 +210,8 @@ public sealed class PanelI18n
     public string T(string key)
     {
         if (_strings.TryGetValue(key, out string? v)) return v;
+        if ((ActiveLangCode == LangZhTw || ActiveLangCode == LangZhCn)
+            && FallbackZhTw.TryGetValue(key, out string? fbZh)) return fbZh;
         if (FallbackEn.TryGetValue(key, out string? fb)) return fb;
         return key;
     }

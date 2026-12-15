@@ -359,7 +359,17 @@ public sealed partial class PanelRuntime
             _targets = _bridge.ResolveTargets(lang);
         }
 
-        return !PanelSnapshotDto.SameState(prevSnap, _snapshot)
+        bool snapChanged = !PanelSnapshotDto.SameState(prevSnap, _snapshot);
+        bool draftRebased = false;
+        if (!_isSaving && _editingUid.HasValue && CountDraftChanges() == 0
+            && _snapshot != null && !_snapshot.IsUnusable
+            && _editSnapshotFp != _snapshot.FingerprintId)
+        {
+            DraftRebaseResult res = RebaseActiveDraftFromSnapshot(true, true);
+            draftRebased = res == DraftRebaseResult.Rebased || res == DraftRebaseResult.ClearedDeleted;
+        }
+
+        return snapChanged || draftRebased
             || !HookStateDto.SameDisplayState(prevHook, _hookState);
     }
 

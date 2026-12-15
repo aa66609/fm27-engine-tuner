@@ -794,9 +794,16 @@ fn deploy_and_zip_include_optional_panel_dll_without_touching_heroes() {
     let f = Fixture::new();
     f.install(b"hero_mode on\nhero_player 77 showman\n");
     let panel_src = f.root.join("source").join(REL_PANEL_DLL);
+    let cfg = LeverConfig::balanced().serialize();
+    let status_without_panel = inspect_external_mod_source(&f.root.join("source"));
+    assert!(!status_without_panel.has_panel_dll(), "has_panel_dll must be false when REL_PANEL_DLL is absent");
+    fs::write(&panel_src, b"").unwrap();
+    let status_empty_panel = inspect_external_mod_source(&f.root.join("source"));
+    assert!(!status_empty_panel.has_panel_dll(), "has_panel_dll must be false when REL_PANEL_DLL is 0 bytes");
     fs::write(&panel_src, b"MZ-panel-dll-payload").unwrap();
 
-    let cfg = LeverConfig::balanced().serialize();
+    let status_with_panel = inspect_external_mod_source(&f.root.join("source"));
+    assert!(status_with_panel.has_panel_dll(), "has_panel_dll must be true when REL_PANEL_DLL is present");
     let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
     assert!(out.wrote_dlls);
     assert!(out.plugin_installed);

@@ -185,11 +185,11 @@ fn compute_dribble_and_pass_bias(env: &TrialEnv<'_>, r: &PeriodicRolls) -> (bool
         pass_bias = 0.30
             + ((f64::from(pr.crowd_pressure) - f64::from(p.press_cap) * 0.65) / 260.0).clamp(0.0, 0.45)
             + if pr.all_lanes_blocked { 0.22 } else { 0.0 };
-        if p.has_ppm_bit(9) || p.has_ppm_bit(10) { pass_bias += 0.10; }
+        if p.has_ppm_bit(6) || p.has_ppm_bit(7) { pass_bias += 0.10; }
         if p.has_ppm_bit(51) { pass_bias -= 0.12; }
         if p.has_ppm_bit(52) { pass_bias += 0.15; }
         pass_bias = (pass_bias - dribble_score * 0.55).clamp(0.08, 0.84);
-    } else if pr.crowd_pressure >= 51 && pr.nearest_dist < 6.0 && (p.has_ppm_bit(52) || p.has_ppm_bit(9)) {
+    } else if pr.crowd_pressure >= 51 && pr.nearest_dist < 6.0 && (p.has_ppm_bit(52) || p.has_ppm_bit(6)) {
         pass_bias = 0.16;
     }
     (prefer_pass, dribble_score, pass_bias)
@@ -223,7 +223,8 @@ fn eval_pressure_escape(env: &TrialEnv<'_>, r: &PeriodicRolls, d: &mut AttackerD
         d.rva_tag = "0x184778350 (0x29->8:HOLD_UP_BALL)".into();
     } else {
         d.branch = DecisionBranch::EvasiveTurn;
-        d.rva_tag = "0x18000cf80:L346 (0x2F EVASIVE_TURN)".into();
+        d.is_supplement = true;
+        d.rva_tag = "sandbox:pressure_escape (0x2F EVASIVE_TURN supplement)".into();
     }
 }
 

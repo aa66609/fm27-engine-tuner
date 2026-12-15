@@ -58,13 +58,13 @@ pub struct SimBucketStats {
     pub lob_coeff_avg_pct: f64,
 }
 
-/// Tuned-over-vanilla multipliers across key outcome buckets.
+/// Tuned-over-vanilla multipliers across key outcome buckets (`None` when vanilla is `0%` and tuned is `> 0%`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SimMultipliers {
-    pub rare: f64,
-    pub flair_plus: f64,
-    pub special_kick: f64,
-    pub defender_beaten: f64,
+    pub rare: Option<f64>,
+    pub flair_plus: Option<f64>,
+    pub special_kick: Option<f64>,
+    pub defender_beaten: Option<f64>,
 }
 
 /// Complete output of [`run_simulation`].
@@ -227,8 +227,10 @@ impl PairCounts {
     }
 }
 
-fn skipped_kick(res: &TrialEvalResult) -> bool {
-    res.final_action_id == 1 && res.telemetry.attempted_skill && res.chosen_clip_key.is_empty()
+pub(crate) fn skipped_kick(res: &TrialEvalResult) -> bool {
+    res.telemetry.pre_disp_action_id == 1
+        && res.telemetry.attempted_skill
+        && res.telemetry.matched_clip_id.is_none()
 }
 
 pub(crate) fn resolve_defender_clips(
@@ -241,17 +243,21 @@ pub(crate) fn resolve_defender_clips(
     scan_action1: bool,
     allow_5253: bool,
 ) {
-    for (env, res, allow_5253) in [(envs.0, results.0, false), (envs.1, results.1, allow_5253)] {
+    for (env, res) in [(envs.0, &mut *results.0), (envs.1, &mut *results.1)] {
         if !scan_action1 && skipped_kick(res) {
             let (mut rng, mut query) = streams;
             *res = evaluate_trial_with_kick1(env, &mut rng, &mut query, tid, true);
         }
+    }
+    let sync_telemetry = results.0.chosen_branch != DecisionBranch::Dispossessed
+        && results.1.chosen_branch != DecisionBranch::Dispossessed;
+    for (env, res, allow_5253) in [(envs.0, results.0, false), (envs.1, results.1, allow_5253)] {
         let (_, _, mut visual) = paired_seed_rngs(seed);
         let gender = env.player.gender;
         if res.chosen_clip_key.is_empty() || has_offstage_action1_clip(pools, res) {
             let picked = pools.pick_attacker_clip(res.chosen_branch, res.dispossessing_foul, gender, &mut visual);
             if !res.chosen_clip_key.is_empty() {
-                apply_attacker_clip(res, picked);
+                apply_attacker_clip(res, picked, sync_telemetry);
             }
         }
         for (outcome, plan) in res.defender_outcomes.iter_mut().zip(&env.pod_layout.def_plans) {
@@ -279,19 +285,36 @@ pub(super) fn evaluate_fast_pair(
     let same_gender = envs.0.player.gender == envs.1.player.gender;
     let mut div = is_eval_pair_divergent_for_genders(&van, &tun, same_gender);
     let same_branch = van.chosen_branch == tun.chosen_branch;
-    let asymmetric_skip = !scan_action1 && skipped_kick(&van) != skipped_kick(&tun);
+    let (skip_v, skip_t) = (skipped_kick(&van), skipped_kick(&tun));
+    let asymmetric_skip = !scan_action1 && skip_v != skip_t;
+    let both_skipped_bounds = !scan_action1
+        && same_gender
+        && skip_v
+        && skip_t
+        && super::motion_matcher::action1_propagated_mins(envs.0.action_sets, van.requested_action_id)
+            != super::motion_matcher::action1_propagated_mins(envs.1.action_sets, tun.requested_action_id);
     let downstream_match = div && same_gender && asymmetric_skip && van.demoted == tun.demoted;
     let shifted_visual_rng = div && same_gender && same_branch
         && (asymmetric_skip || van.chosen_clip_key.is_empty() != tun.chosen_clip_key.is_empty());
     if let Some(p) = pools
         && ((scan_action1 && (has_offstage_action1_clip(p, &van) || has_offstage_action1_clip(p, &tun)))
             || (allow_5253 && tun.had_tackle_lunge && (!div || same_branch))
-            || downstream_match || shifted_visual_rng)
+            || downstream_match || shifted_visual_rng || both_skipped_bounds)
     {
         resolve_defender_clips(p, envs, (&mut van, &mut tun), seed, tid, streams, scan_action1, allow_5253);
         div = is_eval_pair_divergent_for_genders(&van, &tun, same_gender);
         van.telemetry.defender_outcomes = std::mem::take(&mut van.defender_outcomes);
         tun.telemetry.defender_outcomes = std::mem::take(&mut tun.defender_outcomes);
+    } else if pools.is_none() && same_gender && (asymmetric_skip || both_skipped_bounds) {
+        if skip_v {
+            let (mut rv2, mut qv2) = streams;
+            van = evaluate_trial_with_kick1(envs.0, &mut rv2, &mut qv2, tid, true);
+        }
+        if skip_t {
+            let (mut rt2, mut qt2) = streams;
+            tun = evaluate_trial_with_kick1(envs.1, &mut rt2, &mut qt2, tid, true);
+        }
+        div = is_eval_pair_divergent_for_genders(&van, &tun, same_gender);
     }
     let diffs = if div {
         gate_differences(attrs_diff, same_gender, &van.telemetry, &tun.telemetry)

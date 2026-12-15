@@ -51,6 +51,7 @@ public sealed class PanelStateView
     public uint? EditingUid { get; init; }
     public bool EditDrawerCollapsed { get; init; }
     public HeroPlayerDto? EditDraft { get; init; }
+    public HeroPlayerDto? EditBaseline { get; init; }
     public int UnsavedChanges { get; init; }
     public bool FocusSearchNextBuild { get; init; }
 }

@@ -24,11 +24,17 @@ pub(crate) fn has_offstage_action1_clip(pools: &ChoreographyPools, res: &TrialEv
         && pools.is_offstage_contact(&res.chosen_clip_key, res.chosen_contact_frame)
 }
 
-pub(crate) fn apply_attacker_clip(eval: &mut TrialEvalResult, picked: ClipRef) {
+pub(crate) fn apply_attacker_clip(
+    eval: &mut TrialEvalResult,
+    picked: ClipRef,
+    sync_telemetry: bool,
+) {
     if !eval.chosen_clip_key.is_empty() {
         eval.matched_clip_id = Some(picked.id);
-        eval.telemetry.matched_clip_id = Some(picked.id);
-        eval.telemetry.chosen_mirror = false;
+        if sync_telemetry {
+            eval.telemetry.matched_clip_id = Some(picked.id);
+            eval.telemetry.chosen_mirror = false;
+        }
     }
     eval.chosen_clip_key = picked.key;
     eval.chosen_clip_duration = picked.duration_sec;
@@ -43,11 +49,21 @@ pub fn build_pod_choreography(
     eval: &mut TrialEvalResult,
     visual_rng: &mut Pcg32,
 ) -> DuelPod {
+    build_pod_choreography_with_sync(pools, inp, eval, visual_rng, true)
+}
+
+pub(crate) fn build_pod_choreography_with_sync(
+    pools: &ChoreographyPools,
+    inp: &PodBuildInput<'_>,
+    eval: &mut TrialEvalResult,
+    visual_rng: &mut Pcg32,
+    sync_telemetry: bool,
+) -> DuelPod {
     let gender = inp.player_state.gender;
     if eval.chosen_clip_key.is_empty() || has_offstage_action1_clip(pools, eval) {
         let picked = pools.pick_attacker_clip(eval.chosen_branch, eval.dispossessing_foul, gender, visual_rng);
         eval.chosen_clip_label = picked.labels.get(inp.lang).to_string();
-        apply_attacker_clip(eval, picked);
+        apply_attacker_clip(eval, picked, sync_telemetry);
     }
 
     let contact_off = f64::from(eval.chosen_contact_frame.max(1)) / 60.0;

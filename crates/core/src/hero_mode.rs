@@ -495,8 +495,19 @@ impl HeroConfig {
     }
 
     pub fn resolve_player(&self, uid: u32) -> Option<ResolvedHeroSpec> {
+        self.resolve_player_with_preset(uid, None)
+    }
+
+    /// Resolves `uid` with an optional preset override while preserving all per-player
+    /// overrides (matching [`crate::HeroFileOp::SetPreset`] persistence semantics).
+    pub fn resolve_player_with_preset(
+        &self,
+        uid: u32,
+        preset_override: Option<HeroPresetKind>,
+    ) -> Option<ResolvedHeroSpec> {
         let entry = self.find_player(uid)?;
-        let mut spec = self.preset_spec(entry.preset);
+        let preset = preset_override.unwrap_or(entry.preset);
+        let mut spec = self.preset_spec(preset);
         if let Some(arch_ppm) = entry.archetype.ppm_override() {
             spec.ppm_mask = arch_ppm;
         }
@@ -531,7 +542,7 @@ impl HeroConfig {
 
         Some(ResolvedHeroSpec {
             uid: entry.uid,
-            preset: entry.preset,
+            preset,
             spec,
             allow_gk: entry.allow_gk,
             request_carry_pmro,
@@ -2160,5 +2171,51 @@ mod tests {
         assert_eq!(p.format_directive(), "hero_player 12345 showman   # A B C  D");
         p.note = Some("\n\t\r\n".to_string());
         assert_eq!(p.format_directive(), "hero_player 12345 showman");
+    }
+
+    #[test]
+    fn c7_clearing_pmro_from_ppm_override_disables_carry_and_round_trips_none() {
+        let mut cfg = HeroConfig::parse_strict(
+            "hero_mode on\nhero_player 77 showman carry=1 ppm=PMok,PMro\nhero_player 88 showman ppm=PMro\n",
+        )
+        .unwrap();
+        assert!(cfg.resolve_player(77).unwrap().request_carry_pmro);
+        assert!(cfg.resolve_player(88).unwrap().request_carry_pmro);
+
+        // Simulate F1 Panel turning Carry OFF: carry=false + strip HERO_PPM_PMRO from ppm_override.
+        for p in &mut cfg.players {
+            p.carry = false;
+            if let Some(mask) = p.ppm_override {
+                p.ppm_override = Some(mask & !HERO_PPM_PMRO);
+            }
+        }
+        let text = cfg.serialize();
+        let reparsed = HeroConfig::parse_strict(&text).unwrap();
+        let r77 = reparsed.resolve_player(77).unwrap();
+        assert!(!r77.request_carry_pmro);
+        assert_eq!(r77.spec.ppm_mask, HERO_PPM_PMOK);
+        let r88 = reparsed.resolve_player(88).unwrap();
+        assert!(!r88.request_carry_pmro);
+        assert_eq!(r88.spec.ppm_mask, 0);
+    }
+
+    #[test]
+    fn a5_resolve_player_with_preset_preserves_overrides_and_recomputes_pmro() {
+        let mut cfg = HeroConfig::parse_strict(
+            "hero_mode on\nhero_player 7 steady drib=10 raw_flair=88 ppm=PMok\n",
+        )
+        .unwrap();
+        let preview = cfg.resolve_player_with_preset(7, Some(HeroPresetKind::Overload)).unwrap();
+        assert_eq!(preview.preset, HeroPresetKind::Overload);
+        assert_eq!(preview.spec.drib_rolled_floor, 10);
+        assert_eq!(preview.spec.raw_flair_floor, 88);
+        assert_eq!(preview.spec.ppm_mask, HERO_PPM_PMOK);
+        assert_eq!(preview.spec.flair_rolled_min, HeroPresetSpec::DEFAULT_OVERLOAD.flair_rolled_min);
+        assert!(!preview.request_carry_pmro);
+
+        cfg.steady.ppm_mask = HERO_PPM_PMRO;
+        cfg.players.push(HeroPlayerEntry::new(9, HeroPresetKind::Steady));
+        assert!(cfg.resolve_player(9).unwrap().request_carry_pmro);
+        assert!(!cfg.resolve_player_with_preset(9, Some(HeroPresetKind::Showman)).unwrap().request_carry_pmro);
     }
 }

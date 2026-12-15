@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
@@ -23,22 +24,29 @@ public sealed partial class PanelRuntime
             return;
         }
         if (CountDraftChanges() > 0) return;
-        RefreshNativeReadOnly();
-        if (_snapshot == null || _snapshot.IsUnusable || _snapshot.Config == null) return;
-        foreach (HeroPlayerDto p in _snapshot.Config.Players)
+        bool refreshed = RefreshNativeReadOnly();
+        if (_snapshot != null && !_snapshot.IsUnusable && _snapshot.Config != null)
         {
-            if (p.Uid == uid)
+            foreach (HeroPlayerDto p in _snapshot.Config.Players)
             {
-                _editingUid = uid;
-                _editDrawerCollapsed = false;
-                _editBaseline = p.Clone();
-                _editDraft = p.Clone();
-                _editSnapshotConfig = _snapshot.Config.Clone();
-                _editSnapshotFp = _snapshot.FingerprintId;
-                RequestUiRefresh(false);
-                UpdateTopbarEntryVisual();
-                return;
+                if (p.Uid == uid)
+                {
+                    _editingUid = uid;
+                    _editDrawerCollapsed = false;
+                    _editBaseline = p.Clone();
+                    _editDraft = p.Clone();
+                    _editSnapshotConfig = _snapshot.Config.Clone();
+                    _editSnapshotFp = _snapshot.FingerprintId;
+                    RequestUiRefresh(false);
+                    UpdateTopbarEntryVisual();
+                    return;
+                }
             }
+        }
+        if (refreshed)
+        {
+            RequestUiRefresh(false);
+            UpdateTopbarEntryVisual();
         }
     }
 
@@ -127,6 +135,23 @@ public sealed partial class PanelRuntime
         UpdateTopbarEntryVisual();
     }
 
+    private enum DraftRebaseResult
+    {
+        NoOp,
+        Rebased,
+        ClearedDeleted,
+        SameFieldConflict,
+        MissingDirty,
+    }
+
+    private static bool IsSameFieldConflict<T>(T draftVal, T baseVal, T freshVal)
+    {
+        var eq = EqualityComparer<T>.Default;
+        return !eq.Equals(draftVal, baseVal)
+            && !eq.Equals(freshVal, baseVal)
+            && !eq.Equals(freshVal, draftVal);
+    }
+
     private void ReloadAndRebaseDraft()
     {
         RefreshNativeReadOnly();
@@ -145,7 +170,8 @@ public sealed partial class PanelRuntime
             UpdateTopbarEntryVisual();
             return;
         }
-        if (RebaseActiveDraftFromSnapshot(true))
+        DraftRebaseResult res = RebaseActiveDraftFromSnapshot(true, true);
+        if (res == DraftRebaseResult.Rebased || res == DraftRebaseResult.ClearedDeleted)
         {
             _toast = null;
         }
@@ -157,10 +183,10 @@ public sealed partial class PanelRuntime
         UpdateTopbarEntryVisual();
     }
 
-    private bool RebaseActiveDraftFromSnapshot(bool allowClearDeleted)
+    private DraftRebaseResult RebaseActiveDraftFromSnapshot(bool allowClearDeleted, bool allowOverwriteConflicts)
     {
-        if (!_editingUid.HasValue || _editDraft == null || _editBaseline == null) return false;
-        if (_snapshot == null || _snapshot.IsUnusable) return false;
+        if (!_editingUid.HasValue || _editDraft == null || _editBaseline == null) return DraftRebaseResult.NoOp;
+        if (_snapshot == null || _snapshot.IsUnusable) return DraftRebaseResult.NoOp;
 
         HeroPlayerDto? fresh = null;
         if (_snapshot.Config != null)
@@ -176,62 +202,83 @@ public sealed partial class PanelRuntime
         }
         if (fresh == null)
         {
-            if (allowClearDeleted || CountDraftChanges() == 0) ClearEditDraftFields();
-            return false;
+            if (allowClearDeleted || CountDraftChanges() == 0)
+            {
+                ClearEditDraftFields();
+                return DraftRebaseResult.ClearedDeleted;
+            }
+            return DraftRebaseResult.MissingDirty;
         }
 
         HeroPlayerDto oldDraft = _editDraft;
         HeroPlayerDto oldBase = _editBaseline;
+        HeroPresetSpecDto oldSpec = (_editSnapshotConfig ?? _snapshot.Config!).SpecFor(oldDraft.Preset);
+        HeroPresetSpecDto freshSpec = _snapshot.Config!.SpecFor(fresh.Preset);
+        bool carryDraftChanged = oldDraft.Carry != oldBase.Carry || oldDraft.PpmOverride != oldBase.PpmOverride;
+        bool carryFreshChanged = fresh.Carry != oldBase.Carry || fresh.PpmOverride != oldBase.PpmOverride;
+        bool wantCarry = HeroesAndEditViews.EffectiveCarry(oldDraft, oldSpec);
+        bool carryConflict = carryDraftChanged && carryFreshChanged
+            && (HeroesAndEditViews.EffectiveCarry(fresh, freshSpec) != wantCarry
+                || IsSameFieldConflict(oldDraft.PpmOverride, oldBase.PpmOverride, fresh.PpmOverride));
+        bool bandDraftChanged = oldDraft.FlairMinOverride != oldBase.FlairMinOverride
+            || oldDraft.FlairMaxOverride != oldBase.FlairMaxOverride;
+        bool bandFreshChanged = fresh.FlairMinOverride != oldBase.FlairMinOverride
+            || fresh.FlairMaxOverride != oldBase.FlairMaxOverride;
+        bool bandConflict = bandDraftChanged && bandFreshChanged
+            && (fresh.FlairMinOverride != oldDraft.FlairMinOverride || fresh.FlairMaxOverride != oldDraft.FlairMaxOverride);
+        if (!allowOverwriteConflicts && (
+            IsSameFieldConflict(oldDraft.RawFlairOverride, oldBase.RawFlairOverride, fresh.RawFlairOverride)
+            || bandConflict
+            || IsSameFieldConflict(oldDraft.DribFloorOverride, oldBase.DribFloorOverride, fresh.DribFloorOverride)
+            || IsSameFieldConflict(oldDraft.FtFloorOverride, oldBase.FtFloorOverride, fresh.FtFloorOverride)
+            || IsSameFieldConflict(oldDraft.SaltLockOverride, oldBase.SaltLockOverride, fresh.SaltLockOverride)
+            || IsSameFieldConflict(oldDraft.RareProbOverride, oldBase.RareProbOverride, fresh.RareProbOverride)
+            || IsSameFieldConflict(oldDraft.ZoneMaskOverride, oldBase.ZoneMaskOverride, fresh.ZoneMaskOverride)
+            || carryConflict))
+        {
+            return DraftRebaseResult.SameFieldConflict;
+        }
+
         HeroPlayerDto rebased = fresh.Clone();
         if (oldDraft.RawFlairOverride != oldBase.RawFlairOverride) rebased.RawFlairOverride = oldDraft.RawFlairOverride;
-        RebaseFlairBand(oldDraft, oldBase, fresh, rebased, _snapshot.Config!);
+        RebaseFlairBand(oldDraft, oldBase, rebased);
         if (oldDraft.DribFloorOverride != oldBase.DribFloorOverride) rebased.DribFloorOverride = oldDraft.DribFloorOverride;
         if (oldDraft.FtFloorOverride != oldBase.FtFloorOverride) rebased.FtFloorOverride = oldDraft.FtFloorOverride;
         if (oldDraft.SaltLockOverride != oldBase.SaltLockOverride) rebased.SaltLockOverride = oldDraft.SaltLockOverride;
         if (oldDraft.RareProbOverride != oldBase.RareProbOverride) rebased.RareProbOverride = oldDraft.RareProbOverride;
         if (oldDraft.ZoneMaskOverride != oldBase.ZoneMaskOverride) rebased.ZoneMaskOverride = oldDraft.ZoneMaskOverride;
-        if (oldDraft.Carry != oldBase.Carry) rebased.Carry = oldDraft.Carry;
+        if (carryDraftChanged)
+        {
+            HeroesAndEditViews.ApplyCarryIntent(rebased, fresh, freshSpec, wantCarry);
+        }
 
         _editBaseline = fresh.Clone();
         _editDraft = rebased;
         _editSnapshotConfig = _snapshot.Config!.Clone();
         _editSnapshotFp = _snapshot.FingerprintId;
         if (_editDrawerCollapsed && CountDraftChanges() == 0) ClearEditDraftFields();
-        return true;
+        return DraftRebaseResult.Rebased;
     }
 
-    private void RebaseFlairBand(
+    private static void RebaseFlairBand(
         HeroPlayerDto oldDraft,
         HeroPlayerDto oldBase,
-        HeroPlayerDto fresh,
-        HeroPlayerDto rebased,
-        HeroConfigDto freshConfig)
+        HeroPlayerDto rebased)
     {
         if (oldDraft.FlairMinOverride == oldBase.FlairMinOverride && oldDraft.FlairMaxOverride == oldBase.FlairMaxOverride)
         {
             return;
         }
-        if (!oldDraft.FlairMinOverride.HasValue && !oldDraft.FlairMaxOverride.HasValue)
+        if (!oldDraft.FlairMinOverride.HasValue || !oldDraft.FlairMaxOverride.HasValue)
         {
             rebased.FlairMinOverride = null;
             rebased.FlairMaxOverride = null;
             return;
         }
-        HeroPresetSpecDto oldSpec = (_editSnapshotConfig ?? freshConfig).SpecFor(oldBase.Preset);
-        HeroPresetSpecDto freshSpec = freshConfig.SpecFor(fresh.Preset);
-        int oldDraftLo = oldDraft.FlairMinOverride ?? oldSpec.FlairRolledMin;
-        int oldDraftHi = oldDraft.FlairMaxOverride ?? oldSpec.FlairRolledMax;
-        int oldBaseLo = oldBase.FlairMinOverride ?? oldSpec.FlairRolledMin;
-        int oldBaseHi = oldBase.FlairMaxOverride ?? oldSpec.FlairRolledMax;
-        bool minChanged = oldDraftLo != oldBaseLo;
-        bool maxChanged = oldDraftHi != oldBaseHi;
-        if (!minChanged && !maxChanged) return;
-        int targetLo = minChanged ? oldDraftLo : (rebased.FlairMinOverride ?? freshSpec.FlairRolledMin);
-        int targetHi = maxChanged ? oldDraftHi : (rebased.FlairMaxOverride ?? freshSpec.FlairRolledMax);
-        targetHi = Math.Clamp(targetHi, 0, MaxSafeFlairCap);
-        targetLo = Math.Clamp(targetLo, 0, targetHi);
-        rebased.FlairMinOverride = targetLo;
-        rebased.FlairMaxOverride = targetHi;
+        int hi = Math.Clamp(oldDraft.FlairMaxOverride.Value, 0, MaxSafeFlairCap);
+        int lo = Math.Clamp(oldDraft.FlairMinOverride.Value, 0, hi);
+        rebased.FlairMinOverride = lo;
+        rebased.FlairMaxOverride = hi;
     }
 
     private void RunApplyOp(string opJson, string playerName, string presetLabel, Action<PanelWriteOutcomeDto>? onSuccess, uint? removedUid = null)
@@ -253,8 +300,14 @@ public sealed partial class PanelRuntime
                     _toast = null;
                     RefreshNativeReadOnly();
                     if (removedUid.HasValue && _editingUid == removedUid.Value) ClearEditDraftFields();
-                    if (_editingUid.HasValue) RebaseActiveDraftFromSnapshot(false);
-                    if (outcome.Backup == "kept_existing")
+                    DraftRebaseResult rebaseRes = _editingUid.HasValue
+                        ? RebaseActiveDraftFromSnapshot(false, false)
+                        : DraftRebaseResult.NoOp;
+                    if (rebaseRes == DraftRebaseResult.SameFieldConflict || rebaseRes == DraftRebaseResult.MissingDirty)
+                    {
+                        ShowToast(PanelToastKind.Warn, _i18n.T("toast.conflict"), _i18n.T("sync.pending"), 0, _i18n.T("toast.reload"), ReloadAndRebaseDraft);
+                    }
+                    else if (outcome.Backup == "kept_existing")
                     {
                         ShowToast(PanelToastKind.Warn, _i18n.T("toast.kept_existing"), _i18n.T("toast.kept_existing_body"), 0);
                     }
@@ -342,7 +395,7 @@ public sealed partial class PanelRuntime
         if (_editDraft.SaltLockOverride != _editBaseline.SaltLockOverride) n++;
         if (_editDraft.RareProbOverride != _editBaseline.RareProbOverride) n++;
         if (_editDraft.ZoneMaskOverride != _editBaseline.ZoneMaskOverride) n++;
-        if (_editDraft.Carry != _editBaseline.Carry) n++;
+        if (_editDraft.Carry != _editBaseline.Carry || _editDraft.PpmOverride != _editBaseline.PpmOverride) n++;
         return n;
     }
 }

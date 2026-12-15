@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn all_keys_unique_non_empty_and_placeholders_match_across_five_languages() {
-        assert_eq!(KEY_COUNT, 211);
+        assert_eq!(KEY_COUNT, 217);
         let mut seen = HashSet::new();
         for (key, _) in all_strings(Lang::En) {
             assert!(seen.insert(key), "duplicate panel i18n key: {key}");

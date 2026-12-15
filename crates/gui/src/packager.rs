@@ -133,6 +133,15 @@ impl ModSourceStatus {
         }
     }
 
+    pub fn has_panel_dll(&self) -> bool {
+        match &self.origin {
+            ModAssetOrigin::Embedded => BUNDLED_PANEL_DLL.is_some_and(|b| !b.is_empty()),
+            ModAssetOrigin::External(root) => {
+                fs::metadata(mod_asset_path(root, REL_PANEL_DLL)).is_ok_and(|m| m.is_file() && m.len() > 0)
+            }
+        }
+    }
+
     pub fn external_root(&self) -> Option<&Path> {
         match &self.origin {
             ModAssetOrigin::Embedded => None,

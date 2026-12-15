@@ -756,7 +756,7 @@ mod tests {
             tuned_hero: None, hero_target: &desk.player.hero_target, patch_cfg: &patch_4716,
             is_watched_match: true, lang: Lang::En,
         };
-        assert!(eng.find_divergent_duel(&req, 1, 512).divergent);
+        assert!(eng.find_divergent_duel(&req, 1, 1024).divergent);
     }
 
     #[test]

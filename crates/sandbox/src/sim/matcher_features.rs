@@ -228,11 +228,11 @@ pub fn build_action_set(
 
     for (idx, e) in entries.iter().enumerate() {
         let li = e.t_contact - e.t_blend_in;
-        let fo = (e.t_blend_out - e.t_contact) + 0.25;
+        let fd = e.t_blend_out - e.t_contact;
         min_lead_in = min_lead_in.min(li);
-        min_follow_out = min_follow_out.min(fo);
+        min_follow_out = min_follow_out.min(fd + 0.25);
         flat_lead_in[idx] = li;
-        flat_follow_out[idx] = fo;
+        flat_follow_out[idx] = fd;
         flat_side[idx] = e.side;
         flat_gender[idx] = e.gender_byte;
         flat_feats[idx * 16..(idx + 1) * 16].copy_from_slice(&e.feats);
@@ -295,7 +295,9 @@ pub fn generate_match_query(
     let dt = 0.75;
     let d2 = |a: f64, s: f64| (-a.sin() * s, a.cos() * s);
     let carry = scenario.carry_speed.clamp(0.4, 9.0);
-    let exit_rad = scenario.exit_angle_deg.to_radians();
+    // Stage / Radar / PodLayout define +exit_angle_deg as attacker-RIGHT (glTF -X = SI +X).
+    // In sianim, `d2(a, s) = (-sin(a)*s, cos(a)*s)` maps negative angles to SI +X, so negate here.
+    let exit_rad = -scenario.exit_angle_deg.to_radians();
     let ball_h = scenario.ball_height_m.clamp(BALL_RADIUS, 2.5);
     let ball_in = scenario.ball_in_speed.clamp(0.2, 18.0);
     let is_sprint = carry >= 5.2 || scenario.danger_zone == DangerZone::CounterBreak;

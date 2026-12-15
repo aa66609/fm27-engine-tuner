@@ -105,8 +105,8 @@ function Invoke-RollbackOps($Committed, $AllOps) {
         }
     }
     foreach ($op in $AllOps) {
-        if (Test-Path -LiteralPath $op.Tmp) { Remove-Item -LiteralPath $op.Tmp -Force }
-        if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force }
+        if (Test-Path -LiteralPath $op.Tmp) { Remove-Item -LiteralPath $op.Tmp -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force -ErrorAction SilentlyContinue }
     }
 }
 "#;
@@ -256,12 +256,12 @@ try {
         Move-Item -LiteralPath $op.Tmp -Destination $op.Dst -Force
         $committed.Add($op)
     }
-    foreach ($op in $committed) {
-        if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force }
-    }
 } catch {
     Invoke-RollbackOps $committed $ops
     throw "Apply failed and rolled back cleanly (close FM27 if running): $($_.Exception.Message)"
+}
+foreach ($op in $committed) {
+    if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force -ErrorAction SilentlyContinue }
 }
 Write-Output "APPLY PASS: patched $($bytePatches.Count) byte(s) and $($modSchemas.Count) schema(s)."
 "#;
@@ -318,12 +318,12 @@ try {
         Move-Item -LiteralPath $op.Tmp -Destination $op.Dst -Force
         $committed.Add($op)
     }
-    foreach ($op in $committed) {
-        if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force }
-    }
 } catch {
     Invoke-RollbackOps $committed $ops
     throw "Revert failed and rolled back cleanly (close FM27 if running): $($_.Exception.Message)"
+}
+foreach ($op in $committed) {
+    if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force -ErrorAction SilentlyContinue }
 }
 
 $restoredSha = (Get-FileHash -LiteralPath $packPath -Algorithm SHA256).Hash.ToLowerInvariant()

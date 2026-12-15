@@ -4,7 +4,7 @@
 use fm27_tuner_core::Lang;
 use serde::{Deserialize, Serialize};
 
-use super::duel_defenders::{DefenderOutcome, DefenderOutcomeKind, defender_outcomes_diverge};
+use super::duel_defenders::{DefenderOutcome, DefenderOutcomeKind, FoulKind, defender_outcomes_diverge};
 use super::motion_matcher::{FeatureCostItem, MatcherCandidate};
 use super::pcg32::pick_lang;
 use super::player_eval::{EffectiveStarPlan, ResolvedPlayerState};
@@ -199,12 +199,22 @@ fn summarize_def_outcomes(outcomes: &[DefenderOutcome], branch: DecisionBranch, 
     if branch == DecisionBranch::Dispossessed {
         return DecisionBranch::Dispossessed.short_label(lang).to_string();
     }
-    if let Some(first) = outcomes.iter().find(|o| matches!(o.outcome, DefenderOutcomeKind::BeatenSlip | DefenderOutcomeKind::BeatenDummy | DefenderOutcomeKind::TackleLunge | DefenderOutcomeKind::ShirtPull | DefenderOutcomeKind::TackleSliding)) {
-        return first.outcome.label(lang).to_string();
+    if let Some(first) = outcomes.iter().find(|o| {
+        o.foul_kind == Some(FoulKind::Push)
+            || matches!(
+                o.outcome,
+                DefenderOutcomeKind::BeatenSlip
+                    | DefenderOutcomeKind::BeatenDummy
+                    | DefenderOutcomeKind::TackleLunge
+                    | DefenderOutcomeKind::ShirtPull
+                    | DefenderOutcomeKind::TackleSliding
+            )
+    }) {
+        return first.outcome_label.clone();
     }
     outcomes
         .first()
-        .map(|o| o.outcome.label(lang).to_string())
+        .map(|o| o.outcome_label.clone())
         .unwrap_or_else(|| pick_lang(lang, "無防守干擾", "无防守干扰", "Uncontested", "수비 개입 없음", "守備介入なし").to_string())
 }
 
@@ -259,7 +269,11 @@ pub(super) fn gate_differences(
     let g5_diff = van.final_branch != tun.final_branch
         || van.dispossessing_def_id != tun.dispossessing_def_id
         || defender_outcomes_diverge(&van.defender_outcomes, &tun.defender_outcomes, same_gender);
-    if van.demoted != tun.demoted || van.is_hidden_clip != tun.is_hidden_clip || matched_clip_diff || g5_diff {
+    let both_dispossessed = van.final_branch == DecisionBranch::Dispossessed
+        && tun.final_branch == DecisionBranch::Dispossessed;
+    let visible_clip_div = !both_dispossessed
+        && (van.is_hidden_clip != tun.is_hidden_clip || matched_clip_diff);
+    if van.demoted != tun.demoted || visible_clip_div || g5_diff {
         [g1_diff, g2_diff, g3_diff, g4_diff, g5_diff]
     } else {
         [false; 5]
@@ -342,6 +356,7 @@ pub fn build_divergence_gate_chain(
         },
     ];
 
-    let summary = format_gate_summary(first_divergent_gate, van.final_branch, tun.final_branch, tun.is_hidden_clip, lang);
+    let tun_visible_hidden = tun.is_hidden_clip && tun.final_branch != DecisionBranch::Dispossessed;
+    let summary = format_gate_summary(first_divergent_gate, van.final_branch, tun.final_branch, tun_visible_hidden, lang);
     DivergenceGateChain { gates, first_divergent_gate, summary }
 }

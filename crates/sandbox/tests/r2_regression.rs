@@ -118,9 +118,9 @@ fn cm2_02_clip_4716_kick_target_fast_detailed_and_mc_parity() {
     let live_duel = live.find_divergent_duel(&DuelRequest {
         profile: &profile, scenario: &scenario, tuned_levers: &van_levers, tuned_hero: None,
         hero_target: &no_hero, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
-    }, 739, 16);
+    }, 595, 16);
     assert!(live_duel.divergent, "#4716 Kick target live scan must find divergent duel");
-    assert_eq!(live_duel.seed, 740, "expected live #4716 Kick divergence at seed 740");
+    assert_eq!(live_duel.seed, 596, "expected live #4716 Kick divergence at seed 596");
 }
 
 #[test]

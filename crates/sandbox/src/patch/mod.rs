@@ -462,4 +462,28 @@ mod tests {
         assert!(apply_ps1.contains(default_dir) && revert_ps1.contains(default_dir));
         assert!(!apply_ps1.contains("D:\\") && !revert_ps1.contains("D:\\"));
     }
+
+    #[test]
+    fn d9_ps1_recovery_cleanup_runs_after_rollback_catch_with_silently_continue() {
+        for (name, script) in [
+            ("apply", ps1_scripts::render_apply_ps1()),
+            ("revert", ps1_scripts::render_revert_ps1()),
+        ] {
+            let rollback_pos = script
+                .rfind("Invoke-RollbackOps $committed $ops")
+                .unwrap_or_else(|| panic!("{name} script missing rollback call"));
+            let cleanup = "foreach ($op in $committed) {\n    if (Test-Path -LiteralPath $op.Rec) { Remove-Item -LiteralPath $op.Rec -Force -ErrorAction SilentlyContinue }\n}";
+            let cleanup_pos = script
+                .find(cleanup)
+                .unwrap_or_else(|| panic!("{name} script missing post-commit SilentlyContinue cleanup"));
+            assert!(
+                cleanup_pos > rollback_pos,
+                "{name} script must clean up .Rec files AFTER rollback catch block"
+            );
+            assert!(
+                script.contains("Remove-Item -LiteralPath $op.Tmp -Force -ErrorAction SilentlyContinue"),
+                "{name} script Invoke-RollbackOps must ignore .Tmp cleanup errors"
+            );
+        }
+    }
 }

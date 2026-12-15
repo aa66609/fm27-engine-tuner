@@ -43,6 +43,11 @@ deploy_strings! {
         "安裝或更新{plugin}", "安装或更新{plugin}", "Install or update the {plugin}",
         "{plugin} 설치 또는 업데이트", "{plugin}をインストールまたは更新",
     ],
+    PanelDll => [
+        "安裝或更新遊戲內英雄面板", "安装或更新游戏内英雄面板",
+        "Install or update the in-game Hero Panel",
+        "인게임 히어로 패널 설치 또는 업데이트", "ゲーム内ヒーローパネルをインストールまたは更新",
+    ],
     Levers => [
         "寫入目前的屬性調校與{star}設定", "写入当前的属性调校和{star}设置",
         "Write the current attribute tuning and {star} settings",

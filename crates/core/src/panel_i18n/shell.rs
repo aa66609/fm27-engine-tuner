@@ -17,6 +17,8 @@ pub const ROWS: &[(&str, [&str; 5])] = &[
     ("sync.counts", ["名單檔 {file} 人，外掛已載入 {hook} 人", "名单文件 {file} 人，插件已加载 {hook} 人", "File: {file} players, plugin loaded {hook}", "파일 {file}명, 플러그인 {hook}명 로드됨", "ファイル {file}人・プラグイン読込 {hook}人"]),
     ("sync.file_only", ["名單檔 {file} 人", "名单文件 {file} 人", "File: {file} players", "파일 {file}명", "ファイル {file}人"]),
     ("sync.next_match", ["下一場比賽生效", "下一场比赛生效", "Applies next match", "다음 경기부터 적용", "次の試合から適用"]),
+    ("sync.mode_observe", ["目前為僅記日誌（切為開啟才生效）", "当前为仅记日志（切换为开启才生效）", "Log Only — switch to On to apply", "현재 로그만 기록 ('켜기'로 전환 시 적용)", "現在ログのみ（「オン」で試合に適用）"]),
+    ("sync.mode_off", ["英雄模式已關閉", "英雄模式已关闭", "Hero Mode is Off", "히어로 모드 꺼짐", "ヒーローモードはオフ"]),
     ("sync.empty", ["尚無英雄", "暂无英雄", "No heroes yet", "히어로 없음", "ヒーロー未登録"]),
     ("sync.squad_loading", ["我方名單載入中", "我方名单加载中", "Loading your squad", "내 선수단 불러오는 중", "自チーム名簿を読み込み中"]),
     ("sync.needs_update", ["需要更新", "需要更新", "Update needed", "업데이트 필요", "更新が必要"]),

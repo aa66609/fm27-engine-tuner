@@ -52,6 +52,20 @@ pub enum FoulKind {
     Stand,
 }
 
+impl FoulKind {
+    /// Localized outcome label for `FoulKind::Push` (disambiguated from `TackleStanding` 28:STAND).
+    pub const fn push_label(lang: Lang) -> &'static str {
+        pick_lang(
+            lang,
+            "側面推撞犯規 (32:PUSH)",
+            "侧面推撞犯规 (32:PUSH)",
+            "Shoulder Push Foul (32)",
+            "어깨 밀치기 파울 (32)",
+            "ショルダーチャージ反則 (32)",
+        )
+    }
+}
+
 /// Evaluated outcome for one defender slot before/after visual clip resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefenderOutcome {
@@ -281,10 +295,15 @@ pub fn evaluate_defenders(ctx: &DefenderContestCtx<'_>, rng: &mut Pcg32, lang: L
                     dispossessing = Some((def.slot.id.clone(), fk));
                 }
             }
+            let outcome_label = if ev.foul_kind == Some(FoulKind::Push) {
+                FoulKind::push_label(lang).to_string()
+            } else {
+                ev.outcome.label(lang).to_string()
+            };
             outcomes.push(DefenderOutcome {
                 defender_id: def.slot.id.clone(), label: def.slot.label.clone(), outcome: ev.outcome,
                 foul_kind: ev.foul_kind, clip_key: String::new(),
-                outcome_label: ev.outcome.label(lang).to_string(), rva_tag: ev.rva,
+                outcome_label, rva_tag: ev.rva,
             });
         } else {
             let blocks = shortest_angle_deg(def.slot.angle_deg, ctx.exit_angle_deg) <= 22.0 && def.slot.dist_m <= 3.5;

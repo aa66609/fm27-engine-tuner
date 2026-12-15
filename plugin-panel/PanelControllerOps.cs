@@ -166,7 +166,13 @@ public sealed partial class PanelRuntime
         Color statusCol = PanelStyles.Ink;
         string status;
         string detail;
-        string timing = _i18n.T("sync.next_match");
+        string modeTiming = cfg.Mode switch
+        {
+            "on" => _i18n.T("sync.next_match"),
+            "observe" => _i18n.T("sync.mode_observe"),
+            _ => _i18n.T("sync.mode_off"),
+        };
+        string timing = modeTiming;
 
         if (!_bridge.HasReadApi)
         {
@@ -195,7 +201,7 @@ public sealed partial class PanelRuntime
             statusCol = PanelStyles.Warn;
             status = _i18n.TF("sync.unsaved", ("n", unsaved.ToString()));
             detail = string.Empty;
-            timing = _i18n.T("sync.after_save");
+            timing = cfg.Mode == "on" ? _i18n.T("sync.after_save") : modeTiming;
         }
         else if (_snapshot == null || _snapshot.IsUnusable)
         {
@@ -237,6 +243,10 @@ public sealed partial class PanelRuntime
         }
         else
         {
+            if (cfg.Mode != "on")
+            {
+                dotCol = PanelStyles.Ghost;
+            }
             status = _i18n.T("sync.in_sync");
             detail = _hookState != null && _hookState.HasHeroLoaded
                 ? _i18n.TCount("sync.counts", cfg.Players.Count, ("file", cfg.Players.Count.ToString()), ("hook", _hookState.HeroLoadedCount.ToString()))
@@ -257,11 +267,18 @@ public sealed partial class PanelRuntime
             string op = PanelJsonWriter.EncodeSetMode(mode, _cfgCreateMode?.Value ?? "observe");
             RunApplyOp(op, string.Empty, _i18n.ModeLabel(mode), outcome =>
             {
+                string effectiveMode = outcome.Config?.Mode ?? mode;
                 int count = outcome.Config?.Players.Count ?? 0;
+                string body = effectiveMode switch
+                {
+                    "on" => _i18n.TCount("toast.mode_set_body", count, ("n", count.ToString())),
+                    "observe" => _i18n.T("toast.mode_set_observe_body"),
+                    _ => _i18n.T("toast.mode_set_off_body"),
+                };
                 ShowToast(
                     PanelToastKind.Ok,
-                    _i18n.TF("toast.mode_set", ("mode", _i18n.ModeLabel(mode))),
-                    _i18n.TCount("toast.mode_set_body", count, ("n", count.ToString())),
+                    _i18n.TF("toast.mode_set", ("mode", _i18n.ModeLabel(effectiveMode))),
+                    body,
                     4.0);
             });
         },
@@ -303,13 +320,21 @@ public sealed partial class PanelRuntime
         AddPlayer = (uid, name) =>
         {
             string presetLabel = _i18n.PresetLabel("showman");
-            string op = PanelJsonWriter.EncodeSetPreset(uid, "showman", name, _cfgCreateMode?.Value ?? "observe");
-            RunApplyOp(op, name, presetLabel, _ =>
+            string createMode = _cfgCreateMode?.Value ?? "observe";
+            string op = PanelJsonWriter.EncodeSetPreset(uid, "showman", name, createMode);
+            RunApplyOp(op, name, presetLabel, outcome =>
             {
+                string effectiveMode = outcome.Config?.Mode ?? createMode;
+                string bodyKey = effectiveMode switch
+                {
+                    "on" => "toast.added_body",
+                    "observe" => "toast.added_body_observe",
+                    _ => "toast.added_body_off",
+                };
                 ShowToast(
                     PanelToastKind.Ok,
                     _i18n.TF("toast.added", ("name", name)),
-                    _i18n.TF("toast.added_body", ("preset", presetLabel)),
+                    _i18n.TF(bodyKey, ("preset", presetLabel)),
                     4.0);
             });
         },
@@ -373,6 +398,7 @@ public sealed partial class PanelRuntime
         EditingUid = _editingUid,
         EditDrawerCollapsed = _editDrawerCollapsed,
         EditDraft = _editDraft,
+        EditBaseline = _editBaseline,
         UnsavedChanges = unsaved,
         FocusSearchNextBuild = _focusSearchNext,
     };

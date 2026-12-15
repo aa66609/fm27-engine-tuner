@@ -124,24 +124,29 @@ fn resolve_active_hero(
         return None;
     }
     if let Some(uid) = target.selected_uid.or(profile_uid) {
-        if let Some(mut resolved) = cfg.resolve_player(uid) {
-            if let Some(preset) = target.preset_override {
-                resolved.preset = preset;
-                resolved.spec = cfg.preset_spec(preset);
-            }
+        if let Some(mut resolved) = cfg.resolve_player_with_preset(uid, target.preset_override) {
+            let mut ppm_overridden = false;
             if let Some(arch) = target.archetype_override {
                 resolved.spec.ppm_mask = arch
                     .ppm_override()
                     .unwrap_or_else(|| cfg.preset_spec(resolved.preset).ppm_mask);
+                ppm_overridden = true;
             }
             if let Some(custom) = target.custom_spec {
                 resolved.spec = custom;
+                ppm_overridden = true;
             }
             if let Some(gk) = target.allow_gk_override {
                 resolved.allow_gk = gk;
             }
+            let entry_carry = cfg.find_player(uid).is_some_and(|e| e.carry);
             let spec_pmro = (resolved.spec.ppm_mask & HERO_PPM_PMRO) != 0;
-            resolved.request_carry_pmro = target.carry_override.unwrap_or(resolved.request_carry_pmro || spec_pmro);
+            let base_carry = if ppm_overridden {
+                entry_carry || spec_pmro
+            } else {
+                resolved.request_carry_pmro || spec_pmro
+            };
+            resolved.request_carry_pmro = target.carry_override.unwrap_or(base_carry);
             resolved.spec.ppm_mask &= ALLOWED_HERO_PPM_MASK & !HERO_PPM_PMRO;
             return Some(resolved);
         }
@@ -286,7 +291,10 @@ pub fn resolve_player_state(input: &PlayerEvalInput<'_>) -> ResolvedPlayerState 
     let remap_applied = if remap_skipped_by_scope { false } else { input.levers.apply_in_place(&mut live_buf) };
     let levers_mutated_any = live_buf != vanilla_buf;
 
-    let mut st = resolve_flair_stages(input, &vanilla_buf, live_buf[STAR_ATTR_IDX_FLAIR] as i8);
+    let post_remap_raw_flair = live_buf[STAR_ATTR_IDX_FLAIR] as i8;
+    let pre_star_eff_flair =
+        calc_vanilla_eff_flair(i32::from(post_remap_raw_flair), cf, (profile.ppm_mask & PPM_BIT_PMTT) != 0);
+    let mut st = resolve_flair_stages(input, &vanilla_buf, post_remap_raw_flair);
     let effective_plan = if st.hero_mode_applied {
         EffectiveStarPlan::Hero
     } else if !input.levers.star_flair.is_enabled() {
@@ -309,13 +317,15 @@ pub fn resolve_player_state(input: &PlayerEvalInput<'_>) -> ResolvedPlayerState 
 
     let star_gate_effective_delta = st.hero_mode_applied
         || (st.star_gate_applied
-            && (st.raw_flair != i32::from(orig_raw_flair) || st.ppm != profile.ppm_mask || eff_flair != vanilla_eff_flair));
+            && (st.raw_flair != i32::from(post_remap_raw_flair)
+                || st.ppm != profile.ppm_mask
+                || eff_flair != pre_star_eff_flair));
     if !st.hero_mode_applied && st.star_gate_applied && !star_gate_effective_delta && st.no_op_reason.is_none() {
-        let display_flair = (orig_raw_flair / 5).clamp(1, 20);
+        let display_flair = (i32::from(post_remap_raw_flair).max(0) / 5).clamp(1, 20) as u8;
         st.no_op_reason = Some(if effective_plan == EffectiveStarPlan::VanillaCap {
             EvalNoOpReason::StarVanillaCapMaxed { tier: st.matched_tier, display_flair }
         } else {
-            EvalNoOpReason::StarAlreadyMaxed { tier: st.matched_tier, display_flair, vanilla_eff_flair }
+            EvalNoOpReason::StarAlreadyMaxed { tier: st.matched_tier, display_flair, vanilla_eff_flair: pre_star_eff_flair }
         });
     }
 

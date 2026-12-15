@@ -9,6 +9,41 @@ namespace FM27EngineTuner.Panel;
 public sealed class HeroesAndEditViews
 {
     private const int MaxSafeFlair = 105;
+    internal const ulong HeroPpmPmro = 1UL << 51;
+
+    internal static ulong InheritedPpm(HeroPlayerDto player, HeroPresetSpecDto baseSpec) =>
+        string.Equals(player.Archetype, "default", StringComparison.OrdinalIgnoreCase)
+            ? baseSpec.PpmMask
+            : 0UL;
+
+    internal static bool EffectiveCarry(HeroPlayerDto draft, HeroPresetSpecDto baseSpec) =>
+        draft.Carry || (((draft.PpmOverride ?? InheritedPpm(draft, baseSpec)) & HeroPpmPmro) != 0);
+
+    internal static void ApplyCarryIntent(
+        HeroPlayerDto draft,
+        HeroPlayerDto baseline,
+        HeroPresetSpecDto baseSpec,
+        bool wantCarry)
+    {
+        if (wantCarry == EffectiveCarry(baseline, baseSpec))
+        {
+            draft.Carry = baseline.Carry;
+            draft.PpmOverride = baseline.PpmOverride;
+        }
+        else if (wantCarry)
+        {
+            draft.Carry = true;
+            draft.PpmOverride = baseline.PpmOverride;
+        }
+        else
+        {
+            draft.Carry = false;
+            ulong inherited = InheritedPpm(baseline, baseSpec);
+            draft.PpmOverride = baseline.PpmOverride.HasValue
+                ? (baseline.PpmOverride.Value & ~HeroPpmPmro)
+                : ((inherited & HeroPpmPmro) != 0 ? (inherited & ~HeroPpmPmro) : null);
+        }
+    }
 
     public VisualElement BuildHeroesTab(PanelStateView st, PanelViewActions act)
     {
@@ -255,7 +290,7 @@ public sealed class HeroesAndEditViews
             Unit = string.Empty,
         }));
 
-        AddRareAndClutchSection(box, i18n, enabled, act, baseSpec, draft);
+        AddRareAndClutchSection(box, i18n, enabled, act, baseSpec, draft, st.EditBaseline ?? draft);
         return box;
     }
 
@@ -265,7 +300,8 @@ public sealed class HeroesAndEditViews
         bool enabled,
         PanelViewActions act,
         HeroPresetSpecDto baseSpec,
-        HeroPlayerDto draft)
+        HeroPlayerDto draft,
+        HeroPlayerDto baseline)
     {
         box.Add(PanelStyles.MakeSectionHeader(i18n.T("edit.section.lock")));
         string salt = draft.SaltLockOverride ?? baseSpec.SaltLock;
@@ -335,10 +371,11 @@ public sealed class HeroesAndEditViews
         carryCol.Add(PanelStyles.MakeLabel(i18n.T("edit.carry"), 12.5f, PanelStyles.Ink, true));
         carryCol.Add(PanelStyles.MakeLabel(i18n.T("edit.carry.note"), 11, PanelStyles.Subtle, false, true));
         carryRow.Add(carryCol);
+        bool carryOn = EffectiveCarry(draft, baseSpec);
         carryRow.Add(PanelStyles.MakePillButton(
-            draft.Carry ? i18n.T("heroes.mode.on") : i18n.T("heroes.mode.off"),
-            () => act.MutateDraft(d => d.Carry = !d.Carry),
-            draft.Carry, false, true, enabled));
+            carryOn ? i18n.T("heroes.mode.on") : i18n.T("heroes.mode.off"),
+            () => act.MutateDraft(d => ApplyCarryIntent(d, baseline, baseSpec, !carryOn)),
+            carryOn, false, true, enabled));
         box.Add(carryRow);
     }
 
