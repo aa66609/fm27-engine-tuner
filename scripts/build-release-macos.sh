@@ -53,6 +53,10 @@ print('\x1f'.join(filter(None, [flags, *remaps])))
 PY
 )
 export CARGO_ENCODED_RUSTFLAGS
+CC_PREFIX_FLAGS="-ffile-prefix-map=${HOME}=~ -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=.cargo -ffile-prefix-map=${ROOT}=."
+export CFLAGS="${CFLAGS:+$CFLAGS }${CC_PREFIX_FLAGS}"
+export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }${CC_PREFIX_FLAGS}"
+export OBJCFLAGS="${OBJCFLAGS:+$OBJCFLAGS }${CC_PREFIX_FLAGS}"
 dotnet build plugin/FM27EngineTuner.Plugin.csproj -c Release
 cp "plugin/bin/Release/net6.0/$LOADER" "$STAGE/"
 cargo build -p fm27-engine-hook --release --target "$TARGET"
@@ -65,10 +69,34 @@ python3 - "$DIST/$APP" "$STAGE/$HOOK" <<'PY'
 import os, pathlib, sys
 
 home = os.environ['HOME']
+is_ephemeral_ci_runner = (os.environ.get('GITHUB_ACTIONS') == 'true' and home == '/Users/runner')
 for path in map(pathlib.Path, sys.argv[1:]):
     data = path.read_bytes()
-    if any(home.encode(encoding) in data for encoding in ('utf-8', 'utf-16le')):
-        raise SystemExit(f'Privacy check failed: local home directory found in {path.name}')
+    hits = []
+    for encoding in ('utf-8', 'utf-16le'):
+        needle = home.encode(encoding)
+        start = 0
+        while True:
+            idx = data.find(needle, start)
+            if idx == -1:
+                break
+            snippet = data[max(0, idx - 16):idx + len(needle) + 80].decode(encoding, errors='replace')
+            hits.append((encoding, snippet))
+            start = idx + len(needle)
+            if len(hits) >= 5:
+                break
+    if hits:
+        # Upstream gpui 0.2.2 compiles macOS Metal shaders via `xcrun metal -gline-tables-only -include $OUT_DIR/scene.h`,
+        # which embeds the build directory inside the opaque MTLB bitcode blob. On GitHub's ephemeral `/Users/runner`
+        # runner this contains no personal username; on local developer machines we still hard-fail on any $HOME leak.
+        if is_ephemeral_ci_runner and path.name.startswith('fm27-engine-tuner-macos'):
+            print(f'Note: ignoring ephemeral CI runner path ({home}) embedded by upstream Metal shader bitcode in {path.name} ({len(hits)}+ match(es))')
+            for enc, snip in hits[:3]:
+                print(f'  [{enc}] {snip!r}')
+        else:
+            for enc, snip in hits[:3]:
+                print(f'  [{enc}] {snip!r}', file=sys.stderr)
+            raise SystemExit(f'Privacy check failed: local home directory found in {path.name}')
 PY
 
 ZIP="FM27EngineTuner-v${VERSION}-macos-arm64.zip"
