@@ -2,7 +2,7 @@
 
 [English](../README.md) · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md) · **한국어** · [日本語](README.ja.md)
 
-FM27 Engine Tuner는 Football Manager 27(**FM 27.2.0+**)용 매치 엔진 조정 데스크톱 작업대와 BepInEx 6 플러그인 스위트입니다(**Windows x64** 및 **macOS Apple Silicon v2.3+** 지원). 바닐라 FM27에서 과도하게 압축된 기술·정신 능력치를 되살리고, 3단계 **스타 부스트**, 선수별 **히어로 모드**, 엔진 수준 **AI 역할 격리(89개 역할)**를 제공하며, v2.3에서는 **3D 1vN 분기 샌드박스**, **5,949개 공식 동작 라이브러리**, 선택형 SHA-256 보호 `sianim` 동작 파일 패치를 새롭게 추가했습니다. 모든 설정 변경은 재시작 없이 핫 리로드되며 세이브 파일은 전혀 건드리지 않습니다.
+FM27 Engine Tuner는 Football Manager 27용 매치 엔진 조정 데스크톱 작업대와 BepInEx 6 플러그인 스위트입니다. **Windows x64**와 **Apple Silicon 기반 macOS(v2.3+)** 모두에서 **FM 27.2.0 / 27.2.1**을 완전히 지원하며, 실행 시 메모리 레이아웃을 자동으로 감지합니다. 향후 게임 업데이트로 메모리 레이아웃을 인식할 수 없게 되더라도 능력치 곡선과 AI 역할 격리는 계속 작동하지만, 메모리 손상을 방지하기 위해 스타 부스트와 히어로 모드는 일시 중지됩니다. 바닐라 FM27에서 과도하게 압축된 기술·정신 능력치를 되살리고, 3단계 **스타 부스트**, 선수별 **히어로 모드**, 엔진 수준 **AI 역할 격리(89개 역할)**를 제공하며, v2.3에서는 **3D 1vN 분기 샌드박스**, **5,949개 공식 동작 라이브러리**, 선택형 SHA-256 보호 `sianim` 동작 파일 패치를 새롭게 추가했습니다. 모든 설정 변경은 재시작 없이 핫 리로드되며 세이브 파일은 전혀 건드리지 않습니다.
 
 ![FM27 Engine Tuner v2.3.0 전체 둘러보기](../assets/docs/v23-system-overview.gif)
 *라이트 테마 기준 v2.3.0 5개 작업 공간 전체 투어(샌드박스 구간에서 실시간 **라이트 ↔ 다크** 전환 시연 포함): **능력치**(`Ctrl+1`) → **스타**(`Ctrl+2`) → **히어로**(`Ctrl+3`) → **1vN 3D 샌드박스**(`Ctrl+4`) → **공식 동작 라이브러리**(`Ctrl+5`).*
@@ -34,7 +34,7 @@ FM27 Engine Tuner는 Football Manager 27(**FM 27.2.0+**)용 매치 엔진 조정
 *읽기 전용 **동작 라이브러리**에서 해금 가능한 숨김 동작 `#5098 호나우두 페노메노 헛다리 (03A)`의 터치 프레임(`F71`)을 확인하는 화면: 오른쪽에 터치 타임라인·볼 운동학(`slot[91]`)·해금 카드가 표시되고 하단 필름 스트립에 7개 해금 대상 동작이 필터링됩니다.*
 
 - **5,949개 공식 FM27 동작 (읽기 전용)**: 로컬 `shared/data/sianim/`(`pack.cat` + 남녀·심판 이동 뱅크 + 86본 골격)을 게임 파일 수정 없이 해석해 5개 언어 검색, 10개 카테고리, 플로팅 스튜디오(`H` 패널 접기) / 극장 모드(`T`), 좌우 반전·루트 궤적, 클릭형 볼 터치 타임라인, 원클릭 **샌드박스 테스트 →**를 제공합니다.
-- **선택형 `sianim` 동작 파일 패치 (`27.2.0+2531741`, Windows 전용)**:
+- **선택형 `sianim` 동작 파일 패치 (`27.2.0+2531741 / 27.2.1+2536568`, Windows 전용)**: `pack.cat`을 포함한 `sianim` 파일의 SHA-256 해시는 두 버전에서 동일합니다.
   - **모션 매처 임계값 (`kick_skill_{basic,flair,rare}.json`)**: `fallback_cost_threshold`를 기본 `150`에서 `9999`로 완화해 16-D RARE 강등을 줄이며, **가중치 재정규화 역설** 자동 경고를 제공합니다.
   - **7개 공식 숨김 동작 해금 (`pack.cat`)**: 원판에 `0:NONE`으로 봉인된 공식 동작 7종(`#5098`/`#5099` 호나우두 페노메노 헛다리, `#5170`/`#5171` 스탠딩 리버스 스텝오버, `#5130` 연속 멀티터치 드리블 개인기 `Mode B`/`Mode A`, `#4716` 화려한 스루패스, `#5253` 양발 시저스 태클)의 `slot[88]`을 정밀 패치합니다.
   - **안전 잠금 & 덮어쓰기 불가 백업**: 열람은 게임 파일을 절대 건드리지 않으며 일반 배포 시 **게임 동작 파일 패치도 함께 적용**은 항상 기본 해제됩니다. 추천 창에서 **나중에**, **튜너 / 샌드박스만**, **지금 FM27에 적용**(FM27 종료 필요)을 고를 수 있고, 쓰기 전 **SHA-256 버전 잠금** 검증 후 `backups\sianim-vanilla\`에 덮어쓰기 불가 원본 백업을 생성해 언제든 4초 2단계 **원본 sianim 복원**으로 되돌릴 수 있습니다(내보낸 ZIP에도 PowerShell 적용/복원 스크립트 포함). macOS는 Apple 코드 서명 보호로 읽기 전용만 지원합니다.
@@ -161,24 +161,25 @@ flowchart LR
 `<FM27_GAME_DIR>`에 **BepInEx 6 (IL2CPP x64)**가 설치되어 있어야 합니다.
 
 1. **데스크톱 앱 (권장)**: **`fm27-engine-tuner.exe`**를 열어 프리셋이나 능력치/스타/샌드박스/동작 라이브러리를 설정한 뒤 **FM27에 적용**을 누릅니다(`BepInEx\plugins\` 내 `realfootball_native.dll` 등 충돌 모드 자동 검사). 일반 배포 시 **게임 동작 파일 패치도 함께 적용**은 해제 상태로 두고, 패치할 때만 FM27을 종료한 뒤 체크하세요. 최초 설치 후 FM27을 한 번 재시작하면 이후 `levers.cfg`/`heroes.cfg` 변경은 자동으로 핫 리로드됩니다.
-2. **단품 ZIP**: **`FM27EngineTuner-v2.3.0-win64.zip`**을 `<FM27_GAME_DIR>`에 압축 해제합니다(`BepInEx\plugins\FM27EngineTuner\`). 동작 패치가 포함된 ZIP에는 `sianim_patches\apply_sianim_patches.ps1`(`-DryRun` 지원)과 `revert_sianim_patches.ps1`이 함께 들어 있습니다.
+2. **단품 ZIP**: **`FM27EngineTuner-v2.3.1-win64.zip`**을 `<FM27_GAME_DIR>`에 압축 해제합니다(`BepInEx\plugins\FM27EngineTuner\`). 동작 패치가 포함된 ZIP에는 `sianim_patches\apply_sianim_patches.ps1`(`-DryRun` 지원)과 `revert_sianim_patches.ps1`이 함께 들어 있습니다.
 
 ### macOS (Apple Silicon, v2.3+)
 
 macOS용 **BepInEx 6 (IL2CPP, arm64)**가 필요합니다. 수동 경로 지정 시 `fm.app` 자체가 아니라 **`fm.app`이 들어 있는 폴더**를 선택하세요.
 
 1. **데스크톱 앱**: `fm27-engine-tuner-macos-arm64` 다운로드 후 터미널에서 `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64` 실행 → 프리셋 선택 → **FM27에 적용**. 실행이 차단되면 `SHA256SUMS-macos.txt` 검증 후 `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`를 실행하세요.
-2. **수동 ZIP**: `FM27EngineTuner-v2.3.0-macos-arm64.zip`을 `<FM27_GAME_DIR>/FM27-BepInEx/`(직접 설치 시 `<FM27_GAME_DIR>/`)에 풉니다. macOS에서 동작 라이브러리와 샌드박스는 `fm.app`을 읽기 전용으로 읽으며, 디스크 `sianim` 패치와 게임 내 히어로 패널은 Windows 전용입니다.
+2. **수동 ZIP**: `FM27EngineTuner-v2.3.1-macos-arm64.zip`을 `<FM27_GAME_DIR>/FM27-BepInEx/`(직접 설치 시 `<FM27_GAME_DIR>/`)에 풉니다. macOS에서 동작 라이브러리와 샌드박스는 `fm.app`을 읽기 전용으로 읽으며, 디스크 `sianim` 패치와 게임 내 히어로 패널은 Windows 전용입니다.
 
 ### `FM27EngineTuner.log` 확인
 
-경기 후 플러그인 폴더의 `FM27EngineTuner.log`에서 `Hook installed`, `In-match pressing hook installed` / `In-match commentary fallback hook installed`, `AI role isolation`, `Players remapped`(또는 `Players skipped by scope=watched_only`), `Pre-match Star Gate applied` / `In-match Star Boost`, `Hero Observe` / `Hero Mode`, `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`를 확인하세요.
+경기 후 플러그인 폴더의 `FM27EngineTuner.log`에서 `Verified extended struct layout`(예: `FM27 27.2.0` 또는 `FM27 27.2.1`), `Hook installed`, `In-match pressing hook installed` / `In-match commentary fallback hook installed`, `AI role isolation`, `Players remapped`(또는 `Players skipped by scope=watched_only`), `Pre-match Star Gate applied` / `In-match Star Boost`, `Hero Observe` / `Hero Mode`, `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`를 확인하세요.
 
 | 로그 / 상태 | 원인 및 조치 |
 |---|---|
 | `Mod Off` *(0 active rules)* | `levers.cfg`가 비어 있거나 없음(`heroes.cfg`에는 영향 없음). 프리셋 적용 후 다음 경기부터 반영됩니다. |
 | `Ignored invalid heroes.cfg` | `heroes.cfg` 문법·범위 오류. 시작 시 히어로 모드만 안전 비활성화(재로드 시 직전 정상 명단 유지), `levers.cfg`는 정상 동작. |
 | `[ERROR]` + `realfootball_native.dll` | 충돌하는 엔진 훅 모드가 동시 로드되어 자동 비활성화됨. `BepInEx\plugins\`에서 충돌 DLL을 제거 후 재시작하세요. |
+| `Unrecognized extended struct layout` | 새 FM27 패치로 확장 구조체의 오프셋이 바뀌어도 `+0x1A0` 능력치 곡선과 Option C AI 역할 격리는 계속 작동합니다. 플러그인이 업데이트될 때까지 안전을 위해 스타 부스트와 히어로 모드는 일시 중지되며, 게임 내 F1 히어로 패널은 경고를 표시하되 명단 편집은 계속할 수 있습니다. |
 | `Attribute block layout mismatch` / `Hook inactive` | 게임 패치로 오프셋 변경 또는 BepInEx 불일치로 안전 중단됨. 최신 릴리스를 확인하세요. |
 | 히어로 패널에 **매치 플러그인 구버전** 표시 | FM27을 종료한 뒤 **FM27에 적용**을 다시 실행해 잠긴 DLL을 갱신하고 재시작하세요. |
 
@@ -199,8 +200,8 @@ macOS용 **BepInEx 6 (IL2CPP, arm64)**가 필요합니다. 수동 경로 지정 
 - **macOS**: 데이터 `~/Library/Application Support/FM27EngineTuner/`, 3D 캐시 `~/Library/Caches/FM27EngineTuner/`, 플러그인 `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`(직접 설치 시 `FM27-BepInEx/` 생략).
 - **소스 빌드**:
   - 순수 소스 테스트(`ConfigOnly`): `cargo test --workspace`
-  - **Windows x64**(Rust 1.88+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK 또는 VS Roslyn): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.0-win64.zip`, `dist/SHA256SUMS.txt`
-  - **macOS arm64**(Xcode + Metal 툴체인, Rust, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.0-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
+  - **Windows x64**(Rust 1.88+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK 또는 VS Roslyn): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.1-win64.zip`, `dist/SHA256SUMS.txt`
+  - **macOS arm64**(Xcode + Metal 툴체인, Rust, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.1-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
 
 ## 라이선스 및 면책 조항
 

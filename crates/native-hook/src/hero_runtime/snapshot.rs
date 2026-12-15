@@ -1,7 +1,4 @@
-use crate::flair_boost::match_layout::{
-    MP_FLAIR_SIGNED_OFFSET, MP_LAST_REFRESH_TICK_OFFSET, MP_LAST_T3_ROLL_TICK_OFFSET,
-    MP_PPM_OFFSET,
-};
+use crate::match_cache::layout::{ExtendedOffsets, MP_FLAIR_SIGNED_OFFSET};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefreshTicks {
@@ -63,13 +60,13 @@ impl HeroSnapshot {
         (next != current).then_some(next)
     }
 
-    pub(super) unsafe fn restore_raw_and_ppm(&self, player: *mut u8) {
+    pub(super) unsafe fn restore_raw_and_ppm(&self, player: *mut u8, ext: ExtendedOffsets) {
         unsafe {
             let raw = player.add(MP_FLAIR_SIGNED_OFFSET).cast::<i8>();
             if let Some(next) = self.raw_restore(raw.read()) {
                 raw.write(next);
             }
-            let ppm = player.add(MP_PPM_OFFSET).cast::<u64>();
+            let ppm = player.add(ext.mp_ppm).cast::<u64>();
             if let Some(next) = self.ppm_restore(ppm.read_unaligned()) {
                 ppm.write_unaligned(next);
             }
@@ -77,15 +74,11 @@ impl HeroSnapshot {
     }
 }
 
-pub(super) unsafe fn read_refresh_ticks(player: *const u8) -> RefreshTicks {
+pub(super) unsafe fn read_refresh_ticks(player: *const u8, ext: ExtendedOffsets) -> RefreshTicks {
     unsafe {
         RefreshTicks {
-            t3_roll: std::ptr::read_unaligned(
-                player.add(MP_LAST_T3_ROLL_TICK_OFFSET) as *const i32,
-            ),
-            t2_refresh: std::ptr::read_unaligned(
-                player.add(MP_LAST_REFRESH_TICK_OFFSET) as *const i32,
-            ),
+            t3_roll: player.add(ext.mp_last_t3_roll_tick).cast::<i32>().read_unaligned(),
+            t2_refresh: player.add(ext.mp_last_refresh_tick).cast::<i32>().read_unaligned(),
         }
     }
 }

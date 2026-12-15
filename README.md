@@ -2,7 +2,7 @@
 
 **English** · [繁體中文](docs/README.zh-TW.md) · [简体中文](docs/README.zh-CN.md) · [한국어](docs/README.ko.md) · [日本語](docs/README.ja.md)
 
-FM27 Engine Tuner is a desktop workbench and BepInEx 6 plugin suite for Football Manager 27 (**FM 27.2.0+**) on **Windows x64** and **macOS on Apple Silicon (v2.3+)**. It fixes vanilla FM27's heavy compression of technical/mental ratings, adds tiered **Star Boost** and per-player **Hero Mode**, isolates all 89 in-match AI role evaluators from negative curves, and introduces a full **3D 1vN Divergence Sandbox** and **Official Move Library** with opt-in, SHA-256-locked `sianim` animation patching. Changes hot-reload into FM27 without restarting the game and never touch save files.
+FM27 Engine Tuner is a desktop workbench and BepInEx 6 plugin suite for Football Manager 27. It fully supports **FM 27.2.0 / 27.2.1** on **Windows x64** and **macOS on Apple Silicon (v2.3+)** and automatically detects the memory layout at runtime. If a future game update introduces an unrecognized layout, attribute curves and AI role isolation stay active, while Star Boost and Hero Mode pause to prevent memory corruption. It fixes vanilla FM27's heavy compression of technical/mental ratings, adds tiered **Star Boost** and per-player **Hero Mode**, isolates all 89 in-match AI role evaluators from negative curves, and introduces a full **3D 1vN Divergence Sandbox** and **Official Move Library** with opt-in, SHA-256-locked `sianim` animation patching. Changes hot-reload into FM27 without restarting the game and never touch save files.
 
 ![FM27 Engine Tuner v2.3.0 Overview](assets/docs/v23-system-overview.gif)
 *End-to-end tour of v2.3.0 in Light theme (with live **Light ↔ Dark** switching inside the Sandbox): **Attributes** (`Ctrl+1`), **Stars** (`Ctrl+2`), **Heroes** (`Ctrl+3`), **1vN 3D Sandbox** (`Ctrl+4`), and **Official Move Library** (`Ctrl+5`).*
@@ -34,7 +34,7 @@ Verify how attribute curves, **Star Boost**, **Hero Mode**, and optional `sianim
 *Read-only **Move Library** inspecting unlocked hidden clip `#5098 Ronaldo Fenomeno Pendulum (03A)` at ball-contact frame `F71`, with **Contact Timeline**, **Ball Kinematics (`slot[91]`)**, **Root Motion** trail, and the 7 unlockable moves filtered in the filmstrip.*
 
 - **5,949 official FM27 animations (read-only)**: decodes local `shared/data/sianim/` (`pack.cat` + male/female/official locomotion banks + 86-bone rigs) with 5-language fuzzy search, 10 categories, Floating Studio (`H` to collapse panels) & Theater (`T`), mirror toggle, clickable ball-contact frames, and one-click **Test in Sandbox →**.
-- **Opt-in `sianim` patching (`27.2.0+2531741`, Windows only)**:
+- **Opt-in `sianim` patching (`27.2.0+2531741 / 27.2.1+2536568`, Windows only)**: Both builds have identical SHA-256 hashes for `sianim` files, including `pack.cat`.
   - **Matcher thresholds (`kick_skill_{basic,flair,rare}.json`)**: lift `fallback_cost_threshold` (`150` → `9999`) to prevent harsh 16-D RARE demotions, with an automatic **weight-renormalization paradox** guard.
   - **7 unlockable hidden moves (`pack.cat`)**: targeted `slot[88]` patches unlocking official `0:NONE` archived moves (`#5098`/`#5099` Ronaldo Pendulum, `#5170`/`#5171` Reverse Stepover, `#5130` Extended Skill Sequence `Mode B`/`Mode A`, `#4716` Flair Skill Pass, `#5253` Two-Footed Scissor Lunge Tackle).
   - **Strict safety**: browsing never touches game files; **Also apply game animation patches** resets to unchecked on every deploy; a one-time recommendation dialog lets you choose **Not now**, **Tuner / Sandbox only**, or **Apply to FM27 now** (close FM27 first). Every write enforces a **SHA-256 version lock**, saves an unoverwritable vanilla backup in `backups\sianim-vanilla\`, and supports 4-second two-stage **Revert Vanilla sianim** (plus PowerShell apply/revert scripts in exported Mod ZIPs). On macOS, `fm.app` is code-signed so `sianim` remains strictly read-only.
@@ -161,24 +161,25 @@ flowchart LR
 Requires **BepInEx 6 (IL2CPP x64)** in `<FM27_GAME_DIR>`.
 
 1. **Desktop app (recommended)**: launch **`fm27-engine-tuner.exe`**, pick a preset or tune Attributes / Stars / Sandbox / Move Library, and click **Apply to FM27** (the dialog scans `BepInEx\plugins\` for conflicting hooks like `realfootball_native.dll`). Leave **Also apply game animation patches** unchecked for plugin-only deploy, or close FM27 and check it for opt-in `sianim` patches. Restart FM27 once on first install; later edits to `levers.cfg` or `heroes.cfg` hot-reload automatically.
-2. **Standalone ZIP**: extract **`FM27EngineTuner-v2.3.0-win64.zip`** into `<FM27_GAME_DIR>` (files land in `BepInEx\plugins\FM27EngineTuner\`). Exported ZIPs with animation patches also include `sianim_patches\apply_sianim_patches.ps1` (`-DryRun`) and `revert_sianim_patches.ps1`.
+2. **Standalone ZIP**: extract **`FM27EngineTuner-v2.3.1-win64.zip`** into `<FM27_GAME_DIR>` (files land in `BepInEx\plugins\FM27EngineTuner\`). Exported ZIPs with animation patches also include `sianim_patches\apply_sianim_patches.ps1` (`-DryRun`) and `revert_sianim_patches.ps1`.
 
 ### macOS on Apple Silicon (v2.3+)
 
 Requires **BepInEx 6 for macOS (IL2CPP, arm64)**. Select the folder **containing** `fm.app` (not `fm.app` itself).
 
 1. **Desktop app**: download `fm27-engine-tuner-macos-arm64`, run `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64`, pick a preset, and click **Apply to FM27**. If Gatekeeper blocks launch, verify `SHA256SUMS-macos.txt` before running `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`.
-2. **Manual ZIP**: extract `FM27EngineTuner-v2.3.0-macos-arm64.zip` into `<FM27_GAME_DIR>/FM27-BepInEx/` (or `<FM27_GAME_DIR>/` for direct BepInEx installs). Move Library and Sandbox read `fm.app` animations read-only; on-disk `sianim` patching and the optional in-game Hero Panel are Windows-only.
+2. **Manual ZIP**: extract `FM27EngineTuner-v2.3.1-macos-arm64.zip` into `<FM27_GAME_DIR>/FM27-BepInEx/` (or `<FM27_GAME_DIR>/` for direct BepInEx installs). Move Library and Sandbox read `fm.app` animations read-only; on-disk `sianim` patching and the optional in-game Hero Panel are Windows-only.
 
 ### Verifying `FM27EngineTuner.log`
 
-After a match, open `FM27EngineTuner.log` in the plugin folder. Healthy runs log `Hook installed`, `In-match pressing hook installed` / `In-match commentary fallback hook installed`, `AI role isolation`, `Players remapped` (or `Players skipped by scope=watched_only`), `Pre-match Star Gate applied` / `In-match Star Boost`, `Hero Observe` / `Hero Mode`, and `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`.
+After a match, open `FM27EngineTuner.log` in the plugin folder. Healthy runs log `Verified extended struct layout` (e.g. `FM27 27.2.0` or `FM27 27.2.1`), `Hook installed`, `In-match pressing hook installed` / `In-match commentary fallback hook installed`, `AI role isolation`, `Players remapped` (or `Players skipped by scope=watched_only`), `Pre-match Star Gate applied` / `In-match Star Boost`, `Hero Observe` / `Hero Mode`, and `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`.
 
 | Log / Status | Meaning & Action |
 |---|---|
 | `Mod Off` *(0 active rules)* | `levers.cfg` is empty/missing (does not disable `heroes.cfg`). Apply a preset for the next match. |
 | `Ignored invalid heroes.cfg` | Syntax/range error in `heroes.cfg`; Hero Mode safely disables at startup (or keeps last valid roster on reload) without affecting `levers.cfg`. |
 | `[ERROR]` naming `realfootball_native.dll` | Conflicting match-engine hook loaded; FM27 Engine Tuner auto-disabled cleanly to prevent double-remapping. Remove the conflict from `BepInEx\plugins\` and restart FM27. |
+| `Unrecognized extended struct layout` | If a newer FM27 patch shifts extended struct offsets, `+0x1A0` attribute curves and Option C AI role isolation stay active. Star Boost and Hero Mode pause for safety until the plugin is updated; the in-game F1 Hero Panel displays a warning, and you can still edit the roster. |
 | `Attribute block layout mismatch` / `Hook inactive` | Game update shifted offsets or BepInEx mismatch; remapping safely stopped to avoid crashes. Check for a newer release. |
 | Hero Panel says **Match Plugin outdated** | Close FM27, re-run **Apply to FM27** to update locked DLLs, and restart FM27. |
 
@@ -199,8 +200,8 @@ After a match, open `FM27EngineTuner.log` in the plugin folder. Healthy runs log
 - **macOS**: data in `~/Library/Application Support/FM27EngineTuner/`, 3D cache in `~/Library/Caches/FM27EngineTuner/`, plugin in `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/` (omit `FM27-BepInEx/` for direct installs).
 - **Build from source**:
   - Tests (pure source, `ConfigOnly` GUI): `cargo test --workspace`
-  - **Windows x64** (Rust 1.88+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK or VS Roslyn fallback): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.0-win64.zip`, `dist/SHA256SUMS.txt`
-  - **macOS arm64** (Xcode + Metal toolchain, Rust, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.0-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
+  - **Windows x64** (Rust 1.88+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK or VS Roslyn fallback): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.1-win64.zip`, `dist/SHA256SUMS.txt`
+  - **macOS arm64** (Xcode + Metal toolchain, Rust, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.1-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
 
 ## License & Disclaimer
 

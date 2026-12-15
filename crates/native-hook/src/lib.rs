@@ -253,31 +253,59 @@ fn install_hooks() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let (img, target) = macos_rtti::wait_and_locate_vtable20_macos()?;
     check_coexistence("pre-patch")?;
+
+    #[cfg(windows)]
+    let layout_probe = unsafe { rtti::probe_windows_extended_layout(target.orig_fn_addr) };
+    #[cfg(target_os = "macos")]
+    let layout_probe = macos_rtti::probe_macos_extended_layout(&img);
+    // Publish the verified layout before any wrapper can run on another thread.
+    match_cache::layout::set_extended_layout(layout_probe.version);
+    let ext_supported = layout_probe.version != match_cache::layout::ExtendedLayoutVersion::Unsupported;
+    if ext_supported {
+        logger::info(&format!(
+            "Verified extended struct layout: FM27 {} ({})",
+            layout_probe.version.as_str(), layout_probe.detail
+        ));
+    } else {
+        logger::warn(&format!(
+            "Unrecognized extended struct layout ({}) — Star Gate, Star Boost & Hero Mode safely disabled to prevent memory corruption; base +0x1A0 attribute curves & Option C role isolation remain active",
+            layout_probe.detail
+        ));
+    }
     install_builder(&target)?;
     if hook::is_disabled() {
         return Ok(());
     }
-    #[cfg(windows)]
-    let pressing = unsafe {
-        rtti::locate_pressing_vtable1_in_image(target.module_base, memory::is_address_executable)
-    };
-    #[cfg(target_os = "macos")]
-    let pressing = macos_rtti::locate_pressing_vtable_macos(&img);
-    install_tick("pressing", pressing, hook::install_pressing_vtable1_hook);
-    if hook::is_disabled() {
-        return Ok(());
+    if ext_supported {
+        #[cfg(windows)]
+        let pressing = unsafe {
+            rtti::locate_pressing_vtable1_in_image(target.module_base, memory::is_address_executable)
+        };
+        #[cfg(target_os = "macos")]
+        let pressing = macos_rtti::locate_pressing_vtable_macos(&img);
+        install_tick("pressing", pressing, hook::install_pressing_vtable1_hook);
+        if hook::is_disabled() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let commentary = unsafe {
+            rtti::locate_commentary_vtable4_in_image(
+                target.module_base,
+                memory::is_address_executable,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let commentary = macos_rtti::locate_commentary_vtable_macos(&img);
+        install_tick(
+            "commentary fallback",
+            commentary,
+            hook::install_commentary_vtable4_hook,
+        );
+    } else {
+        logger::info(
+            "Skipped in-match pressing/commentary hooks because extended struct layout is unsupported",
+        );
     }
-    #[cfg(windows)]
-    let commentary = unsafe {
-        rtti::locate_commentary_vtable4_in_image(target.module_base, memory::is_address_executable)
-    };
-    #[cfg(target_os = "macos")]
-    let commentary = macos_rtti::locate_commentary_vtable_macos(&img);
-    install_tick(
-        "commentary fallback",
-        commentary,
-        hook::install_commentary_vtable4_hook,
-    );
     if hook::is_disabled() {
         return Ok(());
     }
@@ -341,9 +369,11 @@ fn install_builder(target: &rtti::VtableTarget) -> Result<(), String> {
     }
 
     unsafe { hook::install_vtable20_hook(target.vtable20_slot_addr, target.orig_fn_addr) }?;
-    logger::info(
-        "Hook installed on GAME_MATCH_BUILDER — pre-match Star Gate & levers.cfg hot-reload enabled (1000ms)",
-    );
+    logger::info(if match_cache::layout::extended_layout_supported() {
+        "Hook installed on GAME_MATCH_BUILDER — pre-match Star Gate & levers.cfg hot-reload enabled (1000ms)"
+    } else {
+        "Hook installed on GAME_MATCH_BUILDER — levers.cfg hot-reload enabled (1000ms)"
+    });
     Ok(())
 }
 

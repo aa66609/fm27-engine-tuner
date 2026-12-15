@@ -15,9 +15,9 @@ using UnityEngine;
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
 [assembly: AssemblyTitle("FM27 Engine Tuner Panel")]
 [assembly: AssemblyProduct("FM27 Engine Tuner")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
-[assembly: AssemblyInformationalVersion("2.3.0")]
+[assembly: AssemblyVersion("2.3.1.0")]
+[assembly: AssemblyFileVersion("2.3.1.0")]
+[assembly: AssemblyInformationalVersion("2.3.1")]
 
 namespace FM27EngineTuner.Panel;
 
@@ -30,7 +30,7 @@ public sealed class PanelPlugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27enginetuner.panel";
     public const string PluginName = "FM27 Engine Tuner Panel";
-    public const string PluginVersion = "2.3.0";
+    public const string PluginVersion = "2.3.1";
 
     private GameObject? _hostObject;
 

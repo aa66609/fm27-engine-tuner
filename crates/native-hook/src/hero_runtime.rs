@@ -31,19 +31,14 @@ use std::sync::atomic::Ordering;
 
 use fm27_tuner_core::{HeroConfig, HeroMode, ResolvedHeroSpec};
 
-use crate::flair_boost::{
-    MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET,
-    MP_CA_OFFSET, MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET,
-    MP_LAST_T3_ROLL_TICK_OFFSET, MP_PPM_OFFSET, MatchTickSource,
+use crate::match_cache::layout::{
+    ExtendedOffsets, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET,
+    MATCH_SEED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET, MatchTickSource,
 };
 use crate::logger::Logger;
 use crate::match_cache::{self, HandledHeroes, MbiCache, ptr_plausible};
 
-pub use crate::match_cache::layout::{
-    MATCH_CLOCK_OFFSET, MATCH_TICK_OFFSET, MP_BALL_CARRIER_OFFSET, MP_CROWD_PRESSURE_OFFSET,
-    MP_DRIB_ROLLED_OFFSET, MP_FT_ROLLED_OFFSET, MP_OPPS_RADIUS_OFFSET, MP_POS_BLOCK_LEN,
-    MP_SALT_OFFSET,
-};
+pub use crate::match_cache::layout::{MATCH_CLOCK_OFFSET, MATCH_TICK_OFFSET, MP_POS_BLOCK_LEN};
 
 /// `match_seed` the engine writes into the throwaway `MATCH` clones of its two shadow
 /// simulators (`mov` of `0x020F933B` at `0x184C802AE` in `0x184C80240` and at `0x1832928BD`
@@ -68,7 +63,7 @@ pub use state::{
     hero_stats, is_natural_attacker,
 };
 use state::{
-    HERO_BOOSTS, HERO_DUP_SKIPS, HERO_OBSERVE_HITS, HERO_RESTORES, HERO_SALT_LOCKS, HeroEvalInput,
+    HERO_BOOSTS, HERO_DUP_SKIPS, HERO_OBSERVE_HITS, HERO_SALT_LOCKS, HeroEvalInput,
     MatchKey, PlayerSnapshotKey, UidLogKey, emit_info, emit_warn, eval_hero_update, store,
 };
 
@@ -124,42 +119,19 @@ unsafe fn restore_player_from_snapshot(
     player_ptr: *mut u8,
     snap: HeroSnapshot,
     mbi: &mut MbiCache,
+    ext: ExtendedOffsets,
 ) -> bool {
     let p_addr = player_ptr as usize;
     if !mbi.is_writable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
-        || !mbi.is_writable(p_addr + MP_PPM_OFFSET, 8)
-        || !mbi.is_readable(p_addr + MP_LAST_T3_ROLL_TICK_OFFSET, 8)
-        || !mbi.is_writable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
-        || !mbi.is_writable(p_addr + MP_DRIB_ROLLED_OFFSET, 8)
-        || !mbi.is_writable(p_addr + MP_SALT_OFFSET, 4)
+        || !mbi.is_writable(p_addr + ext.mp_ppm, 8)
+        || !mbi.is_readable(p_addr + ext.mp_last_t3_roll_tick, 8)
+        || !mbi.is_writable(p_addr + ext.mp_flair_rolled, 4)
+        || !mbi.is_writable(p_addr + ext.mp_drib_rolled, 8)
+        || !mbi.is_writable(p_addr + ext.mp_salt, 4)
     {
         return false;
     }
-    let cur_ticks = unsafe { snapshot::read_refresh_ticks(player_ptr) };
-    unsafe {
-        snap.restore_raw_and_ppm(player_ptr);
-        if snapshot::should_restore_tier3(&snap, cur_ticks, MP_REFRESH_PENDING_TICK) {
-            std::ptr::write_unaligned(
-                player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32,
-                snap.orig_flair_rolled,
-            );
-            std::ptr::write_unaligned(
-                player_ptr.add(MP_DRIB_ROLLED_OFFSET) as *mut i32,
-                snap.orig_drib_rolled,
-            );
-            std::ptr::write_unaligned(
-                player_ptr.add(MP_FT_ROLLED_OFFSET) as *mut i32,
-                snap.orig_ft_rolled,
-            );
-            if snap.salt_modified {
-                std::ptr::write_unaligned(
-                    player_ptr.add(MP_SALT_OFFSET) as *mut i32,
-                    snap.orig_salt,
-                );
-            }
-        }
-    }
-    HERO_RESTORES.fetch_add(1, Ordering::Relaxed);
+    unsafe { fast_path::restore_verified_player(player_ptr, snap, ext) };
     true
 }
 
@@ -169,6 +141,9 @@ unsafe fn restore_player_from_snapshot(
 /// # Safety
 /// Every memory access is validated with `VirtualQuery` (`range_readable` / `range_writable`).
 pub unsafe fn restore_match_if_needed(match_ptr: *mut u8, custom_logger: Option<&Logger>) -> usize {
+    if crate::match_cache::layout::active_extended_offsets().is_none() {
+        return 0;
+    }
     if !has_active_snapshots() || !ptr_plausible(match_ptr) {
         return 0;
     }
@@ -214,6 +189,9 @@ unsafe fn apply_hero_mode_to_match_inner(
     restored_out: &mut usize,
     custom_logger: Option<&Logger>,
 ) -> HandledHeroes {
+    let Some(ext) = crate::match_cache::layout::active_extended_offsets() else {
+        return HandledHeroes::new();
+    };
     if !ptr_plausible(match_ptr) {
         return HandledHeroes::new();
     }
@@ -224,7 +202,7 @@ unsafe fn apply_hero_mode_to_match_inner(
         && hero_cfg.mode != HeroMode::Off
     {
         if let fast_path::FastHeroVisit::Done(handled) =
-            unsafe { fast_path::try_fast_hero_visit(match_ptr, cfg, source, custom_logger) }
+            unsafe { fast_path::try_fast_hero_visit(match_ptr, cfg, source, custom_logger, ext) }
         {
             return handled;
         }
@@ -276,9 +254,9 @@ unsafe fn apply_hero_mode_to_match_inner(
     }
 
     let teams = unsafe { Teams::read(match_ptr, &mut mbi) };
-    let (scanned_buf, scanned_len, team_goals) = unsafe { teams.scan(&mut mbi) };
+    let (scanned_buf, scanned_len, team_goals) = unsafe { teams.scan(&mut mbi, ext) };
     let scanned = &scanned_buf[..scanned_len];
-    let batch = unsafe { collect_hero_candidates(scanned, hero_cfg, restore_only, &mut mbi) };
+    let batch = unsafe { collect_hero_candidates(scanned, hero_cfg, restore_only, &mut mbi, ext) };
 
     let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
     if lock_counted {
@@ -331,7 +309,7 @@ unsafe fn apply_hero_mode_to_match_inner(
 
         if !should_apply_on {
             if let Some(snap) = guard.remove_snapshot(&snap_key) {
-                if unsafe { restore_player_from_snapshot(sp.player_ptr, snap, &mut mbi) } {
+                if unsafe { restore_player_from_snapshot(sp.player_ptr, snap, &mut mbi, ext) } {
                     *restored_out += 1;
                 }
             }
@@ -348,19 +326,13 @@ unsafe fn apply_hero_mode_to_match_inner(
             }
             if guard.logged_observe.insert(uid_key) {
                 let p_addr = sp.player_ptr as usize;
-                let ca = if mbi.is_readable(p_addr + MP_CA_OFFSET, 2) {
-                    unsafe {
-                        std::ptr::read_unaligned(sp.player_ptr.add(MP_CA_OFFSET) as *const u16)
-                    }
+                let ca = if mbi.is_readable(p_addr + ext.mp_ca, 2) {
+                    unsafe { sp.player_ptr.add(ext.mp_ca).cast::<u16>().read_unaligned() }
                 } else {
                     0
                 };
-                let on_ball = if mbi.is_readable(p_addr + MP_BALL_CARRIER_OFFSET, std::mem::size_of::<usize>()) {
-                    unsafe {
-                        std::ptr::read_unaligned(
-                            sp.player_ptr.add(MP_BALL_CARRIER_OFFSET) as *const usize,
-                        ) == p_addr
-                    }
+                let on_ball = if mbi.is_readable(p_addr + ext.mp_ball_carrier, size_of::<usize>()) {
+                    unsafe { sp.player_ptr.add(ext.mp_ball_carrier).cast::<usize>().read_unaligned() == p_addr }
                 } else {
                     false
                 };
@@ -385,7 +357,7 @@ unsafe fn apply_hero_mode_to_match_inner(
 
         let resolved = resolved_opt.unwrap();
         let p_addr = sp.player_ptr as usize;
-        if !check_hero_player_rw(&mut mbi, p_addr) {
+        if !check_hero_player_rw(&mut mbi, p_addr, ext) {
             continue;
         }
 
@@ -400,7 +372,7 @@ unsafe fn apply_hero_mode_to_match_inner(
         let is_gk = pos_block[0] >= 15;
         if is_gk && !resolved.allow_gk {
             if let Some(snap) = guard.remove_snapshot(&snap_key) {
-                if unsafe { restore_player_from_snapshot(sp.player_ptr, snap, &mut mbi) } {
+                if unsafe { restore_player_from_snapshot(sp.player_ptr, snap, &mut mbi, ext) } {
                     *restored_out += 1;
                 }
             }
@@ -410,36 +382,26 @@ unsafe fn apply_hero_mode_to_match_inner(
         handled_heroes.push(p_addr);
 
         let cur_raw_flair = unsafe { *(sp.player_ptr.add(MP_FLAIR_SIGNED_OFFSET) as *const i8) };
-        let cur_ppm =
-            unsafe { std::ptr::read_unaligned(sp.player_ptr.add(MP_PPM_OFFSET) as *const u64) };
-        let cur_flair_rolled = unsafe {
-            std::ptr::read_unaligned(sp.player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *const i32)
-        };
-        let cur_drib_rolled = unsafe {
-            std::ptr::read_unaligned(sp.player_ptr.add(MP_DRIB_ROLLED_OFFSET) as *const i32)
-        };
-        let cur_ft_rolled = unsafe {
-            std::ptr::read_unaligned(sp.player_ptr.add(MP_FT_ROLLED_OFFSET) as *const i32)
-        };
-        let cur_salt =
-            unsafe { std::ptr::read_unaligned(sp.player_ptr.add(MP_SALT_OFFSET) as *const i32) };
-        let carrier_ptr = unsafe {
-            std::ptr::read_unaligned(sp.player_ptr.add(MP_BALL_CARRIER_OFFSET) as *const usize)
-        };
+        let cur_ppm = unsafe { sp.player_ptr.add(ext.mp_ppm).cast::<u64>().read_unaligned() };
+        let cur_flair_rolled = unsafe { sp.player_ptr.add(ext.mp_flair_rolled).cast::<i32>().read_unaligned() };
+        let cur_drib_rolled = unsafe { sp.player_ptr.add(ext.mp_drib_rolled).cast::<i32>().read_unaligned() };
+        let cur_ft_rolled = unsafe { sp.player_ptr.add(ext.mp_ft_rolled).cast::<i32>().read_unaligned() };
+        let cur_salt = unsafe { sp.player_ptr.add(ext.mp_salt).cast::<i32>().read_unaligned() };
+        let carrier_ptr = unsafe { sp.player_ptr.add(ext.mp_ball_carrier).cast::<usize>().read_unaligned() };
         let on_ball = carrier_ptr == p_addr;
         let crowd_pressure = if on_ball {
             unsafe {
-                std::ptr::read_unaligned(sp.player_ptr.add(MP_CROWD_PRESSURE_OFFSET) as *const i32)
+                sp.player_ptr.add(ext.mp_crowd_pressure).cast::<i32>().read_unaligned()
             }
         } else {
             0
         };
         let opps_within_radius = if on_ball {
-            unsafe { *sp.player_ptr.add(MP_OPPS_RADIUS_OFFSET) }
+            unsafe { *sp.player_ptr.add(ext.mp_opps_radius) }
         } else {
             0
         };
-        let refresh_ticks = unsafe { snapshot::read_refresh_ticks(sp.player_ptr) };
+        let refresh_ticks = unsafe { snapshot::read_refresh_ticks(sp.player_ptr, ext) };
 
         let snapshot = guard.get_or_insert_snapshot(
             snap_key,
@@ -500,7 +462,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if plan.new_ppm != cur_ppm {
                 unsafe {
                     std::ptr::write_unaligned(
-                        sp.player_ptr.add(MP_PPM_OFFSET) as *mut u64,
+                        sp.player_ptr.add(ext.mp_ppm) as *mut u64,
                         plan.new_ppm,
                     );
                 }
@@ -508,7 +470,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if plan.new_flair_rolled != cur_flair_rolled {
                 unsafe {
                     std::ptr::write_unaligned(
-                        sp.player_ptr.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32,
+                        sp.player_ptr.add(ext.mp_flair_rolled) as *mut i32,
                         plan.new_flair_rolled,
                     );
                 }
@@ -516,7 +478,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if plan.new_drib_rolled != cur_drib_rolled {
                 unsafe {
                     std::ptr::write_unaligned(
-                        sp.player_ptr.add(MP_DRIB_ROLLED_OFFSET) as *mut i32,
+                        sp.player_ptr.add(ext.mp_drib_rolled) as *mut i32,
                         plan.new_drib_rolled,
                     );
                 }
@@ -524,7 +486,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if plan.new_ft_rolled != cur_ft_rolled {
                 unsafe {
                     std::ptr::write_unaligned(
-                        sp.player_ptr.add(MP_FT_ROLLED_OFFSET) as *mut i32,
+                        sp.player_ptr.add(ext.mp_ft_rolled) as *mut i32,
                         plan.new_ft_rolled,
                     );
                 }
@@ -532,7 +494,7 @@ unsafe fn apply_hero_mode_to_match_inner(
             if plan.new_salt != cur_salt {
                 unsafe {
                     std::ptr::write_unaligned(
-                        sp.player_ptr.add(MP_SALT_OFFSET) as *mut i32,
+                        sp.player_ptr.add(ext.mp_salt) as *mut i32,
                         plan.new_salt,
                     );
                 }
@@ -667,9 +629,11 @@ mod tests {
 
     #[cfg(windows)]
     use crate::memory::{is_range_readable as range_readable, is_range_writable as range_writable};
-    use crate::flair_boost::{
-        MATCH_AWAY_TEAM_OFFSET, MP_CURRENT_REP_OFFSET, MP_EFF_FLAIR_OFFSET,
-        MP_LAST_REFRESH_TICK_OFFSET, MP_PA_OFFSET, MP_STATUS_OFFSET, TEAM_COUNT_OFFSET,
+    use crate::match_cache::layout::{
+        ExtendedLayoutVersion, MATCH_AWAY_TEAM_OFFSET, MP_BALL_CARRIER_OFFSET, MP_CA_OFFSET,
+        MP_CURRENT_REP_OFFSET, MP_DRIB_ROLLED_OFFSET, MP_EFF_FLAIR_OFFSET, MP_FLAIR_ROLLED_OFFSET,
+        MP_FT_ROLLED_OFFSET, MP_LAST_REFRESH_TICK_OFFSET, MP_LAST_T3_ROLL_TICK_OFFSET, MP_PA_OFFSET,
+        MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, ScopedExtendedLayout, TEAM_COUNT_OFFSET,
         TEAM_PLAYERS_OFFSET,
     };
     use fm27_tuner_core::{
@@ -757,6 +721,77 @@ mod tests {
         m[MATCH_AWAY_TEAM_OFFSET..MATCH_AWAY_TEAM_OFFSET + std::mem::size_of::<usize>()]
             .copy_from_slice(&ap.to_ne_bytes());
         (home, away, m)
+    }
+
+    #[test]
+    fn hero_runtime_applies_and_restores_at_27_2_1_offsets_without_touching_27_2_0_slots() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Fm27_2_1);
+        let (uid, seed) = (2_001_272_101, 0x2721_0001);
+        let mut p = make_hero_player(uid, 1, 1, 20, 20, HERO_PPM_PMOO, 70, 8, 3, 2, 10000);
+        set_on_ball(&mut p, true);
+        // Build the shifted fixture independently of the runtime offset table.
+        const SHIFT: usize = 0x20;
+        p.copy_within(MP_PPM_OFFSET..=MP_STATUS_OFFSET, MP_PPM_OFFSET - SHIFT);
+        p[MP_STATUS_OFFSET] = 0;
+        let sentinels = [
+            (MP_PPM_OFFSET, 8),
+            (MP_FLAIR_ROLLED_OFFSET, 4),
+            (MP_DRIB_ROLLED_OFFSET, 4),
+            (MP_FT_ROLLED_OFFSET, 4),
+            (MP_SALT_OFFSET, 4),
+        ];
+        for (off, len) in sentinels {
+            p[off..off + len].fill(0xA5);
+        }
+        let vanilla = p.clone();
+        let mut players = vec![p];
+        let (_home, _away, mut m) = make_team_and_match(&mut players, 0, 1, seed, 1, 200);
+        let mut cfg = overload_on_cfg(uid);
+        cfg.players[0].rare_prob_override = Some(100);
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
+        };
+        let p = &players[0];
+        assert_eq!(handled, vec![p.as_ptr() as usize]);
+        assert_eq!(p[MP_FLAIR_SIGNED_OFFSET], 98);
+        assert_ne!(read_u64(p, MP_PPM_OFFSET - SHIFT) & HERO_PPM_PMTT, 0);
+        assert!((100..=105).contains(&read_i32(p, MP_FLAIR_ROLLED_OFFSET - SHIFT)));
+        assert_eq!(read_i32(p, MP_DRIB_ROLLED_OFFSET - SHIFT), 30);
+        assert_eq!(read_i32(p, MP_FT_ROLLED_OFFSET - SHIFT), 6);
+        assert_eq!(read_i32(p, MP_SALT_OFFSET - SHIFT), 10001);
+        let snap = snapshot_at(first_player_key(&m, seed, &players)).unwrap();
+        assert_eq!((snap.last_t3_roll_tick, snap.last_refresh_tick), (480, 480));
+        for (off, len) in sentinels {
+            assert_eq!(&p[off..off + len], &vanilla[off..off + len]);
+        }
+
+        cfg.mode = HeroMode::Off;
+        set_tick(&mut m, 2);
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
+        };
+        assert!(handled.is_empty());
+        assert_eq!(players[0], vanilla);
+        assert!(!match_has_snapshots((m.as_ptr() as usize, seed)));
+    }
+
+    #[test]
+    fn hero_runtime_fails_closed_when_extended_layout_is_unsupported() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Unsupported);
+        let (uid, seed) = (2_001_272_102, 0x2721_0002);
+        let mut players = vec![make_hero_player(uid, 1, 1, 20, 20, 0, 70, 8, 3, 2, 10000)];
+        let (home, away, mut m) = make_team_and_match(&mut players, 0, 1, seed, 1, 200);
+        let before = (players.clone(), home.clone(), away.clone(), m.clone());
+        let cfg = overload_on_cfg(uid);
+        take_probe();
+        let handled = unsafe {
+            apply_hero_mode_to_match(m.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
+        };
+        assert!(handled.is_empty());
+        assert_eq!(unsafe { restore_match_if_needed(m.as_mut_ptr(), None) }, 0);
+        assert_eq!(take_probe().scans, 0);
+        assert_eq!(entries_of((m.as_ptr() as usize, seed)), NOTHING_LEFT);
+        assert_eq!((players, home, away, m), before);
     }
 
     #[test]

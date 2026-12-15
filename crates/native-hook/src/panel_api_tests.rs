@@ -458,6 +458,47 @@ hero_player 103 showman rare=98
 }
 
 #[test]
+fn hook_state_reports_disabled_when_vt20_installed_without_extended_layout() {
+    let mut levers = LeverConfig::balanced();
+    levers.star_flair.mode = StarFlairMode::PressingOnly;
+    levers.star_flair.t1.min_ca = 149;
+    levers.scope = MatchScope::WatchedOnly;
+
+    for (hooks, hook_disabled, ext_supported, expected_disabled) in [
+        ((false, false, false), false, false, false), // Startup before vtable[20]
+        ((true, false, false), false, false, true),   // Unsupported layout
+        ((true, true, true), false, true, false),     // Supported layout
+        ((true, true, true), true, true, true),       // Explicitly disabled
+    ] {
+        let rt = super::snapshot_for_panel(true, 0, hook_disabled, hooks, ext_supported);
+        let state = parse_obj(&hook_state_for(rt, None, Some(&levers), Lang::ZhTw));
+        assert_eq!(state["disabled"].as_bool(), Some(expected_disabled), "{rt:?}");
+        let installed = state["hooks"].as_obj().unwrap();
+        assert_eq!(installed["vtable20"].as_bool(), Some(hooks.0));
+        assert_eq!(installed["pressing"].as_bool(), Some(hooks.1));
+        assert_eq!(installed["commentary"].as_bool(), Some(hooks.2));
+
+        let sb = state["star_boost"].as_obj().unwrap();
+        assert_eq!(sb["enabled"].as_bool(), Some(!expected_disabled), "{rt:?}");
+        for tier in ["t1", "t2", "t3"] {
+            let rule = sb[tier].as_obj().unwrap();
+            assert_eq!(rule["active"].as_bool(), Some(!expected_disabled), "{tier}: {rt:?}");
+        }
+        assert_eq!(sb["mode"].as_str(), Some("pressing"));
+        assert_eq!(
+            sb["mode_label"].as_str(),
+            vocab::star_flair_mode_name(StarFlairMode::BeyondCap, Lang::ZhTw)
+        );
+        assert_eq!(sb["scope"].as_str(), Some("watched_only"));
+        assert_eq!(
+            sb["scope_label"].as_str(),
+            Some(vocab::match_scope_name(MatchScope::WatchedOnly, Lang::ZhTw))
+        );
+        assert_eq!(sb["t1"].as_obj().unwrap()["min_ca"].as_u64(), Some(149));
+    }
+}
+
+#[test]
 fn hook_state_and_force_reload_stale_invalid_lifecycle() {
     let dir = temp_dir("reload_state");
     let hero_path = dir.join("heroes.cfg");

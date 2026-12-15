@@ -4,11 +4,8 @@ use fm27_tuner_core::HeroConfig;
 
 use crate::hero_runtime::state::is_natural_attacker;
 use crate::match_cache::layout::{
-    MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MP_BALL_CARRIER_OFFSET, MP_CA_OFFSET,
-    MP_CROWD_PRESSURE_OFFSET, MP_DRIB_ROLLED_OFFSET, MP_FLAIR_ROLLED_OFFSET,
-    MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET, MP_LAST_T3_ROLL_TICK_OFFSET, MP_OPPS_RADIUS_OFFSET,
-    MP_POS_BLOCK_LEN, MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, TEAM_COUNT_OFFSET,
-    TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET,
+    ExtendedOffsets, MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MP_FLAIR_SIGNED_OFFSET,
+    MP_GK_POS_OFFSET, MP_POS_BLOCK_LEN, TEAM_COUNT_OFFSET, TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET,
 };
 pub use crate::match_cache::layout::{MP_UID_OFFSET, TEAM_GOALS_OFFSET};
 use crate::match_cache::{
@@ -62,6 +59,7 @@ impl Teams {
     pub(super) unsafe fn scan(
         self,
         mbi: &mut MbiCache,
+        ext: ExtendedOffsets,
     ) -> ([ScannedPlayer; MAX_MATCH_SLOTS], usize, [i8; 2]) {
         let mut goals = [0i8; 2];
         let mut players = [ScannedPlayer::default(); MAX_MATCH_SLOTS];
@@ -88,7 +86,7 @@ impl Teams {
                 let player_ptr = unsafe { slots.add(slot).read_unaligned() };
                 if !ptr_plausible(player_ptr)
                     || !mbi.is_readable(player_ptr as usize + MP_UID_OFFSET, 4)
-                    || !mbi.is_readable(player_ptr as usize + MP_STATUS_OFFSET, 1)
+                    || !mbi.is_readable(player_ptr as usize + ext.mp_status, 1)
                 {
                     continue;
                 }
@@ -96,7 +94,7 @@ impl Teams {
                 if uid == 0 || uid == u32::MAX {
                     continue;
                 }
-                let status = unsafe { *player_ptr.add(MP_STATUS_OFFSET) };
+                let status = unsafe { *player_ptr.add(ext.mp_status) };
                 if len < MAX_MATCH_SLOTS {
                     players[len] = ScannedPlayer {
                         team_idx,
@@ -140,18 +138,18 @@ impl Teams {
     }
 }
 
-pub(super) fn check_hero_player_rw(mbi: &mut MbiCache, p_addr: usize) -> bool {
+pub(super) fn check_hero_player_rw(mbi: &mut MbiCache, p_addr: usize, ext: ExtendedOffsets) -> bool {
     mbi.is_readable(p_addr + MP_GK_POS_OFFSET, crate::hook::ATTR_BLOCK_LEN)
-        && mbi.is_readable(p_addr + MP_CA_OFFSET, 2)
-        && mbi.is_readable(p_addr + MP_BALL_CARRIER_OFFSET, std::mem::size_of::<usize>())
-        && mbi.is_readable(p_addr + MP_CROWD_PRESSURE_OFFSET, 4)
-        && mbi.is_readable(p_addr + MP_LAST_T3_ROLL_TICK_OFFSET, 8)
-        && mbi.is_readable(p_addr + MP_OPPS_RADIUS_OFFSET, 1)
+        && mbi.is_readable(p_addr + ext.mp_ca, 2)
+        && mbi.is_readable(p_addr + ext.mp_ball_carrier, size_of::<usize>())
+        && mbi.is_readable(p_addr + ext.mp_crowd_pressure, 4)
+        && mbi.is_readable(p_addr + ext.mp_last_t3_roll_tick, 8)
+        && mbi.is_readable(p_addr + ext.mp_opps_radius, 1)
         && mbi.is_writable(p_addr + MP_FLAIR_SIGNED_OFFSET, 1)
-        && mbi.is_writable(p_addr + MP_PPM_OFFSET, 8)
-        && mbi.is_writable(p_addr + MP_FLAIR_ROLLED_OFFSET, 4)
-        && mbi.is_writable(p_addr + MP_DRIB_ROLLED_OFFSET, 8)
-        && mbi.is_writable(p_addr + MP_SALT_OFFSET, 4)
+        && mbi.is_writable(p_addr + ext.mp_ppm, 8)
+        && mbi.is_writable(p_addr + ext.mp_flair_rolled, 4)
+        && mbi.is_writable(p_addr + ext.mp_drib_rolled, 8)
+        && mbi.is_writable(p_addr + ext.mp_salt, 4)
 }
 
 pub(super) struct HeroCandBatch {
@@ -169,6 +167,7 @@ pub(super) unsafe fn collect_hero_candidates(
     hero_cfg: &HeroConfig,
     restore_only: bool,
     mbi: &mut MbiCache,
+    ext: ExtendedOffsets,
 ) -> HeroCandBatch {
     let mut out = HeroCandBatch {
         active_uid_counts: BTreeMap::new(),
@@ -191,7 +190,7 @@ pub(super) unsafe fn collect_hero_candidates(
             *out.active_uid_counts.entry(sp.uid).or_insert(0) += 1;
         }
         let p_addr = sp.player_ptr as usize;
-        if !check_hero_player_rw(mbi, p_addr) {
+        if !check_hero_player_rw(mbi, p_addr, ext) {
             out.all_rw_ok = false;
             continue;
         }

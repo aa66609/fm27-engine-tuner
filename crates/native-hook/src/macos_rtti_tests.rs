@@ -1,4 +1,5 @@
 use super::*;
+use crate::match_cache::layout::ExtendedLayoutVersion;
 use image::Reader;
 
 const ARM: [u8; 8] = [0x00, 0xbc, 0x47, 0x39, 0xc0, 0x03, 0x5f, 0xd6];
@@ -74,6 +75,41 @@ fn scan(bytes: Vec<u8>) -> Option<MacosImage> {
 
 fn synthetic(cpu: u32, getter: usize, code: &[u8]) -> MacosImage {
     scan(synthetic_bytes(cpu, getter, code)).unwrap()
+}
+
+#[test]
+fn macos_extended_layout_requires_only_the_verified_build_in_text_const() {
+    use ExtendedLayoutVersion::{Fm27_2_0, Fm27_2_1, Unsupported};
+
+    let cases: [(&[u8], ExtendedLayoutVersion); 6] = [
+        (b"27.2.0+2531741\0", Fm27_2_0),
+        (b"27.2.1+2536568\0", Fm27_2_1),
+        (b"27.2.0+2531741\x0027.2.1+2536568\0", Unsupported),
+        (b"27.2.2+2540000\0", Unsupported),
+        (b"FM27\0", Unsupported),
+        (b"", Unsupported),
+    ];
+    for (signature, expected) in cases {
+        let mut bytes = synthetic_bytes(ARM64, 0x300, &ARM);
+        bytes[0xb00..0xb00 + signature.len()].copy_from_slice(signature);
+        let img = scan(bytes).unwrap();
+        assert_eq!(probe_macos_extended_layout(&img).version, expected);
+    }
+}
+
+#[test]
+fn macos_extended_layout_rejects_conflicting_or_unreadable_later_ranges() {
+    let mut bytes = synthetic_bytes(ARM64, 0x300, &ARM);
+    bytes[0xb00..0xb07].copy_from_slice(b"27.2.1+");
+    bytes[0xc00..0xc07].copy_from_slice(b"27.2.0+");
+    let mut img = scan(bytes).unwrap();
+    for later in [SLIDE + 0xc00, SLIDE + 0x3000] {
+        img.image.names = vec![SLIDE + 0xb00..SLIDE + 0xb07, later..later + 7];
+        assert_eq!(
+            probe_macos_extended_layout(&img).version,
+            ExtendedLayoutVersion::Unsupported
+        );
+    }
 }
 
 #[test]
@@ -192,12 +228,17 @@ fn macos_universal_game_plugin_27_2_0() {
         return;
     };
     let fat = std::fs::read(file).unwrap();
-    for (cpu, expected) in [
+    let mut previous_version = None;
+    for (cpu, expected_27_2_0, expected_27_2_1) in [
         (
             ARM64,
             [
                 0x05735000, 0x02ebe31c, 0x02ed1e70, 0x057dab80, 0x0490996c, 0x057dbdb8, 0x049cd1bc,
                 0x057da080, 0x04502ee8, 0x04503078, 0x057dd9f8, 0x04ab9d14, 0x04aba03c,
+            ],
+            [
+                0x05735000, 0x02ebe320, 0x02ed1e74, 0x057dab80, 0x04909760, 0x057dbdb8, 0x049cd0d4,
+                0x057da080, 0x04502eec, 0x0450307c, 0x057dd9f8, 0x04ab9c2c, 0x04ab9f54,
             ],
         ),
         (
@@ -206,9 +247,22 @@ fn macos_universal_game_plugin_27_2_0() {
                 0x05ce53f8, 0x031edc50, 0x03207560, 0x05d8aa80, 0x04e475f0, 0x05d8bcb8, 0x04f46730,
                 0x05d89ef0, 0x04a1b020, 0x04a1b180, 0x05d8d8f8, 0x0505ccb0, 0x0505d000,
             ],
+            [
+                0x05ce53f8, 0x031edc50, 0x03207560, 0x05d8aa80, 0x04e47310, 0x05d8bcb8, 0x04f46710,
+                0x05d89ef0, 0x04a1b020, 0x04a1b180, 0x05d8d8f8, 0x0505cc90, 0x0505cfe0,
+            ],
         ),
     ] {
         let img = offline::load(offline::slice(&fat, cpu));
+        let version = probe_macos_extended_layout(&img).version;
+        let expected = match version {
+            ExtendedLayoutVersion::Fm27_2_0 => expected_27_2_0,
+            ExtendedLayoutVersion::Fm27_2_1 => expected_27_2_1,
+            ExtendedLayoutVersion::Unsupported => panic!("unsupported FM27 build on CPU {cpu:#x}"),
+        };
+        if let Some(previous) = previous_version.replace(version) {
+            assert_eq!(version, previous, "Universal slices disagree on FM27 version");
+        }
         let b = img.builder().unwrap();
         let p = locate_pressing_vtable_macos(&img).unwrap();
         let c = locate_commentary_vtable_macos(&img).unwrap();

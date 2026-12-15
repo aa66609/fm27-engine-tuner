@@ -11,11 +11,7 @@ use crate::hero_runtime::state::{
     UidLogKey, emit_info, emit_warn, eval_hero_update, hero_boosts, store,
 };
 use crate::logger::Logger;
-use crate::match_cache::layout::{
-    MP_BALL_CARRIER_OFFSET, MP_CA_OFFSET, MP_CROWD_PRESSURE_OFFSET, MP_DRIB_ROLLED_OFFSET,
-    MP_FLAIR_ROLLED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_FT_ROLLED_OFFSET, MP_OPPS_RADIUS_OFFSET,
-    MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, MatchTickSource,
-};
+use crate::match_cache::layout::{ExtendedOffsets, MP_FLAIR_SIGNED_OFFSET, MatchTickSource};
 use crate::match_cache::{
     self, HandledHeroes, HeroCandidate, HeroFastContext, HeroLookupResult, MAX_HERO_FAST,
 };
@@ -127,34 +123,35 @@ struct FastPassCtx<'a> {
 unsafe fn read_live_samples(
     ctx: HeroFastContext,
     cands: &[HeroCandidate],
+    ext: ExtendedOffsets,
 ) -> (HeroFastContext, usize, [LiveHeroSample; MAX_HERO_FAST]) {
     let mut out = [LiveHeroSample::default(); MAX_HERO_FAST];
     let count = cands.len().min(MAX_HERO_FAST);
     for (i, &cand) in cands[..count].iter().enumerate() {
         let p = cand.player_ptr as *mut u8;
-        let status = unsafe { *p.add(MP_STATUS_OFFSET) };
-        let carrier = unsafe { std::ptr::read_unaligned(p.add(MP_BALL_CARRIER_OFFSET) as *const usize) };
+        let status = unsafe { *p.add(ext.mp_status) };
+        let carrier = unsafe { p.add(ext.mp_ball_carrier).cast::<usize>().read_unaligned() };
         let on_ball = carrier == cand.player_ptr;
         let crowd_pressure = if on_ball {
-            unsafe { std::ptr::read_unaligned(p.add(MP_CROWD_PRESSURE_OFFSET) as *const i32) }
+            unsafe { p.add(ext.mp_crowd_pressure).cast::<i32>().read_unaligned() }
         } else {
             0
         };
-        let opps_within_radius = if on_ball { unsafe { *p.add(MP_OPPS_RADIUS_OFFSET) } } else { 0 };
+        let opps_within_radius = if on_ball { unsafe { *p.add(ext.mp_opps_radius) } } else { 0 };
         out[i] = LiveHeroSample {
             cand,
             status,
             cur_raw_flair: unsafe { *(p.add(MP_FLAIR_SIGNED_OFFSET) as *const i8) },
-            cur_ppm: unsafe { std::ptr::read_unaligned(p.add(MP_PPM_OFFSET) as *const u64) },
-            cur_flair_rolled: unsafe { std::ptr::read_unaligned(p.add(MP_FLAIR_ROLLED_OFFSET) as *const i32) },
-            cur_drib_rolled: unsafe { std::ptr::read_unaligned(p.add(MP_DRIB_ROLLED_OFFSET) as *const i32) },
-            cur_ft_rolled: unsafe { std::ptr::read_unaligned(p.add(MP_FT_ROLLED_OFFSET) as *const i32) },
-            cur_salt: unsafe { std::ptr::read_unaligned(p.add(MP_SALT_OFFSET) as *const i32) },
+            cur_ppm: unsafe { p.add(ext.mp_ppm).cast::<u64>().read_unaligned() },
+            cur_flair_rolled: unsafe { p.add(ext.mp_flair_rolled).cast::<i32>().read_unaligned() },
+            cur_drib_rolled: unsafe { p.add(ext.mp_drib_rolled).cast::<i32>().read_unaligned() },
+            cur_ft_rolled: unsafe { p.add(ext.mp_ft_rolled).cast::<i32>().read_unaligned() },
+            cur_salt: unsafe { p.add(ext.mp_salt).cast::<i32>().read_unaligned() },
             on_ball,
             crowd_pressure,
             opps_within_radius,
-            refresh_ticks: unsafe { snapshot::read_refresh_ticks(p) },
-            ca: unsafe { std::ptr::read_unaligned(p.add(MP_CA_OFFSET) as *const u16) },
+            refresh_ticks: unsafe { snapshot::read_refresh_ticks(p, ext) },
+            ca: unsafe { p.add(ext.mp_ca).cast::<u16>().read_unaligned() },
         };
     }
     (ctx, count, out)
@@ -166,6 +163,7 @@ unsafe fn write_plan_if_changed(
     plan: &HeroUpdatePlan,
     first_raw_write: bool,
     orig_raw_flair: i8,
+    ext: ExtendedOffsets,
 ) {
     unsafe {
         if plan.new_raw_flair != s.cur_raw_flair {
@@ -175,33 +173,33 @@ unsafe fn write_plan_if_changed(
             *(p.add(MP_FLAIR_SIGNED_OFFSET) as *mut i8) = plan.new_raw_flair;
         }
         if plan.new_ppm != s.cur_ppm {
-            std::ptr::write_unaligned(p.add(MP_PPM_OFFSET) as *mut u64, plan.new_ppm);
+            p.add(ext.mp_ppm).cast::<u64>().write_unaligned(plan.new_ppm);
         }
         if plan.new_flair_rolled != s.cur_flair_rolled {
-            std::ptr::write_unaligned(p.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32, plan.new_flair_rolled);
+            p.add(ext.mp_flair_rolled).cast::<i32>().write_unaligned(plan.new_flair_rolled);
         }
         if plan.new_drib_rolled != s.cur_drib_rolled {
-            std::ptr::write_unaligned(p.add(MP_DRIB_ROLLED_OFFSET) as *mut i32, plan.new_drib_rolled);
+            p.add(ext.mp_drib_rolled).cast::<i32>().write_unaligned(plan.new_drib_rolled);
         }
         if plan.new_ft_rolled != s.cur_ft_rolled {
-            std::ptr::write_unaligned(p.add(MP_FT_ROLLED_OFFSET) as *mut i32, plan.new_ft_rolled);
+            p.add(ext.mp_ft_rolled).cast::<i32>().write_unaligned(plan.new_ft_rolled);
         }
         if plan.new_salt != s.cur_salt {
-            std::ptr::write_unaligned(p.add(MP_SALT_OFFSET) as *mut i32, plan.new_salt);
+            p.add(ext.mp_salt).cast::<i32>().write_unaligned(plan.new_salt);
         }
     }
 }
 
-unsafe fn restore_verified_player(p: *mut u8, snap: HeroSnapshot) {
-    let cur_ticks = unsafe { snapshot::read_refresh_ticks(p) };
+pub(super) unsafe fn restore_verified_player(p: *mut u8, snap: HeroSnapshot, ext: ExtendedOffsets) {
+    let cur_ticks = unsafe { snapshot::read_refresh_ticks(p, ext) };
     unsafe {
-        snap.restore_raw_and_ppm(p);
+        snap.restore_raw_and_ppm(p, ext);
         if snapshot::should_restore_tier3(&snap, cur_ticks, MP_REFRESH_PENDING_TICK) {
-            std::ptr::write_unaligned(p.add(MP_FLAIR_ROLLED_OFFSET) as *mut i32, snap.orig_flair_rolled);
-            std::ptr::write_unaligned(p.add(MP_DRIB_ROLLED_OFFSET) as *mut i32, snap.orig_drib_rolled);
-            std::ptr::write_unaligned(p.add(MP_FT_ROLLED_OFFSET) as *mut i32, snap.orig_ft_rolled);
+            p.add(ext.mp_flair_rolled).cast::<i32>().write_unaligned(snap.orig_flair_rolled);
+            p.add(ext.mp_drib_rolled).cast::<i32>().write_unaligned(snap.orig_drib_rolled);
+            p.add(ext.mp_ft_rolled).cast::<i32>().write_unaligned(snap.orig_ft_rolled);
             if snap.salt_modified {
-                std::ptr::write_unaligned(p.add(MP_SALT_OFFSET) as *mut i32, snap.orig_salt);
+                p.add(ext.mp_salt).cast::<i32>().write_unaligned(snap.orig_salt);
             }
         }
     }
@@ -220,15 +218,18 @@ pub(super) unsafe fn try_fast_hero_visit(
     cfg: &Arc<HeroConfig>,
     source: MatchTickSource,
     custom_logger: Option<&Logger>,
+    ext: ExtendedOffsets,
 ) -> FastHeroVisit {
     match unsafe {
-        match_cache::lookup_hero_with(match_ptr, cfg, |ctx, cands| read_live_samples(ctx, cands))
+        match_cache::lookup_hero_with(match_ptr, cfg, |ctx, cands| read_live_samples(ctx, cands, ext))
     } {
         HeroLookupResult::Miss => FastHeroVisit::Miss,
         HeroLookupResult::NoHeroes => FastHeroVisit::Done(HandledHeroes::new()),
         HeroLookupResult::Candidates((ctx, count, samples)) => {
             let handled = unsafe {
-                apply_fast_samples(match_ptr as usize, cfg, source, ctx, &samples[..count], custom_logger)
+                apply_fast_samples(
+                    match_ptr as usize, cfg, source, ctx, &samples[..count], custom_logger, ext,
+                )
             };
             FastHeroVisit::Done(handled)
         }
@@ -241,6 +242,7 @@ unsafe fn apply_one_fast_candidate(
     samples: &[LiveHeroSample],
     s: &LiveHeroSample,
     out: &mut (HandledHeroes, FastLogBatch),
+    ext: ExtendedOffsets,
 ) {
     let snap_key: PlayerSnapshotKey = (pass.base, pass.ctx.match_seed, s.cand.player_ptr);
     let uid_key: UidLogKey = (pass.base, pass.ctx.match_seed, s.cand.uid);
@@ -259,10 +261,8 @@ unsafe fn apply_one_fast_candidate(
     }
     let should_apply_on =
         pass.hero_cfg.mode == HeroMode::On && is_active && resolved_opt.is_some() && !is_dup;
-    if !should_apply_on {
-        if let Some(snap) = guard.remove_snapshot(&snap_key) {
-            unsafe { restore_verified_player(s.cand.player_ptr as *mut u8, snap) };
-        }
+    if !should_apply_on && let Some(snap) = guard.remove_snapshot(&snap_key) {
+        unsafe { restore_verified_player(s.cand.player_ptr as *mut u8, snap, ext) };
     }
     if pass.hero_cfg.mode == HeroMode::Observe && is_active && !is_dup && let Some(resolved) = resolved_opt {
         if pass.is_new_tick {
@@ -280,7 +280,7 @@ unsafe fn apply_one_fast_candidate(
     let resolved = resolved_opt.unwrap();
     if s.cand.is_gk && !resolved.allow_gk {
         if let Some(snap) = guard.remove_snapshot(&snap_key) {
-            unsafe { restore_verified_player(s.cand.player_ptr as *mut u8, snap) };
+            unsafe { restore_verified_player(s.cand.player_ptr as *mut u8, snap, ext) };
         }
         return;
     }
@@ -334,6 +334,7 @@ unsafe fn apply_one_fast_candidate(
                 &plan,
                 first_raw_write,
                 snapshot.orig_raw_flair,
+                ext,
             );
         }
         if plan.any_field_changed {
@@ -355,6 +356,7 @@ unsafe fn apply_fast_samples(
     ctx: HeroFastContext,
     samples: &[LiveHeroSample],
     custom_logger: Option<&Logger>,
+    ext: ExtendedOffsets,
 ) -> HandledHeroes {
     let match_key: MatchKey = (base, ctx.match_seed);
     let has_active_hero = samples.iter().any(|s| matches!(s.status, 1 | 4 | 7));
@@ -372,7 +374,7 @@ unsafe fn apply_fast_samples(
         probe::record_tick_counter(guard.last_counted_tick.get(&match_key).map(|&t| (match_key, t)));
         let pass = FastPassCtx { base, hero_cfg, ctx, is_new_tick };
         for s in samples {
-            unsafe { apply_one_fast_candidate(&mut guard, &pass, samples, s, &mut out) };
+            unsafe { apply_one_fast_candidate(&mut guard, &pass, samples, s, &mut out, ext) };
         }
         guard.finish_visit(match_key, false, true, visit_stamp);
         out.1.log_write = out.1.first_write.is_some() && guard.write_log.record(source);

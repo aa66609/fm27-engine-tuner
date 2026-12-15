@@ -264,7 +264,9 @@ pub fn encode_hook_state(
     }
     match levers {
         Some(lv) => {
-            let mode = lv.star_flair.mode;
+            let star = &lv.star_flair;
+            let mode = star.mode;
+            let star_enabled = !rt.disabled && mode.is_enabled();
             let ui_mode = match mode {
                 StarFlairMode::PressingOnly | StarFlairMode::CommentaryOnly => {
                     StarFlairMode::BeyondCap
@@ -276,7 +278,7 @@ pub fn encode_hook_state(
             b.kv_begin_obj("star_boost");
             b.kv_str("mode", mode.as_str());
             b.kv_str("mode_label", mode_label);
-            b.kv_bool("enabled", mode.is_enabled());
+            b.kv_bool("enabled", star_enabled);
             b.kv_str(
                 "scope",
                 match lv.scope {
@@ -285,9 +287,9 @@ pub fn encode_hook_state(
                 },
             );
             b.kv_str("scope_label", scope_label);
-            write_star_tier_rule(&mut b, "t1", StarTier::T1, &lv.star_flair.t1, mode, lang);
-            write_star_tier_rule(&mut b, "t2", StarTier::T2, &lv.star_flair.t2, mode, lang);
-            write_star_tier_rule(&mut b, "t3", StarTier::T3, &lv.star_flair.t3, mode, lang);
+            write_star_tier_rule(&mut b, "t1", StarTier::T1, &star.t1, mode, star_enabled, lang);
+            write_star_tier_rule(&mut b, "t2", StarTier::T2, &star.t2, mode, star_enabled, lang);
+            write_star_tier_rule(&mut b, "t3", StarTier::T3, &star.t3, mode, star_enabled, lang);
             b.end_obj();
         }
         None => b.kv_null("star_boost"),
@@ -302,9 +304,10 @@ fn write_star_tier_rule(
     tier: StarTier,
     rule: &StarTierRule,
     mode: StarFlairMode,
+    star_enabled: bool,
     lang: Lang,
 ) {
-    let active = if !mode.is_enabled() {
+    let active = if !star_enabled {
         false
     } else if mode.uses_live_boost() {
         rule.flair_floor > 0 || rule.ppm_mask != 0 || rule.live_eff_flair > 0

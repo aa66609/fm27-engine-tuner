@@ -2,7 +2,7 @@
 
 [English](../README.md) · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md) · [한국어](README.ko.md) · **日本語**
 
-FM27 Engine Tuner は、Football Manager 27（**FM 27.2.0+**）向けのマッチエンジン調整デスクトップツールと BepInEx 6 プラグインスイートです（**Windows x64**・**macOS Apple Silicon v2.3+** 対応）。バニラ FM27 で強く圧縮されているテクニカル／メンタル能力差を回復し、3段階の**スターブースト**、選手個別の**ヒーローモード**、エンジン層の **AI ロール分離（全89ロール）** を実装。さらに v2.3 では **3D 1vN 分岐サンドボックス**、**5,949件の公式動作ライブラリ**、選択式 SHA-256 保護付き `sianim` 動作パッチを搭載しました。変更はゲーム再起動なしでホットリロードでき、セーブデータには一切触れません。
+FM27 Engine Tuner は、Football Manager 27 向けのマッチエンジン調整デスクトップツールと BepInEx 6 プラグインスイートです。**Windows x64** と **Apple Silicon 搭載 Mac の macOS（v2.3+）** の両方で **FM 27.2.0 / 27.2.1** に完全対応し、実行時にメモリレイアウトを自動検出します。今後のゲーム更新でメモリレイアウトを認識できなくなった場合も、能力値カーブと AI ロール分離は有効なままですが、メモリ破損を防ぐためにスターブーストとヒーローモードを一時停止します。バニラ FM27 で強く圧縮されているテクニカル／メンタル能力差を回復し、3段階の**スターブースト**、選手個別の**ヒーローモード**、エンジン層の **AI ロール分離（全89ロール）** を実装。さらに v2.3 では **3D 1vN 分岐サンドボックス**、**5,949件の公式動作ライブラリ**、選択式 SHA-256 保護付き `sianim` 動作パッチを搭載しました。変更はゲーム再起動なしでホットリロードでき、セーブデータには一切触れません。
 
 ![FM27 Engine Tuner v2.3.0 全体ツアー](../assets/docs/v23-system-overview.gif)
 *ライトテーマ基調の v2.3.0 全5ワークスペース・ツアー（サンドボックス区間でのリアルタイム **ライト ↔ ダーク** 切替デモ付き）：**能力値**（`Ctrl+1`）→ **スター**（`Ctrl+2`）→ **ヒーロー**（`Ctrl+3`）→ **1vN 3D サンドボックス**（`Ctrl+4`）→ **公式動作ライブラリ**（`Ctrl+5`）。*
@@ -34,7 +34,7 @@ FM27 Engine Tuner は、Football Manager 27（**FM 27.2.0+**）向けのマッ�
 *読み取り専用の**動作ライブラリ**で解放可能な隠し動作 `#5098 ロナウド・フェノメノ (03A)` のボール接触フレーム（`F71`）を表示：右欄に接触タイムライン・ボール運動学（`slot[91]`）・解放カード、下部のフィルムストリップに解放可能な全7種を絞り込んで表示。*
 
 - **5,949件の公式 FM27 動作（読み取り専用）**：ローカルの `shared/data/sianim/`（`pack.cat`＋男女／審判走行バンク＋86ボーン骨格）を無変更で解析。5言語あいまい検索、10カテゴリ、フローティングスタジオ（`H` パネル収納）／シアター（`T`）、左右反転・ルート軌跡、クリックで跳べる接触タイムライン、ワンクリックの**サンドボックス検証**に対応。
-- **選択式（オプトイン）`sianim` 動作パッチ（`27.2.0+2531741`、Windows 専用）**：
+- **選択式（オプトイン）`sianim` 動作パッチ（`27.2.0+2531741 / 27.2.1+2536568`、Windows 専用）**：`pack.cat` を含む `sianim` 内の各ファイルの SHA-256 ハッシュは両バージョンで同一です。
   - **照合閾値（`kick_skill_{basic,flair,rare}.json`）**：`fallback_cost_threshold` を標準 `150` から `9999` へ緩和して 16次元 RARE 降格を抑制し、**重み再正規化の逆説**を自動警告します。
   - **公式隠し動作 7種解放（`pack.cat`）**：標準で `0:NONE` 封印されている7動作（`#5098`/`#5099` ロナウド・フェノメノ、`#5170`/`#5171` スタンディング逆シザース、`#5130` 連続ドリブルスキル `Mode B`/`Mode A`、`#4716` 華麗スキルパス、`#5253` 両足シザースタックル）の `slot[88]` を最小限パッチ。
   - **厳格な安全設計**：閲覧だけでゲームファイルは変わりません。通常反映では**ゲーム動作ファイルパッチも適用**が常に未チェックへリセットされ、おすすめダイアログでも**今はしない**／**チューナー／サンドボックスのみ**／**今すぐ FM27 に適用**（FM27 終了後に実行）を選べます。書き込み前に **SHA-256 指紋ロック**を照合し、`backups\sianim-vanilla\` へ上書き不可の標準バックアップを自動保存。いつでも4秒2段階確認の**標準 sianim へ復元**で元に戻せます（出力 ZIP にも PowerShell 適用／復元スクリプトを同梱）。macOS は Apple コード署名保護のため読み取り専用です。
@@ -161,24 +161,25 @@ flowchart LR
 あらかじめ `<FM27_GAME_DIR>` に **BepInEx 6（IL2CPP x64）** を導入してください。
 
 1. **デスクトップアプリ（おすすめ）**：**`fm27-engine-tuner.exe`** を起動し、プリセットや能力値／スター／サンドボックス／動作ライブラリを設定して **FM27へ反映** をクリックします（`BepInEx\plugins\` 内の `realfootball_native.dll` 等を自動検査）。通常反映は「ゲーム動作ファイルパッチも適用」未チェックのままで OK、パッチ適用時のみ FM27 を終了してチェックを入れてください。初回導入時のみ FM27 を再起動すれば、以降の `levers.cfg`／`heroes.cfg` 更新は自動でホットリロードされます。
-2. **単体 ZIP**：**`FM27EngineTuner-v2.3.0-win64.zip`** を `<FM27_GAME_DIR>` へ展開します（`BepInEx\plugins\FM27EngineTuner\` に配置）。動作パッチ付き出力 ZIP には `sianim_patches\apply_sianim_patches.ps1`（`-DryRun` 対応）と `revert_sianim_patches.ps1` も同梱されます。
+2. **単体 ZIP**：**`FM27EngineTuner-v2.3.1-win64.zip`** を `<FM27_GAME_DIR>` へ展開します（`BepInEx\plugins\FM27EngineTuner\` に配置）。動作パッチ付き出力 ZIP には `sianim_patches\apply_sianim_patches.ps1`（`-DryRun` 対応）と `revert_sianim_patches.ps1` も同梱されます。
 
 ### macOS（Apple Silicon、v2.3+）
 
 macOS 版 **BepInEx 6（IL2CPP、arm64）** が必要です。手動指定時は `fm.app` 自体ではなく **`fm.app` が入っているフォルダ** を選んでください。
 
 1. **デスクトップアプリ**：`fm27-engine-tuner-macos-arm64` をダウンロードし、ターミナルで `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64` を実行してプリセット選択後に **FM27へ反映**。起動ブロック時は `SHA256SUMS-macos.txt` で検証後、`xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64` を実行します。
-2. **手動 ZIP**：`FM27EngineTuner-v2.3.0-macos-arm64.zip` を `<FM27_GAME_DIR>/FM27-BepInEx/`（直下導入なら `<FM27_GAME_DIR>/`）へ展開します。Mac 版では動作ライブラリとサンドボックスが `fm.app` を読み取り専用で読み込み、ディスク `sianim` パッチとゲーム内ヒーローパネルは Windows 専用です。
+2. **手動 ZIP**：`FM27EngineTuner-v2.3.1-macos-arm64.zip` を `<FM27_GAME_DIR>/FM27-BepInEx/`（直下導入なら `<FM27_GAME_DIR>/`）へ展開します。Mac 版では動作ライブラリとサンドボックスが `fm.app` を読み取り専用で読み込み、ディスク `sianim` パッチとゲーム内ヒーローパネルは Windows 専用です。
 
 ### `FM27EngineTuner.log` の確認
 
-試合後にプラグインフォルダの `FM27EngineTuner.log` を開き、`Hook installed`、`In-match pressing hook installed` / `In-match commentary fallback hook installed`、`AI role isolation`、`Players remapped`（または `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode`、`Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg` が記録されていれば正常です。
+試合後にプラグインフォルダの `FM27EngineTuner.log` を開き、`Verified extended struct layout`（例：`FM27 27.2.0` または `FM27 27.2.1`）、`Hook installed`、`In-match pressing hook installed` / `In-match commentary fallback hook installed`、`AI role isolation`、`Players remapped`（または `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode`、`Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg` が記録されていれば正常です。
 
 | ログ／表示 | 原因と対処 |
 |---|---|
 | `Mod Off` *(0 active rules)* | `levers.cfg` が空または未作成（`heroes.cfg` には影響なし）。プリセットを反映すれば次の試合から有効になります。 |
 | `Ignored invalid heroes.cfg` | `heroes.cfg` に構文・範囲エラーあり。起動時はヒーローモードのみ安全無効化（リロード時は直前の正常名簿を維持）、`levers.cfg` は有効のままです。 |
 | `[ERROR]` + `realfootball_native.dll` | 競合する試合エンジンフックが同時読込され安全停止しました。`BepInEx\plugins\` から競合 DLL を削除して FM27 を再起動してください。 |
+| `Unrecognized extended struct layout` | FM27 の新しいパッチで拡張構造体のオフセットが変わっても、`+0x1A0` の能力値カーブと Option C AI ロール分離は有効です。プラグインの更新まで安全のためスターブーストとヒーローモードを一時停止します（ゲーム内の F1 ヒーローパネルには警告が表示されますが、名簿の編集は可能です）。 |
 | `Attribute block layout mismatch` / `Hook inactive` | ゲーム更新による配置変化または BepInEx 不一致で安全停止しました。新しいリリースを確認してください。 |
 | ヒーローパネルに**試合プラグインが古い**と表示 | FM27 を終了し、**FM27へ反映** を再実行してロック中だった DLL を更新してから再起動してください。 |
 
@@ -199,8 +200,8 @@ macOS 版 **BepInEx 6（IL2CPP、arm64）** が必要です。手動指定時は
 - **macOS**：データ `~/Library/Application Support/FM27EngineTuner/`、3D キャッシュ `~/Library/Caches/FM27EngineTuner/`、プラグイン `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`（直下導入時は `FM27-BepInEx/` 不要）。
 - **ソースからビルド**：
   - 純ソーステスト（`ConfigOnly`）：`cargo test --workspace`
-  - **Windows x64**（Rust 1.88+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK または VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.0-win64.zip`、`dist/SHA256SUMS.txt`
-  - **macOS arm64**（Xcode＋Metal ツールチェーン、Rust、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.0-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
+  - **Windows x64**（Rust 1.88+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK または VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.1-win64.zip`、`dist/SHA256SUMS.txt`
+  - **macOS arm64**（Xcode＋Metal ツールチェーン、Rust、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.1-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
 
 ## ライセンスと免責事項
 

@@ -115,27 +115,27 @@ fn record_star_boost_log(
         }
     };
     let prev = total - boosted_here as u64;
-    if prev == 0 || (prev / 100) < (total / 100) {
-        if let Some((tier, ca, old_e, new_e, new_r)) = sample_log {
-            let st = live_flair_stats();
-            let msg = format!(
-                "In-match Star Boost [{}] boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: pressing={}, commentary_fallback={})",
-                source.as_str(),
-                tier.as_str(),
-                st.pressing_boosts,
-                st.commentary_fallback_boosts
-            );
-            if let Some(l) = custom_logger {
-                l.info(&msg);
-            } else {
-                logger::info(&msg);
-            }
+    if (prev == 0 || (prev / 100) < (total / 100))
+        && let Some((tier, ca, old_e, new_e, new_r)) = sample_log
+    {
+        let st = live_flair_stats();
+        let msg = format!(
+            "In-match Star Boost [{}] boosted +{boosted_here} player(s) (sample: tier={} CA={ca} eff {old_e}->{new_e} rolled={new_r} | totals: pressing={}, commentary_fallback={})",
+            source.as_str(),
+            tier.as_str(),
+            st.pressing_boosts,
+            st.commentary_fallback_boosts
+        );
+        if let Some(l) = custom_logger {
+            l.info(&msg);
+        } else {
+            logger::info(&msg);
         }
     }
 }
 
 /// Scans Home and Away active players inside `MATCH` and statelessly lifts qualifying stars'
-/// `eff_flair (+0x2280)` and `Flair_rolled (+0x1E68)` immediately after a vanilla refresh.
+/// `eff_flair` and `Flair_rolled` in the active layout immediately after a vanilla refresh.
 ///
 /// # Safety
 /// `match_ptr` must be a live `MATCH*` obtained from `MATCH_PRESSING_MANAGER_DEFENDER + 0x08`
@@ -189,6 +189,9 @@ pub(crate) unsafe fn apply_live_flair_to_match_cached(
     if !source_enabled || !ptr_plausible(match_ptr) {
         return 0;
     }
+    let Some(ext) = crate::match_cache::layout::active_extended_offsets() else {
+        return 0;
+    };
     match source {
         MatchTickSource::Pressing => {
             PRESSING_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -212,6 +215,7 @@ pub(crate) unsafe fn apply_live_flair_to_match_cached(
                     match_seed,
                     c.team_idx as usize,
                     c.slot_idx as usize,
+                    ext,
                 ) {
                     count += 1;
                     sample_log.get_or_insert(s);
@@ -225,7 +229,7 @@ pub(crate) unsafe fn apply_live_flair_to_match_cached(
     }
 
     let (boosted, sample) = unsafe {
-        scan::scan_and_apply_live_flair(match_ptr, cfg, levers_gen, excluded_player_ptrs)
+        scan::scan_and_apply_live_flair(match_ptr, cfg, levers_gen, excluded_player_ptrs, ext)
     };
     record_star_boost_log(source, boosted, sample, custom_logger);
     boosted
@@ -234,6 +238,7 @@ pub(crate) unsafe fn apply_live_flair_to_match_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::match_cache::layout::{ExtendedLayoutVersion, ScopedExtendedLayout};
     use fm27_tuner_core::StarFlairMode;
 
     fn make_player(
@@ -241,24 +246,26 @@ mod tests {
         gk_pos: u8,
         flair_signed: i8,
         ppm: u64,
-        ca: u16,
-        pa: u16,
-        rep: u16,
-        eff: i32,
-        rolled: i32,
+        (ca, pa, rep): (u16, u16, u16),
+        (eff, rolled): (i32, i32),
+        shift: usize,
     ) -> Vec<u8> {
         let mut p = vec![0u8; 0x2400];
         p[MP_GK_POS_OFFSET] = gk_pos;
         p[MP_FLAIR_SIGNED_OFFSET] = flair_signed as u8;
-        p[MP_PPM_OFFSET..MP_PPM_OFFSET + 8].copy_from_slice(&ppm.to_le_bytes());
-        p[MP_PA_OFFSET..MP_PA_OFFSET + 2].copy_from_slice(&pa.to_le_bytes());
-        p[MP_CURRENT_REP_OFFSET..MP_CURRENT_REP_OFFSET + 2].copy_from_slice(&rep.to_le_bytes());
-        p[MP_CA_OFFSET..MP_CA_OFFSET + 2].copy_from_slice(&ca.to_le_bytes());
-        p[MP_FLAIR_ROLLED_OFFSET..MP_FLAIR_ROLLED_OFFSET + 4].copy_from_slice(&rolled.to_le_bytes());
-        p[MP_EFF_FLAIR_OFFSET..MP_EFF_FLAIR_OFFSET + 4].copy_from_slice(&eff.to_le_bytes());
-        p[MP_LAST_REFRESH_TICK_OFFSET..MP_LAST_REFRESH_TICK_OFFSET + 4]
-            .copy_from_slice(&480i32.to_le_bytes());
-        p[MP_STATUS_OFFSET] = status;
+        // Build fixtures from the platform baseline, independent of the active layout table.
+        let mut put = |offset: usize, bytes: &[u8]| {
+            let start = offset - shift;
+            p[start..start + bytes.len()].copy_from_slice(bytes);
+        };
+        put(MP_PPM_OFFSET, &ppm.to_le_bytes());
+        put(MP_PA_OFFSET, &pa.to_le_bytes());
+        put(MP_CURRENT_REP_OFFSET, &rep.to_le_bytes());
+        put(MP_CA_OFFSET, &ca.to_le_bytes());
+        put(MP_FLAIR_ROLLED_OFFSET, &rolled.to_le_bytes());
+        put(MP_EFF_FLAIR_OFFSET, &eff.to_le_bytes());
+        put(MP_LAST_REFRESH_TICK_OFFSET, &480i32.to_le_bytes());
+        put(MP_STATUS_OFFSET, &[status]);
         p
     }
 
@@ -266,16 +273,61 @@ mod tests {
         i32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
     }
 
+    fn press_single_player(player: &mut [u8]) -> usize {
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
+        let mut team = vec![0u8; 0x800];
+        team[TEAM_COUNT_OFFSET] = 1;
+        let player_ptr = (player.as_mut_ptr() as usize).to_ne_bytes();
+        team[TEAM_PLAYERS_OFFSET..TEAM_PLAYERS_OFFSET + player_ptr.len()]
+            .copy_from_slice(&player_ptr);
+        let mut match_buf = vec![0u8; 0x15600];
+        match_buf[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4]
+            .copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        let team_ptr = (team.as_mut_ptr() as usize).to_ne_bytes();
+        match_buf[MATCH_HOME_TEAM_OFFSET..MATCH_HOME_TEAM_OFFSET + team_ptr.len()]
+            .copy_from_slice(&team_ptr);
+        unsafe {
+            apply_live_flair_to_match(match_buf.as_mut_ptr(), &cfg, MatchTickSource::Pressing, None)
+        }
+    }
+
+    #[test]
+    fn synthetic_match_pressing_boosts_stars_at_27_2_1_offsets_without_touching_27_2_0_slots() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Fm27_2_1);
+        let mut player = make_player(1, 1, 98, PPM_BIT_PMTT, (188, 192, 9200), (50, 52), 0x20);
+        player[MP_EFF_FLAIR_OFFSET..MP_EFF_FLAIR_OFFSET + 4].fill(0xA5);
+        player[MP_FLAIR_ROLLED_OFFSET..MP_FLAIR_ROLLED_OFFSET + 4].fill(0x5A);
+        let mut expected = player.clone();
+
+        assert_eq!(press_single_player(&mut player), 1);
+        let rolled = read_i32(&player, 0x1E48);
+        assert!((90..=91).contains(&rolled));
+        expected[0x2260..0x2264].copy_from_slice(&90i32.to_le_bytes());
+        expected[0x1E48..0x1E4C].copy_from_slice(&rolled.to_le_bytes());
+        assert_eq!(player, expected);
+    }
+
+    #[test]
+    fn unsupported_extended_layout_fails_closed_with_zero_writes() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Unsupported);
+        for shift in [0, 0x20] {
+            let mut player = make_player(1, 1, 98, PPM_BIT_PMTT, (188, 192, 9200), (50, 52), shift);
+            let before = player.clone();
+            assert_eq!(press_single_player(&mut player), 0);
+            assert_eq!(player, before);
+        }
+    }
+
     #[test]
     fn synthetic_match_pressing_boosts_tiered_stars_and_commentary_is_idempotent_noop() {
         let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
 
-        let mut p_t3 = make_player(1, 1, 98, PPM_BIT_PMTT, 188, 192, 9200, 50, 52);
-        let mut p_t2 = make_player(4, 1, 88, PPM_BIT_PMTT, 162, 175, 7600, 50, 40);
-        let mut p_t1 = make_player(7, 1, 80, 0, 148, 160, 6800, 38, 30);
-        let mut p_gk = make_player(1, 20, 98, PPM_BIT_PMTT, 190, 195, 9200, 50, 45);
-        let mut p_bench = make_player(2, 1, 98, PPM_BIT_PMTT, 188, 192, 9200, 50, 45);
-        let mut p_avg = make_player(1, 1, 50, 0, 110, 120, 4500, 26, 20);
+        let mut p_t3 = make_player(1, 1, 98, PPM_BIT_PMTT, (188, 192, 9200), (50, 52), 0);
+        let mut p_t2 = make_player(4, 1, 88, PPM_BIT_PMTT, (162, 175, 7600), (50, 40), 0);
+        let mut p_t1 = make_player(7, 1, 80, 0, (148, 160, 6800), (38, 30), 0);
+        let mut p_gk = make_player(1, 20, 98, PPM_BIT_PMTT, (190, 195, 9200), (50, 45), 0);
+        let mut p_bench = make_player(2, 1, 98, PPM_BIT_PMTT, (188, 192, 9200), (50, 45), 0);
+        let mut p_avg = make_player(1, 1, 50, 0, (110, 120, 4500), (26, 20), 0);
 
         let mut home_team = vec![0u8; 0x800];
         let ptrs: [usize; 6] = [

@@ -193,6 +193,27 @@ pub unsafe extern "C" fn fm27_panel_install_hero_config() -> i32 {
     res.unwrap_or(-1)
 }
 
+/// Gate `!ext_supported` on `hooks.0` (vtable[20] installed) to avoid a false pause toast:
+/// `started` can be true while `EXTENDED_LAYOUT` is still `Unsupported` during `install_hooks`.
+/// Load `hook::hooks_installed()` (Acquire) strictly before `extended_layout_supported()`
+/// (Acquire): `lib.rs` publishes `set_extended_layout` (Release) before `install_builder`
+/// stores `ORIG_VTABLE20` (Release).
+pub(crate) fn snapshot_for_panel(
+    started: bool,
+    start_code: i32,
+    hook_disabled: bool,
+    hooks: (bool, bool, bool),
+    ext_supported: bool,
+) -> HookRuntimeSnapshot {
+    HookRuntimeSnapshot {
+        api_version: PANEL_API_VERSION,
+        started,
+        start_code,
+        disabled: hook_disabled || (hooks.0 && !ext_supported),
+        hooks,
+    }
+}
+
 /// Returns a JSON snapshot of hook startup/disabled status, installed vtables, loaded Hero count,
 /// stale-invalid flag, and read-only Star Boost / scope summary. Caller must free with
 /// [`fm27_panel_free_string`].
@@ -200,13 +221,15 @@ pub unsafe extern "C" fn fm27_panel_install_hero_config() -> i32 {
 pub unsafe extern "C" fn fm27_panel_hook_state(lang_code: u8) -> *mut c_char {
     run_json_call("hook_state", move || {
         let lang = lang_from_u8(lang_code);
-        let rt = HookRuntimeSnapshot {
-            api_version: PANEL_API_VERSION,
-            started: crate::is_hook_started(),
-            start_code: crate::hook_start_status(),
-            disabled: hook::is_disabled(),
-            hooks: hook::hooks_installed(),
-        };
+        let hooks = hook::hooks_installed();
+        let ext_supported = crate::match_cache::layout::extended_layout_supported();
+        let rt = snapshot_for_panel(
+            crate::is_hook_started(),
+            crate::hook_start_status(),
+            hook::is_disabled(),
+            hooks,
+            ext_supported,
+        );
         let hero_status = hook::hot_hero_config().map(HotHeroConfig::status);
         let levers = hook::active_levers_config();
         ops::hook_state_for(rt, hero_status.as_ref(), levers.as_deref(), lang)

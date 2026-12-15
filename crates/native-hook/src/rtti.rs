@@ -12,6 +12,7 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use crate::logger;
+use crate::match_cache::layout::{ExtendedLayoutProbe, ExtendedLayoutVersion};
 #[cfg(windows)]
 use crate::win32;
 
@@ -82,6 +83,127 @@ pub fn validate_vtable1_prologue(bytes: &[u8; VTABLE1_PROLOGUE_LEN]) -> Option<u
         return None;
     }
     Some(disp)
+}
+
+pub const VT20_LAYOUT_PROBE_MAX_LEN: usize = 0x5000;
+
+// Each fixed instruction sequence ends immediately before one little-endian disp32.
+// Match the whole region before counting it, including overlapping candidates.
+fn unique_vt20_region<const N: usize>(
+    code: &[u8],
+    parts: [&[u8]; N],
+    missing: &'static str,
+    ambiguous: &'static str,
+) -> Result<[u32; N], &'static str> {
+    let len = parts.iter().map(|part| part.len() + 4).sum();
+    let mut matches = code.windows(len).filter_map(|mut window| {
+        let mut displacements = [0; N];
+        for (&part, disp) in parts.iter().zip(&mut displacements) {
+            let (bytes, rest) = window.strip_prefix(part)?.split_first_chunk::<4>()?;
+            *disp = u32::from_le_bytes(*bytes);
+            window = rest;
+        }
+        Some(displacements)
+    });
+    let first = matches.next().ok_or(missing)?;
+    if matches.next().is_some() {
+        return Err(ambiguous);
+    }
+    Ok(first)
+}
+
+// call [rax + slot]; mov [r12 + disp32], ax, including the preceding vptr/this loads.
+const fn vt20_write(slot: u8) -> [u8; 14] {
+    [
+        0x49, 0x8B, 0x07, 0x4C, 0x89, 0xF9, 0xFF, 0x50, slot, 0x66, 0x41, 0x89, 0x84, 0x24,
+    ]
+}
+
+fn vt20_playing_data_offsets(code: &[u8]) -> Result<[u32; 4], &'static str> {
+    const A_HEAD: &[u8; 24] = &[
+        0x66, 0x41, 0x0F, 0x11, 0x84, 0x24, 0xA0, 0x01, 0x00, 0x00, 0x49, 0x8B, 0x07, 0x4C,
+        0x89, 0xF9, 0xFF, 0x50, 0x38, 0x66, 0x41, 0x89, 0x84, 0x24,
+    ];
+    const A_M1: [u8; 14] = vt20_write(0x30);
+    const A_M2: [u8; 14] = vt20_write(0x28);
+    const A_M3: [u8; 14] = vt20_write(0x08);
+    const B_HEAD: [u8; 14] = vt20_write(0x20);
+    const B_M1: &[u8; 4] = &[0x41, 0x8B, 0x8C, 0x24];
+    const B_M2: &[u8; 11] = &[
+        0x66, 0x39, 0xC8, 0x0F, 0x4D, 0xC1, 0x66, 0x41, 0x89, 0x84, 0x24,
+    ];
+    const C_HEAD: &[u8; 16] = &[
+        0x49, 0x8B, 0x06, 0x4C, 0x89, 0xF1, 0xFF, 0x90, 0xC0, 0x04, 0x00, 0x00, 0x49, 0x89,
+        0x84, 0x24,
+    ];
+    const CLAMP_ERROR: &str = "missing/ambiguous vt[20] PA/CA clamp signature";
+
+    let [_, rep, _, ca] = unique_vt20_region(
+        code,
+        [A_HEAD, &A_M1, &A_M2, &A_M3],
+        "missing vt[20] Rep/CA signature",
+        "ambiguous vt[20] Rep/CA signature",
+    )?;
+    let [pa, ca1, ca2] =
+        unique_vt20_region(code, [&B_HEAD, B_M1, B_M2], CLAMP_ERROR, CLAMP_ERROR)?;
+    if ca1 != ca2 || ca1 != ca {
+        return Err("vt[20] CA offset mismatch between initial write and clamp");
+    }
+    let [ppm] = unique_vt20_region(
+        code,
+        [C_HEAD],
+        "missing vt[20] PPM signature",
+        "ambiguous vt[20] PPM signature",
+    )?;
+    Ok([ppm, pa, rep, ca])
+}
+
+fn unsupported_layout(detail: &'static str) -> ExtendedLayoutProbe {
+    ExtendedLayoutProbe {
+        version: ExtendedLayoutVersion::Unsupported,
+        detail,
+    }
+}
+
+/// Identify a Windows playing_data layout from the original builder code, without
+/// assuming a particular PE base, instruction position, or order of the three regions.
+pub fn parse_windows_vt20_extended_layout(code: &[u8]) -> ExtendedLayoutProbe {
+    match vt20_playing_data_offsets(code) {
+        Ok([0xE88, 0xF4C, 0xF66, 0xF68]) => ExtendedLayoutProbe {
+            version: ExtendedLayoutVersion::Fm27_2_0,
+            detail: "matched FM27 27.2.0 playing_data offsets (CA=+0xf68, PA=+0xf4c, Rep=+0xf66, PPM=+0xe88)",
+        },
+        Ok([0xE68, 0xF2C, 0xF46, 0xF48]) => ExtendedLayoutProbe {
+            version: ExtendedLayoutVersion::Fm27_2_1,
+            detail: "matched FM27 27.2.1 playing_data offsets (CA=+0xf48, PA=+0xf2c, Rep=+0xf46, PPM=+0xe68)",
+        },
+        Ok(_) => {
+            unsupported_layout("vt[20] playing_data offsets do not match any verified FM27 layout")
+        }
+        Err(detail) => unsupported_layout(detail),
+    }
+}
+
+/// Probe only the contiguous readable prefix of the original builder function.
+///
+/// # Safety
+/// For addresses at or above 0x10000 the caller must ensure the readable prefix
+/// belongs to one live mapping and remains readable and unmodified during the scan.
+#[cfg(windows)]
+pub unsafe fn probe_windows_extended_layout(orig_fn_addr: usize) -> ExtendedLayoutProbe {
+    if orig_fn_addr < 0x10000 {
+        return unsupported_layout("invalid vt[20] function address");
+    }
+    let ranges = win32::collect_readable_subranges(orig_fn_addr, VT20_LAYOUT_PROBE_MAX_LEN);
+    let Some(&(start, len)) = ranges.first() else {
+        return unsupported_layout("unreadable vt[20] function");
+    };
+    if start != orig_fn_addr || len < 128 {
+        return unsupported_layout("missing or truncated readable vt[20] prefix");
+    }
+    // SAFETY: VirtualQuery bounded this prefix; the caller keeps the mapping stable.
+    let code = unsafe { std::slice::from_raw_parts(orig_fn_addr as *const u8, len) };
+    parse_windows_vt20_extended_layout(code)
 }
 
 /// Polling parameters: up to 6000 × 50ms = 5 minutes waiting for `game_plugin.dll`.
@@ -1321,6 +1443,118 @@ mod tests {
         write_usize(img, 0x2208, base + 0x2800);
         let err0 = unsafe { locate_match_playing_data_vtables_in_image(base, |_| true) };
         assert!(err0.is_err(), "vt[0] pointing outside exec section must fail");
+    }
+}
+
+#[cfg(test)]
+mod extended_layout_tests {
+    use super::*;
+    use ExtendedLayoutVersion::{Fm27_2_0, Fm27_2_1, Unsupported};
+
+    fn synthetic_regions(shift: u32) -> [Vec<u8>; 3] {
+        let mut a = vec![0x66, 0x41, 0x0F, 0x11, 0x84, 0x24, 0xA0, 1, 0, 0];
+        for (slot, displacement) in [
+            (0x38, 0xABCD_1234),
+            (0x30, 0xF66 - shift),
+            (0x28, 0x1234_ABCD),
+            (0x08, 0xF68 - shift),
+        ] {
+            a.extend([0x49, 0x8B, 7, 0x4C, 0x89, 0xF9, 0xFF, 0x50, slot]);
+            a.extend([0x66, 0x41, 0x89, 0x84, 0x24]);
+            a.extend(displacement.to_le_bytes());
+        }
+        let mut b = vec![
+            0x49, 0x8B, 7, 0x4C, 0x89, 0xF9, 0xFF, 0x50, 0x20, 0x66, 0x41, 0x89, 0x84, 0x24,
+        ];
+        b.extend((0xF4C - shift).to_le_bytes());
+        b.extend([0x41, 0x8B, 0x8C, 0x24]);
+        b.extend((0xF68 - shift).to_le_bytes());
+        b.extend([0x66, 0x39, 0xC8, 0x0F, 0x4D, 0xC1, 0x66, 0x41, 0x89, 0x84, 0x24]);
+        b.extend((0xF68 - shift).to_le_bytes());
+        let mut c = vec![
+            0x49, 0x8B, 6, 0x4C, 0x89, 0xF1, 0xFF, 0x90, 0xC0, 4, 0, 0, 0x49, 0x89, 0x84, 0x24,
+        ];
+        c.extend((0xE88 - shift).to_le_bytes());
+        [a, b, c]
+    }
+
+    #[test]
+    fn vt20_matches_only_verified_profiles_even_with_padding() {
+        for (shift, expected) in [(0, Fm27_2_0), (0x20, Fm27_2_1), (0x40, Unsupported)] {
+            let [a, b, c] = synthetic_regions(shift);
+            let code = [vec![0x90; 31], a, vec![0x90; 75], b, vec![0x90; 51], c].concat();
+            assert_eq!(parse_windows_vt20_extended_layout(&code).version, expected);
+        }
+    }
+
+    #[test]
+    fn vt20_rejects_mixed_profiles_and_disagreeing_ca_operands() {
+        for (index, shifted) in synthetic_regions(0x20).into_iter().enumerate() {
+            let mut regions = synthetic_regions(0);
+            regions[index] = shifted;
+            let probe = parse_windows_vt20_extended_layout(&regions.concat());
+            assert_eq!(probe.version, Unsupported);
+        }
+        for (region, at) in [(0, 78), (1, 22), (1, 37)] {
+            let mut regions = synthetic_regions(0);
+            regions[region][at] ^= 1;
+            let probe = parse_windows_vt20_extended_layout(&regions.concat());
+            assert_eq!(probe.version, Unsupported);
+            assert_eq!(
+                probe.detail,
+                "vt[20] CA offset mismatch between initial write and clamp"
+            );
+        }
+    }
+
+    #[test]
+    fn vt20_requires_exactly_one_complete_match_per_region() {
+        let regions = synthetic_regions(0x20);
+        for (index, region) in regions.iter().enumerate() {
+            let mut missing = regions.clone();
+            missing[index].clear();
+            let probe = parse_windows_vt20_extended_layout(&missing.concat());
+            assert_eq!(probe.version, Unsupported);
+            let mut duplicate = regions.concat();
+            duplicate.extend_from_slice(region);
+            let probe = parse_windows_vt20_extended_layout(&duplicate);
+            assert_eq!(probe.version, Unsupported);
+        }
+        let code = regions.concat();
+        for end in 0..code.len() {
+            let probe = parse_windows_vt20_extended_layout(&code[..end]);
+            assert_eq!(probe.version, Unsupported, "truncated at byte {end}");
+        }
+    }
+
+    #[test]
+    fn vt20_checks_every_fixed_byte_and_profile_operand() {
+        let code = synthetic_regions(0).concat();
+        for i in 0..code.len() {
+            let mut changed = code.clone();
+            changed[i] ^= 1;
+            // Only the unrelated writes at slots 0x38 and 0x28 have wildcard operands.
+            let expected = if matches!(i, 24..=27 | 60..=63) {
+                Fm27_2_0
+            } else {
+                Unsupported
+            };
+            let probe = parse_windows_vt20_extended_layout(&changed);
+            assert_eq!(probe.version, expected, "byte {i}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vt20_probes_readable_memory_and_rejects_low_addresses() {
+        let mut code = synthetic_regions(0x20).concat();
+        code.resize(VT20_LAYOUT_PROBE_MAX_LEN, 0x90);
+        // SAFETY: the entire probe window stays allocated and immutable during the call.
+        let probe = unsafe { probe_windows_extended_layout(code.as_ptr() as usize) };
+        assert_eq!(probe.version, Fm27_2_1);
+        // SAFETY: the low address is rejected without a memory access.
+        let invalid = unsafe { probe_windows_extended_layout(0xFFFF) };
+        assert_eq!(invalid.version, Unsupported);
     }
 }
 

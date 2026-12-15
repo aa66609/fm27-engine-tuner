@@ -652,13 +652,16 @@ pub unsafe fn apply_vtable20_post_call_with_sink(
         role_isolation::bump_role_mbi_epoch();
     }
 
+    let ext_supported = crate::match_cache::layout::extended_layout_supported();
+    let star_active = ext_supported && cfg.star_flair.is_enabled();
     let mut hero_query = Some(hero_mode_active);
     let mut hero_answer: Option<bool> = None;
     let mut hero_active = || {
-        *hero_answer.get_or_insert_with(|| hero_query.take().is_some_and(|query| query()))
+        ext_supported
+            && *hero_answer.get_or_insert_with(|| hero_query.take().is_some_and(|query| query()))
     };
 
-    if vtable20_is_passthrough(cfg, &mut hero_active) {
+    if cfg.active_channel_count() == 0 && !star_active && !hero_active() {
         unsafe {
             evict_unremapped_player_if_needed(playing_data, a3, a10, &sink);
         }
@@ -681,7 +684,7 @@ pub unsafe fn apply_vtable20_post_call_with_sink(
     };
 
     if let Some(total_skipped) = scope_skip_total
-        && !cfg.star_flair.is_enabled()
+        && !star_active
         && !hero_active()
     {
         unsafe {
@@ -734,7 +737,7 @@ pub unsafe fn apply_vtable20_post_call_with_sink(
         }
     };
 
-    if !state.disabled.load(Ordering::Acquire) && cfg.star_flair.is_enabled() {
+    if !state.disabled.load(Ordering::Acquire) && star_active {
         unsafe {
             let _ = star_gate::apply_prematch_star_gate_to_playing_data(
                 playing_data,
@@ -949,6 +952,9 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
 
 #[cfg(any(windows, target_os = "macos"))]
 fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
+    if !crate::match_cache::layout::extended_layout_supported() {
+        return;
+    }
     if !match_cache::ptr_plausible(match_ptr) {
         return;
     }
@@ -1706,7 +1712,7 @@ mod tests {
         MP_GK_POS_OFFSET, MP_LAST_REFRESH_TICK_OFFSET, MP_PA_OFFSET, MP_PPM_OFFSET,
         MP_STATUS_OFFSET, TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET,
     };
-    use crate::hero_runtime::{
+    use crate::match_cache::layout::{
         MATCH_CLOCK_OFFSET, MATCH_TICK_OFFSET, MP_DRIB_ROLLED_OFFSET, MP_FT_ROLLED_OFFSET,
         MP_SALT_OFFSET, MP_UID_OFFSET,
     };
@@ -2390,6 +2396,54 @@ mod tests {
         let mut vanilla = [0u8; ATTR_BLOCK_LEN];
         vanilla.copy_from_slice(&mp[block_off..block_off + ATTR_BLOCK_LEN]);
         (mp, vanilla)
+    }
+
+    #[test]
+    fn unsupported_layout_keeps_channel_remap_and_option_c_but_skips_star_and_hero() {
+        use crate::match_cache::layout::{ExtendedLayoutVersion, ScopedExtendedLayout};
+
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Unsupported);
+        let st = TestVt20State::new();
+        let reg = role_isolation::SnapshotRegistry::new();
+        let uid = 2_000_810_003;
+        let (mut mp, vanilla) = make_full_mp_with_uid(uid, 84, 32);
+        const PD: usize = 0x2E0;
+        for off in [0xE68, 0xE88] {
+            mp[PD + off..PD + off + 8].fill(0xA5);
+        }
+        let mut expected = mp.clone();
+        let run = |mp: &mut [u8], cfg: &LeverConfig| unsafe {
+            apply_vtable20_post_call_with_sink(
+                mp.as_mut_ptr().add(PD),
+                mp.as_ptr().add(0x10) as usize,
+                0,
+                || panic!("unexpected watched getter query"),
+                cfg,
+                || panic!("unsupported layout queried Hero Mode"),
+                |_| panic!("unsupported layout queried Hero UID"),
+                &st.view(),
+                SnapshotSink::Local(&reg),
+                None,
+            )
+        };
+        let cfg = LeverConfig::parse_strict(
+            "scope all\nremap 22 0.5 40.0 1 100\nstar_flair_mode vanilla_cap\n",
+        )
+        .unwrap();
+        assert_eq!(run(&mut mp, &cfg), Some(ProcessOutcome::Remapped { total_players: 1 }));
+        expected[PD + ATTR_BLOCK_OFFSET + 22] = 56;
+        assert_eq!(mp, expected, "only the remapped byte may change");
+        let mut live = vanilla;
+        live[22] = 56;
+        assert_eq!(reg.lookup(uid, &live), Some(vanilla));
+
+        // An invalid block would trip the latch if the Star-only call reached the guard.
+        let star_only = LeverConfig::parse_strict("star_flair_mode vanilla_cap\n").unwrap();
+        mp[PD + ATTR_BLOCK_OFFSET] = 0xFF;
+        let before = mp.clone();
+        assert_eq!(run(&mut mp, &star_only), Some(ProcessOutcome::NoActiveRules));
+        assert_eq!(mp, before);
+        assert!(!st.disabled.load(Ordering::Acquire));
     }
 
     #[test]

@@ -61,6 +61,51 @@ pub struct MacosImage {
     tables: [Vec<Primary>; NAMES.len()],
 }
 
+/// Both `27.2.0+` and `27.2.1+` (delta `-0x20`) are verified on macOS ARM64 and x86_64.
+/// Unreadable ranges, ambiguous markers and unrecognized builds such as `27.2.2+`
+/// fail closed to `Unsupported`.
+pub fn probe_macos_extended_layout(
+    img: &MacosImage,
+) -> crate::match_cache::layout::ExtendedLayoutProbe {
+    use crate::match_cache::layout::{ExtendedLayoutProbe, ExtendedLayoutVersion};
+
+    let unknown = ExtendedLayoutProbe {
+        version: ExtendedLayoutVersion::Unsupported,
+        detail: "unrecognized macOS FM27 build version; failing closed",
+    };
+    let mut has_27_2_0 = false;
+    let mut has_27_2_1 = false;
+    for range in &img.image.names {
+        let Some(bytes) = img.image.bytes(range.start, range.len()) else {
+            // An unreadable range could hide a conflicting version marker.
+            return unknown;
+        };
+        for marker in bytes.windows(b"27.2.0+".len()) {
+            match marker {
+                b"27.2.0+" => has_27_2_0 = true,
+                b"27.2.1+" => has_27_2_1 = true,
+                _ => (),
+            }
+        }
+    }
+    match (has_27_2_0, has_27_2_1) {
+        (true, false) => ExtendedLayoutProbe {
+            version: ExtendedLayoutVersion::Fm27_2_0,
+            detail: "matched macOS FM27 27.2.0+ build signature",
+        },
+        (false, true) => ExtendedLayoutProbe {
+            version: ExtendedLayoutVersion::Fm27_2_1,
+            detail: "matched macOS FM27 27.2.1+ build signature (delta=-0x20)",
+        },
+        (true, true) => ExtendedLayoutProbe {
+            version: ExtendedLayoutVersion::Unsupported,
+            detail:
+                "ambiguous macOS FM27 build signatures (both 27.2.0+ and 27.2.1+); failing closed",
+        },
+        (false, false) => unknown,
+    }
+}
+
 fn find_names(image: &Image) -> Result<Vec<(usize, usize)>, String> {
     let mut found = Vec::new();
     for range in &image.names {

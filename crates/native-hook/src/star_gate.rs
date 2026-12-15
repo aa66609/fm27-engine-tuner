@@ -31,7 +31,7 @@ pub const ATTR_IDX_GK_POS: usize = STAR_ATTR_IDX_GK_POS;
 pub const ATTR_IDX_TECHNIQUE: usize = STAR_ATTR_IDX_TECHNIQUE;
 pub const ATTR_IDX_FLAIR: usize = STAR_ATTR_IDX_FLAIR;
 
-/// Verified extended offsets inside `playing_data` (`MATCH_PLAYER + 0x2E0`).
+/// FM27 27.2.0 baseline offsets inside `playing_data`; live access uses the active layout.
 pub const PPM_BITMASK_OFFSET: usize = 0xE88;
 pub const PA_OFFSET: usize = 0xF4C;
 pub const CURRENT_REPUTATION_OFFSET: usize = 0xF66;
@@ -107,6 +107,9 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
     cfg: &StarFlairConfig,
     custom_logger: Option<&Logger>,
 ) -> (StarTier, bool) {
+    let Some(ext) = crate::match_cache::layout::active_extended_offsets() else {
+        return (StarTier::None, false);
+    };
     if !cfg.is_enabled() || playing_data.is_null() || (playing_data as usize) < 0x10000 {
         return (StarTier::None, false);
     }
@@ -114,13 +117,13 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
         return (StarTier::None, false);
     }
 
-    let pa_ptr = unsafe { playing_data.add(PA_OFFSET) };
-    let rep_ptr = unsafe { playing_data.add(CURRENT_REPUTATION_OFFSET) };
-    let ca_ptr = unsafe { playing_data.add(CA_OFFSET) };
+    let pa_ptr = unsafe { playing_data.add(ext.pd_pa) };
+    let rep_ptr = unsafe { playing_data.add(ext.pd_current_rep) };
+    let ca_ptr = unsafe { playing_data.add(ext.pd_ca) };
 
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let meta_span = CA_OFFSET + std::mem::size_of::<u16>() - PA_OFFSET;
+        let meta_span = ext.pd_ca + std::mem::size_of::<u16>() - ext.pd_pa;
         if !memory::is_range_readable(pa_ptr as usize, meta_span) {
             return (StarTier::None, false);
         }
@@ -145,7 +148,7 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
     }
 
     let flair_ptr = unsafe { playing_data.add(ATTR_BLOCK_OFFSET + ATTR_IDX_FLAIR) };
-    let ppm_ptr = unsafe { playing_data.add(PPM_BITMASK_OFFSET) };
+    let ppm_ptr = unsafe { playing_data.add(ext.pd_ppm) };
 
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -168,7 +171,7 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
             std::ptr::write_unaligned(ppm_ptr as *mut u64, ppm);
         }
         let total = STAR_PLAYERS_GATED.fetch_add(1, Ordering::Relaxed) + 1;
-        if total == 1 || total % 24 == 0 {
+        if total == 1 || total.is_multiple_of(24) {
             let msg = format!(
                 "Pre-match Star Gate applied ({total} total): tier={} mode={} CA={ca} PA={pa} CurRep={current_rep} liveFlair={live_flair} ppm={ppm:#x}",
                 tier.as_str(),
@@ -188,6 +191,7 @@ pub unsafe fn apply_prematch_star_gate_to_playing_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::match_cache::layout::{ExtendedLayoutVersion, ScopedExtendedLayout};
     use fm27_tuner_core::{PPM_BIT_PMOK, PPM_BIT_PMOO, PPM_BIT_PMTT, StarFlairMode};
 
     fn outfield_block(flair_raw: u8, tech_raw: u8) -> [u8; ATTR_BLOCK_LEN] {
@@ -255,6 +259,52 @@ mod tests {
         assert!(mutated);
         assert_eq!(live_flair, 98);
         assert_eq!(ppm, PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO);
+    }
+
+    #[test]
+    fn star_gate_applies_at_27_2_1_shifted_offsets_without_touching_27_2_0_slots() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Fm27_2_1);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
+        let vanilla = outfield_block(92, 90);
+        // Leave every 27.2.0 metadata slot filled with the sentinel.
+        let mut pd = vec![0xA5; 0x1000];
+        pd[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].copy_from_slice(&vanilla);
+        pd[0xE68..0xE70].copy_from_slice(&1u64.to_le_bytes());
+        pd[0xF2C..0xF2E].copy_from_slice(&190u16.to_le_bytes());
+        pd[0xF46..0xF48].copy_from_slice(&8800u16.to_le_bytes());
+        pd[0xF48..0xF4A].copy_from_slice(&182u16.to_le_bytes());
+
+        let mut expected = pd.clone();
+        expected[0x1C9] = 98;
+        let ppm = 1 | PPM_BIT_PMTT | PPM_BIT_PMOK | PPM_BIT_PMOO;
+        expected[0xE68..0xE70].copy_from_slice(&ppm.to_le_bytes());
+        let result = unsafe {
+            apply_prematch_star_gate_to_playing_data(pd.as_mut_ptr(), &vanilla, &cfg, None)
+        };
+        assert_eq!(result, (StarTier::T3, true));
+        assert_eq!(pd, expected);
+    }
+
+    #[test]
+    fn star_gate_fails_closed_when_extended_layout_is_unsupported() {
+        let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Unsupported);
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
+        let vanilla = outfield_block(92, 90);
+        let mut pd = vec![0u8; 0x1000];
+        pd[ATTR_BLOCK_OFFSET..ATTR_BLOCK_OFFSET + ATTR_BLOCK_LEN].copy_from_slice(&vanilla);
+        // Either supported layout would grant a boost if used as a fallback.
+        for shift in [0, 0x20] {
+            pd[PA_OFFSET - shift..PA_OFFSET - shift + 2].copy_from_slice(&190u16.to_le_bytes());
+            pd[CURRENT_REPUTATION_OFFSET - shift..CURRENT_REPUTATION_OFFSET - shift + 2]
+                .copy_from_slice(&8800u16.to_le_bytes());
+            pd[CA_OFFSET - shift..CA_OFFSET - shift + 2].copy_from_slice(&182u16.to_le_bytes());
+        }
+        let before = pd.clone();
+        let result = unsafe {
+            apply_prematch_star_gate_to_playing_data(pd.as_mut_ptr(), &vanilla, &cfg, None)
+        };
+        assert_eq!(result, (StarTier::None, false));
+        assert_eq!(pd, before);
     }
 
     #[test]

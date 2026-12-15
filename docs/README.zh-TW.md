@@ -2,7 +2,7 @@
 
 [English](../README.md) · **繁體中文** · [簡體中文](README.zh-CN.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FM27 Engine Tuner 是為 Football Manager 27（**FM 27.2.0+**）設計的比賽引擎調校工作台與 BepInEx 6 外掛套件，支援 **Windows x64** 與 **macOS（Apple Silicon，v2.3+）**。它解決原版 FM27 過度壓扁技術與精神屬性的問題，提供三檔**明星加成**、指定球員**英雄模式**、引擎級 **AI 角色隔離（89 項角色）**，並在 v2.3 加入 **3D 1vN 分歧沙盒**、**5,949 筆官方動作庫**與選配 SHA-256 保護的 `sianim` 動作檔補丁。改動皆可免重開遊戲熱重載生效，且絕不觸碰存檔。
+FM27 Engine Tuner 是為 Football Manager 27 設計的比賽引擎調校工作台與 BepInEx 6 外掛套件。外掛在 **Windows x64** 與 **macOS（Apple Silicon，v2.3+）** 上皆完整支援 **FM 27.2.0 / 27.2.1**，並會在執行時自動偵測記憶體配置。若日後的遊戲更新採用外掛無法辨識的記憶體配置，屬性曲線與 AI 角色隔離仍會生效，但明星加成與英雄模式會暫停，以免記憶體資料受損。它解決原版 FM27 過度壓扁技術與精神屬性的問題，提供三檔**明星加成**、指定球員**英雄模式**、引擎級 **AI 角色隔離（89 項角色）**，並在 v2.3 加入 **3D 1vN 分歧沙盒**、**5,949 筆官方動作庫**與選配 SHA-256 保護的 `sianim` 動作檔補丁。改動皆可免重開遊戲熱重載生效，且絕不觸碰存檔。
 
 ![FM27 Engine Tuner v2.3.0 系統總覽](../assets/docs/v23-system-overview.gif)
 *v2.3.0 淺色主題完整巡覽（並於沙盒片段示範即時切換 **淺色 ↔ 深色**）：**屬性**（`Ctrl+1`）→ **明星**（`Ctrl+2`）→ **英雄**（`Ctrl+3`）→ **1vN 3D 沙盒**（`Ctrl+4`）→ **官方動作庫**（`Ctrl+5`）。*
@@ -34,7 +34,7 @@ FM27 Engine Tuner 是為 Football Manager 27（**FM 27.2.0+**）設計的比賽�
 *唯讀瀏覽**官方動作庫**檢視 `#5098 外星人羅納爾多鐘擺過人 (03A)` 觸球瞬間（`F71`），右側顯示觸球時間軸、球體運動學（`slot[91]`）與解封卡片，底部底片列篩出全部 7 個可解封隱藏動作。*
 
 - **5,949 個官方動作唯讀檢視**：無修改解析本機 `shared/data/sianim/`（`pack.cat`＋男／女／裁判步態庫＋86 骨骨架），內建五語招式詞典與繁簡模糊搜尋、10 大分類、浮動工作室（`H` 收合面板）／劇院（`T`）、鏡像與根位移軌跡、點擊跳幀的觸球時間軸，以及一鍵「**到沙盒實測 →**」。
-- **選配動作檔補丁（限 FM27 `27.2.0+2531741` Windows）**：
+- **選配動作檔補丁（限 FM27 `27.2.0+2531741 / 27.2.1+2536568` Windows）**：兩版的 `sianim` 檔案（含 `pack.cat`）SHA-256 雜湊值均相同。
   - **動作匹配權重（`kick_skill_{basic,flair,rare}.json`）**：將 `fallback_cost_threshold` 從原版 `150` 調至 `9999`，避免 16-D 嚴苛降級吃掉稀有花式，並內建**權重正規化悖論**自動警示。
   - **7 個官方隱藏動作解封（`pack.cat`）**：精準修補 `slot[88]` 解封原版標記為 `0:NONE` 的官方動作（`#5098`/`#5099` 外星人羅納爾多鐘擺過人、`#5170`/`#5171` 站姿反踩單車、`#5130` 連續多觸長花式盤帶 `Mode B`/`Mode A`、`#4716` 花式控球直塞傳球、`#5253` 雙腳剪刀飛鏟）。
   - **安全鎖與永不覆蓋備份**：瀏覽絕不寫入遊戲檔；一般部署時「**同時套用遊戲動作檔補丁**」永遠預設不勾選；啟用明星／英雄或進沙盒時的推薦視窗可選「暫不開啟」、「僅在調校台／沙盒啟用」或「立即套用至 FM27」（需先關遊戲）。寫入前強制驗證 **SHA-256 指紋**，首次自動建立永不覆蓋的原版備份（`backups\sianim-vanilla\`），隨時可透過 4 秒二段確認**還原原版 sianim**（匯出 Mod ZIP 亦附 PowerShell 套用／還原腳本）。macOS 受 Apple 程式碼簽章保護，僅提供唯讀瀏覽。
@@ -161,24 +161,25 @@ flowchart LR
 需先在 `<FM27_GAME_DIR>` 安裝 **BepInEx 6 (IL2CPP x64)**。
 
 1. **桌面工作台（推薦）**：開啟 **`fm27-engine-tuner.exe`**，選好預設或微調屬性／明星／沙盒／動作庫後按「**套用至 FM27**」（會自動掃描 `BepInEx\plugins\` 是否有 `realfootball_native.dll` 等衝突外掛）。一般部署保持「同時套用遊戲動作檔補丁」不勾選即可；若要套用動作補丁請先關閉 FM27 再勾選。首次安裝重開一次 FM27，之後改 `levers.cfg` 或 `heroes.cfg` 皆免重開熱重載。
-2. **獨立壓縮包**：將 **`FM27EngineTuner-v2.3.0-win64.zip`** 解壓至 `<FM27_GAME_DIR>`（檔案位於 `BepInEx\plugins\FM27EngineTuner\`）。含動作補丁的匯出 ZIP 另附 `sianim_patches\apply_sianim_patches.ps1`（支援 `-DryRun`）與 `revert_sianim_patches.ps1`。
+2. **獨立壓縮包**：將 **`FM27EngineTuner-v2.3.1-win64.zip`** 解壓至 `<FM27_GAME_DIR>`（檔案位於 `BepInEx\plugins\FM27EngineTuner\`）。含動作補丁的匯出 ZIP 另附 `sianim_patches\apply_sianim_patches.ps1`（支援 `-DryRun`）與 `revert_sianim_patches.ps1`。
 
 ### macOS（Apple Silicon，v2.3+）
 
 需先安裝 macOS 版 **BepInEx 6（IL2CPP，arm64）**；手動指定資料夾時請選**含有** `fm.app` 的目錄而非 `fm.app` 本身。
 
 1. **桌面工作台**：下載 `fm27-engine-tuner-macos-arm64`，在終端機執行 `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64`，選好預設按「**套用至 FM27**」。若遭 macOS 阻擋，請先比對 `SHA256SUMS-macos.txt` 確認無誤，再執行 `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`。
-2. **手動壓縮包**：將 `FM27EngineTuner-v2.3.0-macos-arm64.zip` 解壓至 `<FM27_GAME_DIR>/FM27-BepInEx/`（直接安裝 BepInEx 則解壓至 `<FM27_GAME_DIR>/`）。Mac 版動作庫與沙盒直接以唯讀讀取 `fm.app`，磁碟動作補丁與遊戲內英雄面板僅限 Windows。
+2. **手動壓縮包**：將 `FM27EngineTuner-v2.3.1-macos-arm64.zip` 解壓至 `<FM27_GAME_DIR>/FM27-BepInEx/`（直接安裝 BepInEx 則解壓至 `<FM27_GAME_DIR>/`）。Mac 版動作庫與沙盒直接以唯讀讀取 `fm.app`，磁碟動作補丁與遊戲內英雄面板僅限 Windows。
 
 ### 檢查 `FM27EngineTuner.log`
 
-進比賽後開啟外掛資料夾的 `FM27EngineTuner.log`，正常會見到 `Hook installed`、`In-match pressing hook installed` / `In-match commentary fallback hook installed`、`AI role isolation`、`Players remapped`（或 `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode` 與 `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`。
+進比賽後開啟外掛資料夾的 `FM27EngineTuner.log`，正常會見到 `Verified extended struct layout`（例如 `FM27 27.2.0` 或 `FM27 27.2.1`）、`Hook installed`、`In-match pressing hook installed` / `In-match commentary fallback hook installed`、`AI role isolation`、`Players remapped`（或 `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode` 與 `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`。
 
 | 日誌或狀況 | 意思與處理方式 |
 |---|---|
 | `Mod Off` *(0 active rules)* | `levers.cfg` 為空或不存在（不影響 `heroes.cfg`）。回工作台套用預設組，下一場即生效。 |
 | `Ignored invalid heroes.cfg` | `heroes.cfg` 語法或範圍錯誤：啟動時安全停用英雄模式、熱重載時保留先前有效名單，`levers.cfg` 不受影響。 |
 | `[ERROR]` 點名 `realfootball_native.dll` | 偵測到衝突的比賽引擎外掛同時載入，已自動停用避免雙重換算。移除衝突 DLL 後重開 FM27。 |
+| `Unrecognized extended struct layout` | 若新版 FM27 補丁改變擴充結構的欄位偏移量，`+0x1A0` 屬性曲線與 Option C AI 角色隔離仍會生效。為了安全，明星加成與英雄模式會暫停直到外掛更新；遊戲內 F1 英雄面板會顯示警告，但仍可編輯名單。 |
 | `Attribute block layout mismatch` / `Hook inactive` | 遊戲更新位移結構或 BepInEx 版本不符，已安全停止改寫避免閃退，請留意新版更新。 |
 | 英雄面板顯示**引擎外掛版本過舊** | 關閉 FM27，用新版工作台重新執行「套用至 FM27」更新被鎖定的 DLL 後重開遊戲。 |
 
@@ -199,8 +200,8 @@ flowchart LR
 - **macOS**：資料位於 `~/Library/Application Support/FM27EngineTuner/`、3D 快取位於 `~/Library/Caches/FM27EngineTuner/`、外掛位於 `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`（直接安裝則省略 `FM27-BepInEx/`）。
 - **從原始碼建置**：
   - 純原始碼測試（`ConfigOnly`）：`cargo test --workspace`
-  - **Windows x64**（Rust 1.88+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK 或 VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.0-win64.zip`、`dist/SHA256SUMS.txt`
-  - **macOS arm64**（Xcode＋Metal 工具鏈、Rust、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.0-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
+  - **Windows x64**（Rust 1.88+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK 或 VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.1-win64.zip`、`dist/SHA256SUMS.txt`
+  - **macOS arm64**（Xcode＋Metal 工具鏈、Rust、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.1-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
 
 ## 授權與免責聲明
 
