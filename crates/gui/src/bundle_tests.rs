@@ -281,6 +281,212 @@ fn all_four_exports_reject_reserved_targets_before_any_writes() {
     }
 }
 
+const REPLAY_FILES: [&str; 3] = [
+    "FM27EngineTuner.optc_cache.bin",
+    "FM27EngineTuner.optc_cache.bin.tmp",
+    "FM27EngineTuner.optc_cache.bin.lock",
+];
+
+fn seed_replay_cache(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    for name in REPLAY_FILES {
+        let path = dir.join(name);
+        fs::write(&path, name).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+    }
+}
+
+fn replay_snapshot(dir: &Path) -> [Option<(Vec<u8>, SystemTime)>; 3] {
+    REPLAY_FILES.map(|name| {
+        let path = dir.join(name);
+        path.try_exists().unwrap().then(|| {
+            (
+                fs::read(&path).unwrap(),
+                fs::metadata(path).unwrap().modified().unwrap(),
+            )
+        })
+    })
+}
+
+fn assert_cfg_protected(path: &Path, lang: Lang) {
+    let expected = text(DeployText::ProtectedTarget, lang);
+    for action in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
+        let err = export_selected_cfg(path, "cfg", lang, action).unwrap_err();
+        assert_eq!(err.0, expected, "{path:?}");
+    }
+    let err = crate::levers_file::publish_levers_protected(path, "cfg", lang).unwrap_err();
+    assert_eq!(err.to_string(), expected, "{path:?}");
+    let err = export_levers_to_path(path, "cfg").unwrap_err();
+    assert_eq!(err.to_string(), text(DeployText::ProtectedTarget, Lang::En));
+}
+
+fn assert_replay_protected(f: &Fixture, path: &Path, lang: Lang) {
+    assert_cfg_protected(path, lang);
+    let expected = text(DeployText::ProtectedTarget, lang);
+    let err = export_share_json(path, "{}", lang).unwrap_err();
+    assert_eq!(err.to_string(), expected, "{path:?}");
+    assert_eq!(f.export(path, lang).unwrap_err().to_string(), expected, "{path:?}");
+}
+
+#[test]
+fn replay_cache_exports_are_rejected_before_creating_directories_or_staging_files() {
+    let f = Fixture::new();
+    let dir = f.root.join("exports");
+    for present in [false, true] {
+        if present {
+            seed_replay_cache(&dir);
+        }
+        let before = replay_snapshot(&dir);
+        for (lang, term) in [
+            (Lang::ZhTw, "重播快取"),
+            (Lang::ZhCn, "回放缓存"),
+            (Lang::En, "replay cache"),
+            (Lang::Ko, "리플레이 캐시"),
+            (Lang::Ja, "リプレイキャッシュ"),
+        ] {
+            assert!(text(DeployText::ProtectedTarget, lang).contains(term));
+            for name in REPLAY_FILES {
+                let mixed = name.replace("optc_cache.bin", "OpTc_CaChE.BiN");
+                for path in [dir.join(name), dir.join(&mixed), dir.join("missing/..").join(name)] {
+                    assert_replay_protected(&f, &path, lang);
+                }
+            }
+        }
+        assert_eq!(replay_snapshot(&dir), before);
+        if present {
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), REPLAY_FILES.len());
+        } else {
+            assert!(!dir.try_exists().unwrap());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_replay_cache_aliases_are_protected() {
+    use crate::export_gate::{ExportKind, check_export_target};
+
+    let f = Fixture::new();
+    let dir = f.root.join("exports");
+    seed_replay_cache(&dir);
+    let before = replay_snapshot(&dir);
+    let verbatim = dir.canonicalize().unwrap();
+    for name in REPLAY_FILES {
+        for path in [dir.join(format!("{name}.")), dir.join(format!("{name}  ")), verbatim.join(name)] {
+            assert_replay_protected(&f, &path, Lang::En);
+        }
+        // Exercise UNC parsing without ever opening a network path.
+        for prefix in [r"\\server\share", r"\\?\UNC\SERVER\share"] {
+            let path = Path::new(prefix).join(name);
+            for kind in [ExportKind::Config, ExportKind::Share, ExportKind::Zip(None)] {
+                let err = check_export_target(&path, kind, Lang::En).unwrap_err();
+                assert_eq!(err.to_string(), text(DeployText::ProtectedTarget, Lang::En));
+            }
+        }
+    }
+    assert_eq!(replay_snapshot(&dir), before);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), REPLAY_FILES.len());
+}
+
+#[test]
+fn similar_bin_exports_succeed_but_cfg_helpers_still_protect_heroes_temp() {
+    let f = Fixture::new();
+    let path = f.root.join("FM27EngineTuner.optc_cache_copy.bin");
+    export_levers_to_path(&path, "cfg").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"cfg");
+    export_share_json(&path, "{}", Lang::En).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+    f.export(&path, Lang::En).unwrap();
+    let mut zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
+    assert!(zip.by_name(REL_LEVERS_CFG).is_ok());
+
+    let tmp = f.root.join("heroes.cfg.tmp");
+    fs::write(&tmp, b"editing").unwrap();
+    assert_cfg_protected(&f.root.join("heroes.txt"), Lang::En);
+    assert_eq!(fs::read(tmp).unwrap(), b"editing");
+}
+
+#[test]
+fn deploy_preserves_replay_cache_or_absence_and_zip_omits_runtime_files() {
+    for prefix in [
+        "",
+        #[cfg(target_os = "macos")]
+        "FM27-BepInEx",
+    ] {
+        let mut f = Fixture::new();
+        let base = f.game.join(prefix);
+        fs::create_dir_all(&base).unwrap();
+        f.heroes = heroes_path(&f.game);
+        let plugin = base.join(REL_LEVERS_CFG).parent().unwrap().to_path_buf();
+        assert_eq!(f.heroes.parent(), Some(plugin.as_path()));
+        for present in [false, true] {
+            if present {
+                seed_replay_cache(&plugin);
+                // A local mod source can also contain runtime files.
+                seed_replay_cache(f.root.join("source").join(REL_LEVERS_CFG).parent().unwrap());
+            }
+            let before = replay_snapshot(&plugin);
+            assert!(before.iter().all(|file| file.is_some() == present));
+            let cfg = LeverConfig::balanced().serialize();
+            let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
+            assert!(out.plugin_installed);
+            assert_eq!(out.plugin_dir, plugin);
+            assert_eq!(fs::read_to_string(plugin.join(FILE_LEVERS_CFG)).unwrap(), cfg);
+            assert_eq!(replay_snapshot(&plugin), before);
+
+            f.export(&f.out, Lang::En).unwrap();
+            let mut zip = f.archive();
+            assert!(zip.by_name(REL_LEVERS_CFG).is_ok());
+            for i in 0..zip.len() {
+                let entry = zip.by_index(i).unwrap();
+                let name = entry.name().to_ascii_lowercase();
+                for suffix in [".bin", ".bin.tmp", ".bin.lock"] {
+                    assert!(!name.ends_with(suffix), "{name}");
+                }
+            }
+            assert_eq!(replay_snapshot(&plugin), before);
+        }
+    }
+}
+
+#[test]
+fn config_commit_failure_rolls_back_dlls_without_touching_replay_cache() {
+    use crate::deploy_commit::{CommitFault, DeployTarget, DllRole, DllSpec, commit_coordinated_deploy};
+
+    let f = Fixture::new();
+    let plugin = f.heroes.parent().unwrap();
+    seed_replay_cache(plugin);
+    let before = replay_snapshot(plugin);
+    let cfg = plugin.join(FILE_LEVERS_CFG);
+    fs::write(&cfg, "# original\n").unwrap();
+    fs::write(plugin.join(FILE_NATIVE_DLL), b"old hook").unwrap();
+    let specs = [
+        DllSpec { file_name: FILE_NATIVE_DLL, bytes: b"new hook", role: DllRole::NativeHook },
+        DllSpec { file_name: FILE_CSHARP_DLL, bytes: b"new loader", role: DllRole::RequiredLoader },
+    ];
+    let target = DeployTarget {
+        dest_dir: plugin,
+        dest_cfg: &cfg,
+        native_hook_name: FILE_NATIVE_DLL,
+        cfg_text: "# replacement\n",
+        lang: Lang::En,
+    };
+    let err = commit_coordinated_deploy::<HookFeature>(
+        &target, Some(&specs), &[], |_| Vec::new(), CommitFault::CommitCfg,
+    )
+    .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "injected config commit failure");
+    assert_eq!(fs::read(cfg).unwrap(), b"# original\n");
+    assert_eq!(fs::read(plugin.join(FILE_NATIVE_DLL)).unwrap(), b"old hook");
+    assert!(!plugin.join(FILE_CSHARP_DLL).try_exists().unwrap());
+    assert_eq!(replay_snapshot(plugin), before);
+}
+
 #[test]
 fn zip_without_game_folder_rejects_plugin_components_but_exports_elsewhere() {
     let f = Fixture::new();

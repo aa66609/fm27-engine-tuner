@@ -27,8 +27,18 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 }
 
 fn reserved(path: &Path) -> bool {
-    matches!(path.file_name().and_then(|name| name.to_str()),
-        Some("heroes.cfg" | "heroes.cfg.tmp" | "heroes.cfg.bak" | "heroes.cfg.lock"))
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            "heroes.cfg"
+                | "heroes.cfg.tmp"
+                | "heroes.cfg.bak"
+                | "heroes.cfg.lock"
+                | "fm27enginetuner.optc_cache.bin"
+                | "fm27enginetuner.optc_cache.bin.tmp"
+                | "fm27enginetuner.optc_cache.bin.lock"
+        )
+    )
 }
 
 pub fn check_export_target(path: &Path, kind: ExportKind<'_>, lang: Lang) -> Result<()> {

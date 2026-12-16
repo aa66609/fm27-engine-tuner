@@ -106,6 +106,7 @@ pub unsafe extern "C" fn fm27_hook_start(
                 return HOOK_START_INVALID_OR_EMPTY_CONFIG;
             }
         };
+        let cache_path = cfg_path.with_file_name("FM27EngineTuner.optc_cache.bin");
         panel_api::remember_fallback_hero_path(&cfg_path);
 
         let (hot_cfg, summary) = match HotConfig::load_initial(cfg_path.clone()) {
@@ -166,7 +167,7 @@ pub unsafe extern "C" fn fm27_hook_start(
 
         let spawn_res = std::thread::Builder::new()
             .name("fm27-tuner-hook".to_string())
-            .spawn(worker_main);
+            .spawn(move || worker_main(cache_path));
 
         match spawn_res {
             Ok(_handle) => {
@@ -220,16 +221,21 @@ pub unsafe extern "C" fn fm27_hook_hero_boosts() -> u64 {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn worker_main() {
+fn worker_main(_cache_path: PathBuf) {
     logger::error("fm27_engine_hook supports Windows x64 and macOS ARM64/x86_64");
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn worker_main() {
-    if let Err(reason) = install_hooks() {
-        logger::error(&reason);
-    } else if !hook::is_disabled() {
-        run_background_maintenance_loop();
+fn worker_main(cache_path: PathBuf) {
+    match install_hooks(&cache_path) {
+        Err(reason) => logger::error(&reason),
+        Ok(prepared) if !hook::is_disabled() => {
+            if let Some(session) = prepared {
+                session.spawn();
+            }
+            run_background_maintenance_loop();
+        }
+        Ok(_) => {}
     }
     logger::drain_async();
 }
@@ -246,7 +252,9 @@ fn check_coexistence(stage: &str) -> Result<(), String> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn install_hooks() -> Result<(), String> {
+fn install_hooks(
+    cache_path: &std::path::Path,
+) -> Result<Option<role_isolation::PreparedPersistence>, String> {
     check_coexistence("startup")?;
     #[cfg(windows)]
     let target = rtti::wait_and_locate_vtable20()?;
@@ -272,9 +280,14 @@ fn install_hooks() -> Result<(), String> {
             layout_probe.detail
         ));
     }
+    let prepared = role_isolation::init_global_persistence(cache_path);
+    check_coexistence("post-cache")?;
+    if hook::is_disabled() {
+        return Ok(None);
+    }
     install_builder(&target)?;
     if hook::is_disabled() {
-        return Ok(());
+        return Ok(None);
     }
     if ext_supported {
         #[cfg(windows)]
@@ -285,7 +298,7 @@ fn install_hooks() -> Result<(), String> {
         let pressing = macos_rtti::locate_pressing_vtable_macos(&img);
         install_tick("pressing", pressing, hook::install_pressing_vtable1_hook);
         if hook::is_disabled() {
-            return Ok(());
+            return Ok(None);
         }
         #[cfg(windows)]
         let commentary = unsafe {
@@ -301,13 +314,24 @@ fn install_hooks() -> Result<(), String> {
             commentary,
             hook::install_commentary_vtable4_hook,
         );
+        if hook::is_commentary_hook_installed() && !hook::is_disabled() {
+            if hook::is_pressing_hook_installed() {
+                logger::info(
+                    "Commentary on standby (fallback only for Hero Mode and BeyondCap); pressing keeps background AI sims and highlight replays symmetric.",
+                );
+            } else {
+                logger::warn(
+                    "Pressing hook unavailable; watched-only commentary fallback active. AI vs. AI highlight replay symmetry is not guaranteed.",
+                );
+            }
+        }
     } else {
         logger::info(
             "Skipped in-match pressing/commentary hooks because extended struct layout is unsupported",
         );
     }
     if hook::is_disabled() {
-        return Ok(());
+        return Ok(None);
     }
     #[cfg(windows)]
     unsafe {
@@ -327,7 +351,7 @@ fn install_hooks() -> Result<(), String> {
         macos_rtti::locate_base_playing_data_vtables_macos(&img),
         macos_rtti::locate_match_playing_data_vtables_macos(&img),
     );
-    Ok(())
+    Ok(prepared)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -464,7 +488,7 @@ fn run_background_maintenance_loop() {
                 && hook::latch_disabled()
             {
                 logger::error(
-                    "Coexistence guard (runtime): realfootball_native was late-loaded — disabling FM27 Engine Tuner into pure passthrough (active Hero Mode snapshots restore automatically on the next match tick).",
+                    "Coexistence guard (runtime): realfootball_native was late-loaded — disabling FM27 Engine Tuner into pure passthrough (active Hero Mode snapshots restore automatically on the next eligible in-match callback).",
                 );
             }
             hook::poll_configs_once();

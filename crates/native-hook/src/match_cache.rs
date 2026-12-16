@@ -12,8 +12,8 @@ pub use layout::{
 };
 use layout::{
     MATCH_AWAY_TEAM_OFFSET, MATCH_CLOCK_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET,
-    MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET, MATCH_TICK_OFFSET, MP_UID_OFFSET, TEAM_COUNT_OFFSET,
-    TEAM_GOALS_OFFSET, TEAM_PLAYERS_OFFSET,
+    MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET, MATCH_TICK_OFFSET, MP_UID_OFFSET,
+    SHADOW_SIM_MATCH_SEED, TEAM_COUNT_OFFSET, TEAM_GOALS_OFFSET, TEAM_PLAYERS_OFFSET,
 };
 pub use mbi::{
     HandledHeroes, MAX_MATCH_SLOTS, MbiCache, clear_pressing_this_cache, ptr_plausible,
@@ -169,8 +169,14 @@ thread_local! {
     static MATCH_CACHE: RefCell<TlsMatchCache> = const { RefCell::new(TlsMatchCache::new()) };
 }
 
+// Observe the private role epoch's bump at this call site in isolated subprocess tests.
+#[cfg(test)]
+pub(crate) static EVICTION_BUMPS: AtomicU64 = AtomicU64::new(0);
+
 pub fn evict_match(match_ptr: usize) {
     crate::role_isolation::bump_role_mbi_epoch();
+    #[cfg(test)]
+    EVICTION_BUMPS.fetch_add(1, Ordering::Relaxed);
     let _ = MATCH_CACHE.try_with(|cell| {
         if let Ok(mut cache) = cell.try_borrow_mut() {
             if let Some(idx) = cache.find_slot(match_ptr) {
@@ -180,6 +186,16 @@ pub fn evict_match(match_ptr: usize) {
     });
 }
 
+/// A readable count byte establishes team identity even if the roster is currently empty.
+#[inline]
+pub(crate) fn validated_team_ptr(ptr: usize, mbi: &mut MbiCache) -> Option<usize> {
+    if !ptr_plausible(ptr as *const u8) {
+        return None;
+    }
+    let count_addr = ptr.checked_add(TEAM_COUNT_OFFSET)?;
+    mbi.is_readable(count_addr, 1).then_some(ptr)
+}
+
 unsafe fn validate_entry_live(entry: &MatchCacheEntry, match_ptr: *mut u8) -> Option<(u32, i32, i32)> {
     let finished = (unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) } & MATCH_FINISHED_MASK) != 0;
     if finished {
@@ -187,16 +203,18 @@ unsafe fn validate_entry_live(entry: &MatchCacheEntry, match_ptr: *mut u8) -> Op
         return None;
     }
     let seed = unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
+    if seed == SHADOW_SIM_MATCH_SEED || seed != entry.match_seed {
+        return None;
+    }
     let tick = unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_TICK_OFFSET) as *const i32) };
     let home = unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_HOME_TEAM_OFFSET) as *const usize) };
     let away = unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_AWAY_TEAM_OFFSET) as *const usize) };
-    if seed != entry.match_seed
-        || home != entry.home_ptr
-        || away != entry.away_ptr
-        || tick < entry.last_tick
-    {
+    if home != entry.home_ptr || away != entry.away_ptr || tick < entry.last_tick {
         return None;
     }
+    let mut mbi = MbiCache::new();
+    validated_team_ptr(home, &mut mbi)?;
+    validated_team_ptr(away, &mut mbi)?;
     let home_count = unsafe { *(home as *const u8).add(TEAM_COUNT_OFFSET).cast::<i8>() };
     let away_count = unsafe { *(away as *const u8).add(TEAM_COUNT_OFFSET).cast::<i8>() };
     if home_count != entry.home_count || away_count != entry.away_count {
@@ -276,6 +294,9 @@ pub unsafe fn lookup_hero_with<R>(
                         unsafe { *(slot.away_ptr as *const u8).add(TEAM_GOALS_OFFSET).cast::<i8>() },
                     ];
                     let ctx = HeroFastContext {
+                        home_ptr: slot.home_ptr,
+                        away_ptr: slot.away_ptr,
+                        snapshot_gen: cur_gen,
                         match_seed: seed,
                         match_clock: clock,
                         match_tick: tick,
@@ -289,6 +310,9 @@ pub unsafe fn lookup_hero_with<R>(
 }
 
 pub fn store_hero_no_heroes(header: MatchHeader, cfg: &Arc<HeroConfig>, snapshot_gen: u64) {
+    if header.match_seed == SHADOW_SIM_MATCH_SEED {
+        return;
+    }
     let _ = MATCH_CACHE.try_with(|cell| {
         if let Ok(mut cache) = cell.try_borrow_mut() {
             let idx = cache.upsert_slot(header);
@@ -307,6 +331,9 @@ pub fn store_hero_candidates(
     count: usize,
     cands: [HeroCandidate; MAX_HERO_FAST],
 ) {
+    if header.match_seed == SHADOW_SIM_MATCH_SEED {
+        return;
+    }
     let _ = MATCH_CACHE.try_with(|cell| {
         if let Ok(mut cache) = cell.try_borrow_mut() {
             let idx = cache.upsert_slot(header);
@@ -381,7 +408,7 @@ pub fn store_star_candidates(
     count: usize,
     cands: [StarCandidate; MAX_MATCH_SLOTS],
 ) {
-    if levers_gen == 0 {
+    if header.match_seed == SHADOW_SIM_MATCH_SEED || levers_gen == 0 {
         return;
     }
     let _ = MATCH_CACHE.try_with(|cell| {

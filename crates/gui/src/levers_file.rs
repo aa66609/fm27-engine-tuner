@@ -219,6 +219,7 @@ pub fn stage_unique_file(dir: &Path, prefix: &str, bytes: &[u8]) -> Result<PathB
 }
 
 pub fn publish_levers_protected(target: &Path, cfg_text: &str, lang: Lang) -> Result<PathBuf> {
+    crate::export_gate::check_export_target(target, crate::export_gate::ExportKind::Config, lang)?;
     let guarded = is_levers_cfg_path(target);
     let snapshot = if guarded {
         validate_outgoing_levers(cfg_text, lang)?;

@@ -8,7 +8,7 @@ use crate::hero_runtime::snapshot::{self, HeroSnapshot, RefreshTicks};
 use crate::hero_runtime::state::{
     HERO_BOOSTS, HERO_DUP_SKIPS, HERO_OBSERVE_HITS, HERO_RESTORES, HERO_SALT_LOCKS, HeroEvalInput,
     HeroRuntimeStore, HeroUpdatePlan, MP_REFRESH_PENDING_TICK, MatchKey, PlayerSnapshotKey,
-    UidLogKey, emit_info, emit_warn, eval_hero_update, hero_boosts, store,
+    TeamPtrPair, UidLogKey, emit_info, emit_warn, eval_hero_update, hero_boosts, store,
 };
 use crate::logger::Logger;
 use crate::match_cache::layout::{ExtendedOffsets, MP_FLAIR_SIGNED_OFFSET, MatchTickSource};
@@ -231,8 +231,29 @@ pub(super) unsafe fn try_fast_hero_visit(
                     match_ptr as usize, cfg, source, ctx, &samples[..count], custom_logger, ext,
                 )
             };
-            FastHeroVisit::Done(handled)
+            handled.map_or(FastHeroVisit::Miss, FastHeroVisit::Done)
         }
+    }
+}
+
+/// Deterministically exercise the gap between the TLS read and the store lock.
+#[cfg(test)]
+pub(super) unsafe fn sample_then_interleave(
+    match_ptr: *mut u8,
+    cfg: &Arc<HeroConfig>,
+    interleave: impl FnOnce(),
+) -> Option<HandledHeroes> {
+    let ext = match_cache::layout::active_extended_offsets().unwrap();
+    let HeroLookupResult::Candidates((ctx, count, samples)) = (unsafe {
+        match_cache::lookup_hero_with(match_ptr, cfg, |ctx, cands| read_live_samples(ctx, cands, ext))
+    }) else {
+        panic!("expected a validated TLS candidate before interleaving");
+    };
+    interleave();
+    unsafe {
+        apply_fast_samples(
+            match_ptr as usize, cfg, MatchTickSource::Pressing, ctx, &samples[..count], None, ext,
+        )
     }
 }
 
@@ -357,21 +378,37 @@ unsafe fn apply_fast_samples(
     samples: &[LiveHeroSample],
     custom_logger: Option<&Logger>,
     ext: ExtendedOffsets,
-) -> HandledHeroes {
+) -> Option<HandledHeroes> {
     let match_key: MatchKey = (base, ctx.match_seed);
-    let has_active_hero = samples.iter().any(|s| matches!(s.status, 1 | 4 | 7));
     let mut out = (HandledHeroes::new(), FastLogBatch::new());
 
     {
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
+        // An intervening visit can invalidate the samples and establish a new owner.
+        // Never let the stale context discard that owner's snapshots.
+        if match_cache::snapshot_generation() != ctx.snapshot_gen {
+            drop(guard);
+            return None;
+        }
+        let switched_seed = guard.drop_other_seeds_unrestored(base, ctx.match_seed);
+        let teams = TeamPtrPair {
+            home: Some(ctx.home_ptr),
+            away: Some(ctx.away_ptr),
+        };
+        let reused = guard.drop_if_reused(match_key, ctx.match_tick, teams);
+        if switched_seed || reused {
+            drop(guard);
+            match_cache::evict_match(base);
+            return None;
+        }
         probe::inc_lock_and_scan();
         guard.visit_counter += 1;
         let visit_stamp = guard.visit_counter;
-        let is_new_tick = guard.last_counted_tick.get(&match_key).copied() != Some(ctx.match_tick);
-        if is_new_tick && has_active_hero {
-            guard.last_counted_tick.insert(match_key, ctx.match_tick);
-        }
-        probe::record_tick_counter(guard.last_counted_tick.get(&match_key).map(|&t| (match_key, t)));
+        let has_active_hero = samples.iter().any(|s| matches!(s.status, 1 | 4 | 7));
+        let is_new_tick = guard.begin_tick(match_key, ctx.match_tick, teams, true, has_active_hero);
+        probe::record_tick_counter(
+            guard.match_states.get(&match_key).and_then(|st| st.counted_tick.map(|t| (match_key, t))),
+        );
         let pass = FastPassCtx { base, hero_cfg, ctx, is_new_tick };
         for s in samples {
             unsafe { apply_one_fast_candidate(&mut guard, &pass, samples, s, &mut out, ext) };
@@ -381,5 +418,5 @@ unsafe fn apply_fast_samples(
     }
 
     out.1.emit(source, ctx.match_tick, custom_logger);
-    out.0
+    Some(out.0)
 }

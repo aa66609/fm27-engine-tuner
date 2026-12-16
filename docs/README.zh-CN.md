@@ -2,14 +2,23 @@
 
 [English](../README.md) · [繁體中文](README.zh-TW.md) · **简体中文** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台与 BepInEx 6 插件套件。插件在 **Windows x64** 和 **macOS（Apple Silicon，v2.3+）** 上均完整支持 **FM 27.2.0 / 27.2.1**，并会在运行时自动识别内存布局。如果今后的游戏更新引入了无法识别的内存布局，属性曲线和 AI 角色隔离仍然生效，但明星加成和英雄模式会暂停，以防内存数据损坏。它解决原版 FM27 过度压扁技术与精神属性的问题，提供三档**明星加成**、指定球员**英雄模式**、引擎级 **AI 角色隔离（89 种角色）**，并在 v2.3 新增 **3D 1vN 分歧沙盒**、**5,949 条官方动作库**与可选 SHA-256 保护的 `sianim` 动作文件补丁。配置改动支持免重启热重载生效，绝不修改存档。
+FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台与 BepInEx 6 插件套件。插件在 **Windows x64** 和 **macOS（Apple Silicon，v2.3+）** 上均完整支持 **FM 27.2.0 / 27.2.1**，并会在运行时自动识别内存布局；如果今后的游戏更新引入无法识别的扩展布局，属性曲线与 AI 角色隔离仍会照常生效，明星加成和英雄模式则会自动暂停以防内存数据损坏。它解决原版 FM27 过度压扁技术与精神属性的问题，提供三档**明星加成**、指定球员**英雄模式**、引擎级 **AI 角色隔离（89 种角色，v2.3.2+ 搭配持久化回放缓存让 AI vs AI 集锦与赛后回放跨重启一致）**，并在 v2.3 新增 **3D 1vN 分歧沙盒**、**5,949 条官方动作库**与可选 SHA-256 保护的 `sianim` 动作文件补丁。配置改动支持免重启热重载生效，绝不修改存档。
 
-![FM27 Engine Tuner v2.3.0 系统总览](../assets/docs/v23-system-overview.gif)
-*v2.3.0 浅色主题完整巡览（并在沙盒片段示范实时切换 **浅色 ↔ 深色**）：**属性**（`Ctrl+1`）→ **明星**（`Ctrl+2`）→ **英雄**（`Ctrl+3`）→ **1vN 3D 沙盒**（`Ctrl+4`）→ **官方动作库**（`Ctrl+5`）。*
+![FM27 Engine Tuner v2.3 系统总览](../assets/docs/v23-system-overview.gif)
+*v2.3 桌面工作台浅色主题完整巡览（并在沙盒片段示范实时切换 **浅色 ↔ 深色**）：**属性**（`Ctrl+1`）→ **明星**（`Ctrl+2`）→ **英雄**（`Ctrl+3`）→ **1vN 3D 沙盒**（`Ctrl+4`）→ **官方动作库**（`Ctrl+5`）。*
 
 ---
 
-## v2.3 核心新功能
+## v2.3.2 重要更新 — 修复 AI vs AI 进球集锦与跨重启回放不一致
+
+- **AI vs AI 进球集锦与跨重启回放一致**：统一后台模拟与观看 / 回放时的**明星加成**与**英雄模式**生效规则，并为 Option C 加入持久化回放缓存（`FM27EngineTuner.optc_cache.bin`，最多 `1,048,576` 条），更新后新踢的比赛即使关闭并重启 FM27 读档回看也能与原始赛果保持一致。
+- **更干净的模拟隔离与连续回放稳定性**：明星加成与英雄模式现已跳过引擎内部的预演副本（影子模拟），并强化大型多联赛存档中连续观看多场集锦 / 回放时的状态隔离。
+- **使用前请注意（旧比赛与英雄模式）**：在 **v2.3.2 之前**就已踢完并保存的比赛无法事后补回快照，回放时仍可能与原赛果不一致；从**更新至 v2.3.2 后新踢的比赛**起即可正常保持一致。**英雄模式**建议提前选好名单并避免频繁更换——日后新增 / 移除英雄或开关英雄模式，变更**之前**已踢完场次的回放仍可能出现不一致。（至于球员在存档中自然成长或下滑而跨过**明星加成**门槛，**完全不会**影响旧比赛回放。）
+- **升级方式**：先完全关闭 FM27，使用新版 `v2.3.2` 工作台重新点击“应用至 FM27”或解压新版独立 ZIP 覆盖即可，原有 `levers.cfg`、`heroes.cfg` 与存档均会自动保留。
+
+---
+
+## v2.3 核心功能
 
 ### 1. 1vN 分歧沙盒与 3D 自由舞台（`Ctrl+4`）
 
@@ -47,13 +56,13 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 ![FM27 Engine Tuner v2.3 英雄模式工作区](../assets/docs/v23-heroes-zh-cn.png)
 *指定球员**英雄模式**（`Ctrl+3`），左侧展示三套预设卡（轻度 / 炫技 / 全开），右侧展开单人微调面板。*
 
-- **明星加成（`levers.cfg`）**：按 **★★★ → ★★ → ★** 自上而下判定（自动排除门将），开赛前统一核对**原版未换算属性**；“原版上限”应用基础才华下限与习惯，“突破上限”通过赛中双挂钩将才华临场值推破原版 `50` 上限（安全硬上限 `105`，严格 `< 120`）：
+- **明星加成（`levers.cfg`）**：按 **★★★ → ★★ → ★** 自上而下判定（自动排除门将），开赛前统一核对**原版未换算属性**；“原版上限”应用基础才华下限与习惯，“突破上限”通过赛中挂钩将才华临场值推破原版 `50` 上限（安全硬上限 `105`，严格 `< 120`）：
 
 | 档位 | 入选门槛（开赛前原版数值） | 基础才华下限 | 场上才华目标 | 赛中附带球员习惯 |
 |---|---|---:|---:|---|
 | **★ 一星** | CA `145` **或** 声望 `6500`；才华 `75`、技术 `75` | `80` | `45` | 无 |
 | **★★ 二星** | CA `158` **且** 声望 `7200`；才华 `82`、技术 `80` | `88` | `65` | 尝试花哨动作、用外脚背 |
-| **★★★ 三星** | CA `170` **且** 声望 `8200`；才华 `88`、技术 `85` | `98` | `90` | 尝试花哨动作、尝试倒钩球、用外脚背 |
+| **★★★ 三星** | CA `170` **且** 声望 `8200`；才华 `88`、技术 `85` | `98` | `90` | 尝试花哨动作、尝试倒勾球、用外脚背 |
 
 - **英雄模式（`heroes.cfg`）**：按**球员 ID** 指定最多 `64` 名英雄（建议 `<= 5` 人），独立保存在 `heroes.cfg`（“应用至 FM27”绝不覆盖）。名单球员跳过能力与声望门槛，赛中优先于明星加成，支持 **`关闭`** / **`仅记日志`**（0 字节写入）/ **`开启`**、单人微调、习惯组合（桑巴 / 街头 / 特技）与可选“经常带球”（仅前场进攻位置评分 `15+` 生效）：
 
@@ -61,9 +70,9 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 |---|---:|:---:|:---:|---|---|---|
 | **轻度** (`steady`) | `98` | `64–80` | `6` / `6` | 关闭（`33%`） | 关闭 | 无 |
 | **炫技** (`showman`) | `98` | `85–100` | `25` / `6` | 关闭（`33%`） | 关闭 | 尝试花哨动作 |
-| **全开** (`overload`) | `98` | `95–105` | `30` / `6` | 持球启用（`75%`） | 落后 / 75 分钟起 / 1v2+ 包夹（才华 `+5` <= `105`、稀有 `+15%` <= `95%`） | 尝试花哨动作、用外脚背、尝试倒钩球、喜欢连续过人、趟球变向加速过人 |
+| **全开** (`overload`) | `98` | `95–105` | `30` / `6` | 持球启用（`75%`） | 落后 / 75 分钟起 / 1v2+ 包夹（才华 `+5` <= `105`、稀有 `+15%` <= `95%`） | 尝试花哨动作、用外脚背、尝试倒勾球、喜欢连续过多人、趟球变向加速过人 |
 
-> **范围与回放提醒**：**明星加成**与**英雄模式**均“不受属性范围限制”（所有比赛生效）。请等待比赛结束后再调整配置——赛中改动可能导致画面与官方战报不一致，赛后改动也会使旧 `.pkm` 回放走势不同于原赛果（磁盘上的 `.pkm` 文件本身不会被修改）。
+> **范围与回放提醒**：**明星加成**与**英雄模式**对常规比赛和回放均生效，不受“仅观看比赛”限制，但会跳过引擎内部预演用的比赛副本（影子模拟）。请等待比赛结束后再调整配置，且**英雄模式建议事先选好名单、避免频繁更换**——赛中改动可能导致画面与官方战报不一致，日后新增 / 移除英雄或开关英雄模式，也会让变更**之前**已踢完的比赛在回放时与原赛果不同（磁盘上的 `.pkm` 文件本身不会被修改）。
 
 ### 4. 游戏内日常界面英雄面板（`FM27EngineTuner.Panel.dll`，Windows）
 
@@ -76,11 +85,11 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 - **快捷入口与安全热键**：可点击顶部栏入口（搜索左侧）或自定义热键（默认 **`F1`**；绝不拦截 `Escape`，搜索输入时自动暂停热键，并主动提醒常见 Mod 热键冲突）。
 - **四个标签页**：**英雄**（模式 / 预设组切换与防冲突原子微调）、**挑选球员**（搜索本队阵容＋直接添加当前查看的任意球队球员）、**对照**（目标数值推算预览）、**设置**（新建档初始模式默认 `仅记日志`、明星加成只读摘要、热键、跟随游戏 / 五语切换与插件状态）。
 
-### 5. FM 27.2.0 上限分级（哪些只能 `100`、哪些可以 `127`）、AI 角色隔离与 macOS 支持
+### 5. FM 27.2.0 / 27.2.1 上限分级（哪些只能 `100`、哪些可以 `127`）、AI 角色隔离与 macOS 支持
 
-针对 FM 27.2.0 全部 54 项可调属性（`15–68`）实测结果如下：在工作台点击“**一键应用推荐设置**”（或导入任何外部 `levers.cfg`），工具会自动启用全部 **10 项安全 `127` 属性**并守住所有 `<= 100` 边界（均可 `Ctrl+Z` 撤销），也可以在单项属性上自由切换 `上限 100 ↔ 上限 127`：
+针对 FM 27.2.0 / 27.2.1 全部 54 项可调属性（`15–68`）实测结果如下：在工作台点击“**一键应用推荐设置**”（或导入任何外部 `levers.cfg`），工具会自动启用全部 **10 项安全 `127` 属性**并守住所有 `<= 100` 边界（均可 `Ctrl+Z` 撤销），也可以在单项属性上自由切换 `上限 100 ↔ 上限 127`：
 
-| 上限建议 | 数量 | 属性清单 | FM 27.2.0 实测行为与说明 |
+| 上限建议 | 数量 | 属性清单 | FM 27.2.0 / 27.2.1 实测行为与说明 |
 |---|---:|---|---|
 | **可设 `127` · 满血真增益** | `1` | `#41 才华` | 全游戏**唯一**满血破百仍有实际增益的属性（战术创造自由度 `<= 15` 时生效，且安全低于引擎 `< 120` 危险线）。 |
 | **可设 `127` · 疲劳 / 客串护盾** | `9` | `#20 盯人`、`#21 无球跑动`、`#25 视野`、`#32 预判`、`#33 决断`、`#35 防守站位`、`#44 工作投入`、`#67 镇定`、`#68 集中` | 满血封顶在 `100`，`101–127` 专门抵消比赛后段重度疲劳与 `-2×/-3×` 客串扣分（外场技术免受客串扣分）。 |
@@ -88,6 +97,7 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 | **维持 `100` · 满血封顶** | `31` | 其余全部 `15–68` 属性（含外场技术与门将） | 满血直接截断在 `100` 且几乎无缓冲收益；将 FM 20 锚定在 `100`，让 16–20 分保持清晰梯度。 |
 
 - **Option C 引擎级 AI 角色隔离**：挂钩全部 **89** 种持球 / 无球 AI 角色适性评估，使其读取开赛前原版 `1–100` 快照，在保留场上负值曲线的同时彻底消除 AI 角色溢出与换人失常。
+- **Option C 回放缓存（v2.3.2 起）**：自动将原版快照持久化到与 `levers.cfg` 同目录的 `FM27EngineTuner.optc_cache.bin`，让 AI vs AI 进球集锦与赛后回放在关闭并重启 FM27 后仍能保持一致。缓存按需增长，最多 `1,048,576` 条（满载压缩后约 `148 MiB`；主文件硬上限 `224 MiB`，压缩时另需临时空间）。
 - **导入自动优化与安全防护**：导入任意外部 `levers.cfg` / `.zip` / `.rfpreset.json` 时保留所有自定义融合、套用上述安全 `127`/`100` 规则并修正融合总和（按 `Ctrl+Z` 一次还原原文件、两次退回导入前），内置**场上状态预览**（`满血 100%` / `50% 体力` / `50%+客串`）与三道 `realfootball_native` 共存冲突检查。
 - **macOS（Apple Silicon，v2.3+）**：原生 GPUI＋Metal 3D 沙盒读取 `StandaloneOSX` 资源，搭配 `libfm27_engine_hook.dylib` 完整支持开赛前明星闸门、赛中明星 / 英雄模式与 AI 角色隔离。
 
@@ -98,7 +108,7 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 原版引擎三项机制叠加，让身体属性稳吃红利，技术和球商反而难以拉开差距：
 1. **第一阶段预压缩不对称**：进入 1–50 主比赛曲线前，**技术（`0.60x + 40`）** 被压扁到 `22–50`（全距 **28**）、**视野与镇定（`0.70x + 30`）** 为 `17–50`（**33**）、**精神（`0.75x + 25`）** 为 `14–50`（**36**）；**身体（`0.90x + 10`）** 几乎未压缩（`7–50`，**43**），**弹跳**更直接豁免。
 2. **稳定发挥 vs 临场掷骰**：**速度（99.4%）**、**弹跳 / 耐力（100%）**、**爆发力（85.7%）** 几乎每帧按实数稳定兑现；相反 **93.0%** 的精神判定（**决断 96%**、**盯人 99%**）与 **62.0%** 的技术判定（**技术 77%**）出手前都要先掷骰。
-3. **FM 27.2.0 的 `<= 100` 上限与双锚点曲线**：四套原创预设（`均衡实战`、`温和 50%`、`还原双速`、`原版关闭`）将拉大差距的类别固定 **FM 20 = 内部值 `100`** 并向无下限负值区展开（由 AI 角色隔离护航），双速以 **FM 12** 为锚点温和收敛；另支持可选“**仅观看比赛**”（`scope watched_only`）排除后台 AI 模拟、界面缩放（`Aa 100%` / `Ctrl +`/`−`/`0`）与五语自动识别。
+3. **FM 27.2.0 / 27.2.1 的 `<= 100` 上限与双锚点曲线**：四套原创预设（`均衡实战`、`温和 50%`、`还原双速`、`原版关闭`）将拉大差距的类别固定 **FM 20 = 内部值 `100`** 并向无下限负值区展开（由 AI 角色隔离护航），双速以 **FM 12** 为锚点温和收敛；另支持可选“**仅观看比赛**”（`scope watched_only`）排除后台 AI 模拟、界面缩放（`Aa 100%` / `Ctrl +`/`−`/`0`）与五语自动识别。
 
 ![FM27 Engine Tuner — 属性曲线调参（#38 技术・均衡实战）](../assets/docs/gui-technical-zh-cn.png)
 *1. **属性曲线调参（`#38 技术`・均衡实战）**：查看 `差距 ×1.65` 如何将实战全距从 `22–50` 拉开至 `3–50`，并同步展示场上状态预览、AI 角色隔离徽章与稳定 / 掷骰占比。*
@@ -140,7 +150,7 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 flowchart LR
     A["球员属性 (FM 1-20)"] --> B["跨属性融合与双锚点曲线 (levers.cfg)"]
     B --> C["开赛前明星闸门 (原版门槛、基础才华下限与球员习惯)"]
-    C --> D["FM 27.2.0 上限 (<= 100)"] --> E["第一阶段预压缩"] --> F["引擎主曲线"]
+    C --> D["FM 27.2.x 上限 (<= 100)"] --> E["第一阶段预压缩"] --> F["引擎主曲线"]
     F --> G["赛中英雄模式 (heroes.cfg) 与明星加成 (levers.cfg)"]
     G --> H["稳定发挥 vs. 临场掷骰"] --> I["场上实际动作"]
     J["热重载 (levers.cfg / heroes.cfg)"] -.-> B
@@ -161,22 +171,23 @@ flowchart LR
 需先在 `<FM27_GAME_DIR>` 安装 **BepInEx 6 (IL2CPP x64)**。
 
 1. **桌面工作台（推荐）**：运行 **`fm27-engine-tuner.exe`**，选好预设或微调属性 / 明星 / 沙盒 / 动作库后点击“**应用至 FM27**”（会自动扫描 `BepInEx\plugins\` 中的 `realfootball_native.dll` 等冲突插件）。常规部署保持“同时应用游戏动作文件补丁”不勾选即可；如需安装动作补丁请先关闭 FM27 再勾选。首次安装重启一次 FM27，之后修改 `levers.cfg` 或 `heroes.cfg` 均免重启热重载。
-2. **独立压缩包**：将 **`FM27EngineTuner-v2.3.1-win64.zip`** 解压到 `<FM27_GAME_DIR>`（文件位于 `BepInEx\plugins\FM27EngineTuner\`）。含动作补丁的导出 ZIP 另附 `sianim_patches\apply_sianim_patches.ps1`（支持 `-DryRun`）与 `revert_sianim_patches.ps1`。
+2. **独立压缩包**：将 **`FM27EngineTuner-v2.3.2-win64.zip`** 解压到 `<FM27_GAME_DIR>`（文件位于 `BepInEx\plugins\FM27EngineTuner\`）。含动作补丁的导出 ZIP 另附 `sianim_patches\apply_sianim_patches.ps1`（支持 `-DryRun`）与 `revert_sianim_patches.ps1`。
 
 ### macOS（Apple Silicon，v2.3+）
 
 需先安装 macOS 版 **BepInEx 6（IL2CPP，arm64）**；手动指定目录时请选择**包含** `fm.app` 的文件夹，而非 `fm.app` 本身。
 
 1. **桌面工作台**：下载 `fm27-engine-tuner-macos-arm64`，在终端执行 `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64`，选好预设点击“**应用至 FM27**”。若遭 macOS 拦截，请先对照 `SHA256SUMS-macos.txt` 校验文件，再运行 `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`。
-2. **手动压缩包**：将 `FM27EngineTuner-v2.3.1-macos-arm64.zip` 解压至 `<FM27_GAME_DIR>/FM27-BepInEx/`（直接安装 BepInEx 则解压至 `<FM27_GAME_DIR>/`）。Mac 版动作库与沙盒以只读模式直接读取 `fm.app`，磁盘动作补丁与游戏内英雄面板仅支持 Windows。
+2. **手动压缩包**：将 `FM27EngineTuner-v2.3.2-macos-arm64.zip` 解压至 `<FM27_GAME_DIR>/FM27-BepInEx/`（直接安装 BepInEx 则解压至 `<FM27_GAME_DIR>/`）。Mac 版动作库与沙盒以只读模式直接读取 `fm.app`，磁盘动作补丁与游戏内英雄面板仅支持 Windows。
 
 ### 检查 `FM27EngineTuner.log`
 
-踢完一场比赛后打开插件文件夹中的 `FM27EngineTuner.log`，正常应见到 `Verified extended struct layout`（例如 `FM27 27.2.0` 或 `FM27 27.2.1`）、`Hook installed`、`In-match pressing hook installed` / `In-match commentary fallback hook installed`、`AI role isolation`、`Players remapped`（或 `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode` 与 `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`。
+踢完一场比赛后打开插件文件夹中的 `FM27EngineTuner.log`，正常应见到 `Verified extended struct layout`（例如 `FM27 27.2.0` 或 `FM27 27.2.1`）、`Hook installed`、`In-match pressing hook installed` / `Commentary on standby`、`AI role isolation`、`Option C replay cache: restored_entries=...`、`Players remapped`（或 `Players skipped by scope=watched_only`）、`Pre-match Star Gate applied` / `In-match Star Boost`、`Hero Observe` / `Hero Mode` 与 `Hot-reloaded levers.cfg` / `heroes.cfg` / `Panel reloaded heroes.cfg`。
 
 | 日志或现象 | 含义与处理方式 |
 |---|---|
 | `Mod Off` *(0 active rules)* | `levers.cfg` 为空或不存在（不影响 `heroes.cfg`）。回工作台应用预设，下一场即生效。 |
+| Option C 回放缓存：`RAM-only` | 磁盘缓存不可用时，Option C 会自动切换到纯内存模式，不影响核心挂钩运行。 |
 | `Ignored invalid heroes.cfg` | `heroes.cfg` 语法或范围错误：启动时安全停用英雄模式、热重载时沿用上一份有效名单，`levers.cfg` 不受影响。 |
 | `[ERROR]` 点名 `realfootball_native.dll` | 检测到冲突的比赛引擎插件同时加载，已自动停用避免双重换算。删除冲突 DLL 后重启 FM27。 |
 | `Unrecognized extended struct layout` | 如果新版 FM27 补丁改变了扩展结构体的字段偏移量，`+0x1A0` 属性曲线和 Option C AI 角色隔离仍然生效。出于安全考虑，明星加成和英雄模式会暂停直到插件更新；游戏内 F1 英雄面板会显示警告，但仍可编辑名单。 |
@@ -190,7 +201,8 @@ flowchart LR
 - **会修改存档或游戏原始文件吗？** 绝不修改存档，属性、明星与英雄模式全部在内存中运行。游戏动作文件（`shared/data/sianim/`）默认绝不修改，仅在你主动选择应用时写入，并受 SHA-256 锁定、永不覆盖原版备份与一键还原保护。
 - **没装 FM27 也能打开沙盒吗？** 可以——未检测到本地 `sianim` 时会自动切换至内置合成动作池，1vN 数学推演、5 关因果链、10,000 次蒙特卡洛与 2.5D 舞台均可正常使用；真 3D 播放、动作库与动作补丁则需本地 FM27 资源。
 - **负值下限会破坏 AI 排阵或换人吗？** 不会。Option C 引擎级 AI 角色隔离会让全部 89 种赛中 AI 角色评估改读原版 `1–100` 快照，场上依然保留完整负值曲线。
-- **开启“仅观看比赛”会限制明星加成或英雄模式吗？** 不会。`scope watched_only` 只作用于 `levers.cfg` 属性曲线与融合，明星加成与英雄模式对所有比赛均生效。
+- **开启“仅观看比赛”会限制明星加成或英雄模式吗？** 不会。`scope watched_only` 只作用于 `levers.cfg` 属性曲线与融合，明星加成与英雄模式仍适用于常规比赛和回放。
+- **回放一定会和原赛果一致吗？** 在 **v2.3.2+** 新踢的比赛，只要属性曲线、明星加成与英雄模式配置保持不变，回放（含 AI vs AI 进球集锦以及关闭重启游戏后回看）都会与原赛果一致——球员随赛季自然成长或下滑而进出**明星加成**门槛也完全不影响旧场次回放。但 **v2.3.2 之前**已踢完并保存的旧比赛无法事后补回快照，回放时仍可能不一致；日后调整**英雄模式名单**或其他设置，也会影响变更**之前**已踢完场次的回放（建议选好英雄名单后避免频繁更换）。此外，回放缓存满载（`1,048,576` 条）后会逐步淘汰最旧记录，不同存档中若出现相同球员 UID 与属性指纹也可能重叠，而闪退、断电或在后台约 `250 ms` 写入窗口内退出游戏也有可能漏存最后一批数据。
 
 ---
 
@@ -198,10 +210,11 @@ flowchart LR
 
 - **Windows**：配置 / 方案 / 沙盒草稿位于 `%APPDATA%\FM27EngineTuner\`（`profiles.json`、`settings.json`、`sandbox.json`）；插件位于 `<FM27_GAME_DIR>\BepInEx\plugins\FM27EngineTuner\`（原版备份位于 `backups\sianim-vanilla\`）；英雄面板配置位于 `BepInEx\config\com.fm27enginetuner.panel.cfg`。
 - **macOS**：数据位于 `~/Library/Application Support/FM27EngineTuner/`、3D 缓存位于 `~/Library/Caches/FM27EngineTuner/`、插件位于 `<FM27_GAME_DIR>/FM27-BepInEx/BepInEx/plugins/FM27EngineTuner/`（直接安装则省略 `FM27-BepInEx/`）。
+- **清除回放缓存**：常规部署会保留缓存，导出的 ZIP 不包含缓存。如需手动清除，请先**关闭所有 FM27 进程**，再删除插件文件夹中的 `FM27EngineTuner.optc_cache.bin` 及其 `.bin.tmp`、`.bin.lock` 相关文件。
 - **从源码构建**：
   - 纯源码测试（`ConfigOnly`）：`cargo test --workspace`
-  - **Windows x64**（Rust 1.88+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK 或 VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.1-win64.zip`、`dist/SHA256SUMS.txt`
-  - **macOS arm64**（Xcode＋Metal 工具链、Rust、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.1-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
+  - **Windows x64**（Rust 1.89+ MSVC、Windows SDK `rc.exe`、.NET 8 SDK 或 VS Roslyn）：`.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`、`dist/FM27EngineTuner-v2.3.2-win64.zip`、`dist/SHA256SUMS.txt`
+  - **macOS arm64**（Xcode＋Metal 工具链、Rust 1.89+、.NET 8 SDK、Python 3）：`./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`、`dist/FM27EngineTuner-v2.3.2-macos-arm64.zip`、`dist/SHA256SUMS-macos.txt`
 
 ## 许可证与免责声明
 

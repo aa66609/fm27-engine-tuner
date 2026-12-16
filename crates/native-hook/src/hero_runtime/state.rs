@@ -52,11 +52,38 @@ pub(crate) static HERO_OBSERVE_HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HERO_DUP_SKIPS: AtomicU64 = AtomicU64::new(0);
 static HAS_ACTIVE_SNAPSHOTS: AtomicBool = AtomicBool::new(false);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TeamPtrPair {
+    pub(crate) home: Option<usize>,
+    pub(crate) away: Option<usize>,
+}
+
+impl TeamPtrPair {
+    fn conflicts_with(self, current: Self) -> bool {
+        self.home.zip(current.home).is_some_and(|(a, b)| a != b)
+            || self.away.zip(current.away).is_some_and(|(a, b)| a != b)
+    }
+
+    fn merge(self, current: Self) -> Self {
+        Self {
+            home: current.home.or(self.home),
+            away: current.away.or(self.away),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MatchRunState {
+    pub(crate) last_tick: i32,
+    pub(crate) counted_tick: Option<i32>,
+    pub(crate) teams: TeamPtrPair,
+}
+
 #[derive(Default)]
 pub(crate) struct HeroRuntimeStore {
     pub snapshots: BTreeMap<PlayerSnapshotKey, HeroSnapshot>,
     pub write_log: WriteLog,
-    pub last_counted_tick: BTreeMap<MatchKey, i32>,
+    pub match_states: BTreeMap<MatchKey, MatchRunState>,
     pub warned_duplicates: BTreeSet<UidLogKey>,
     pub logged_observe: BTreeSet<UidLogKey>,
     pub visit_counter: u64,
@@ -107,24 +134,100 @@ impl HeroRuntimeStore {
         }
     }
 
+    /// A pooled MATCH address can switch seeds without a finished callback. Restrict
+    /// the search to this base so other live matches are not scanned on every tick.
+    pub(crate) fn drop_other_seeds_unrestored(&mut self, base: usize, keep_seed: u32) -> bool {
+        let matches = (base, 0)..=(base, u32::MAX);
+        let logs = (base, 0, 0)..=(base, u32::MAX, u32::MAX);
+        let stale: BTreeSet<MatchKey> = self.snapshots
+            .range((base, 0, 0)..=(base, u32::MAX, usize::MAX))
+            .map(|(&(mp, seed, _), _)| (mp, seed))
+            .chain(self.match_states.range(matches.clone()).map(|(&key, _)| key))
+            .chain(self.last_seen.range(matches).map(|(&key, _)| key))
+            .chain(
+                self.warned_duplicates.range(logs.clone())
+                    .chain(self.logged_observe.range(logs))
+                    .map(|&(mp, seed, _)| (mp, seed)),
+            )
+            .filter(|&(_, seed)| seed != keep_seed)
+            .collect();
+        for &key in &stale {
+            self.drop_match_unrestored(key);
+        }
+        !stale.is_empty()
+    }
+
+    /// The same address and seed can be reused by a replay without a finished callback.
+    /// Never restore the previous instance's snapshots onto the new players.
+    pub(crate) fn drop_if_reused(
+        &mut self,
+        match_key: MatchKey,
+        tick: i32,
+        teams: TeamPtrPair,
+    ) -> bool {
+        let reused = self.match_states.get(&match_key).is_some_and(|st| {
+            tick < st.last_tick || st.teams.conflicts_with(teams)
+        });
+        if reused {
+            self.drop_match_unrestored(match_key);
+        }
+        reused
+    }
+
+    /// Bench-only candidates need a reuse marker without consuming the active tick:
+    /// another callback can promote a substitute at the very same tick.
+    pub(crate) fn begin_tick(
+        &mut self,
+        key: MatchKey,
+        tick: i32,
+        teams: TeamPtrPair,
+        track_reuse: bool,
+        has_active_hero: bool,
+    ) -> bool {
+        self.drop_other_seeds_unrestored(key.0, key.1);
+        self.drop_if_reused(key, tick, teams);
+        let previous = self.match_states.get(&key).copied();
+        let previous_counted = previous.and_then(|st| st.counted_tick);
+        let is_new_tick = previous_counted != Some(tick);
+        if track_reuse || has_active_hero || previous.is_some() {
+            // A temporarily missing side can become readable on another visit to this tick.
+            let merged_teams = previous.map(|st| st.teams.merge(teams)).unwrap_or(teams);
+            let counted_tick = if has_active_hero { Some(tick) } else { previous_counted };
+            self.match_states.insert(key, MatchRunState {
+                last_tick: tick,
+                counted_tick,
+                teams: merged_teams,
+            });
+        }
+        is_new_tick
+    }
+
     pub(crate) fn drop_match_unrestored(&mut self, match_key: MatchKey) {
         let before = self.snapshots.len();
         self.snapshots
             .retain(|&(mp, seed, _), _| (mp, seed) != match_key);
-        if self.snapshots.len() != before && self.publishes_flag {
+        let removed_snapshots = self.snapshots.len() != before;
+        let removed_state = self.drop_bookkeeping_inner(match_key);
+        if (removed_snapshots || removed_state) && self.publishes_flag {
             match_cache::bump_snapshot_generation();
         }
-        self.drop_bookkeeping(match_key);
         self.sync_flag();
     }
 
     pub(crate) fn drop_bookkeeping(&mut self, match_key: MatchKey) {
-        self.last_counted_tick.remove(&match_key);
+        if self.drop_bookkeeping_inner(match_key) && self.publishes_flag {
+            match_cache::bump_snapshot_generation();
+        }
+    }
+
+    fn drop_bookkeeping_inner(&mut self, match_key: MatchKey) -> bool {
+        let had_state = self.match_states.remove(&match_key).is_some();
         self.warned_duplicates
             .retain(|&(mp, seed, _)| (mp, seed) != match_key);
         self.logged_observe
             .retain(|&(mp, seed, _)| (mp, seed) != match_key);
         self.last_seen.remove(&match_key);
+        had_state
     }
 
     pub(crate) fn match_owns_snapshots(&self, match_key: MatchKey) -> bool {
@@ -189,7 +292,7 @@ impl HeroRuntimeStore {
         }
         for k in &evicted {
             self.last_seen.remove(k);
-            self.last_counted_tick.remove(k);
+            self.match_states.remove(k);
         }
         self.warned_duplicates
             .retain(|&(mp, seed, _)| !evicted.contains(&(mp, seed)));
@@ -199,8 +302,15 @@ impl HeroRuntimeStore {
 
     pub(crate) fn prune_if_oversized(&mut self, keep_match: MatchKey) {
         self.evict_least_recently_seen(keep_match);
-        if self.last_counted_tick.len() > 32 {
-            self.last_counted_tick.retain(|&k, _| k == keep_match);
+        // Snapshot owners need their reuse markers for as long as the snapshots live.
+        // Only non-owners share the 32-entry bookkeeping allowance.
+        if self.match_states.len() > self.last_seen.len() + 32 {
+            let before_states = self.match_states.len();
+            self.match_states
+                .retain(|&k, _| k == keep_match || self.last_seen.contains_key(&k));
+            if self.match_states.len() != before_states && self.publishes_flag {
+                match_cache::bump_snapshot_generation();
+            }
         }
         if self.warned_duplicates.len() > 128 {
             self.warned_duplicates

@@ -1,12 +1,12 @@
 use std::fs;
-#[cfg(windows)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-#[cfg(windows)]
-use fm27_tuner_core::{HeroConfig, HeroPlayerEntry, HeroPresetKind, LeverConfig};
-use fm27_tuner_core::{HeroMode, PPM_BIT_PMTT, StarFlairConfig, StarFlairMode};
+use fm27_tuner_core::{
+    HeroConfig, HeroMode, HeroPlayerEntry, HeroPresetKind, LeverConfig, PPM_BIT_PMTT,
+    StarFlairConfig, StarFlairMode,
+};
 
 use super::layout::{
     MATCH_AWAY_TEAM_OFFSET, MATCH_CLOCK_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET,
@@ -14,12 +14,16 @@ use super::layout::{
     MP_CURRENT_REP_OFFSET, MP_DRIB_ROLLED_OFFSET, MP_EFF_FLAIR_OFFSET, MP_FLAIR_ROLLED_OFFSET,
     MP_FLAIR_SIGNED_OFFSET, MP_FT_ROLLED_OFFSET, MP_GK_POS_OFFSET, MP_LAST_REFRESH_TICK_OFFSET,
     MP_PA_OFFSET, MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, MP_UID_OFFSET,
-    TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET, MatchTickSource,
+    MatchTickSource, SHADOW_SIM_MATCH_SEED, TEAM_COUNT_OFFSET, TEAM_PLAYERS_OFFSET,
 };
-use super::MbiCache;
-use super::evict_match;
 use super::mbi::MbiRegion;
+use super::{
+    EVICTION_BUMPS, HeroCandidate, HeroLookupResult, MATCH_CACHE, MAX_HERO_FAST, MAX_MATCH_SLOTS,
+    MatchHeader, MbiCache, StarCandidate, evict_match, lookup_hero_with, lookup_star_with,
+    snapshot_generation, store_hero_candidates, store_hero_no_heroes, store_star_candidates,
+};
 use crate::flair_boost::apply_live_flair_to_match_cached;
+use crate::hero_runtime::isolated_store;
 #[cfg(windows)]
 use crate::hero_runtime;
 #[cfg(windows)]
@@ -93,6 +97,204 @@ fn step_star_cached(m: &mut [u8], cfg: &StarFlairConfig, ver: u64, tick: i32) ->
     unsafe {
         apply_live_flair_to_match_cached(m.as_mut_ptr(), cfg, ver, MatchTickSource::Pressing, &[], None)
     }
+}
+
+fn cached(base: usize) -> bool {
+    MATCH_CACHE.with(|cache| cache.borrow().find_slot(base).is_some())
+}
+
+#[test]
+fn shadow_dispatch_counts_only_eligible_sources_and_never_writes_logs_or_evicts() {
+    use MatchTickSource::{Commentary, Pressing};
+    use StarFlairMode::{BeyondCap, CommentaryOnly, PressingOnly};
+    use crate::flair_boost::live_flair_stats;
+    use crate::hook::apply_in_match_post_call_with_policy;
+
+    isolated_store(|| {
+        let mut home = [make_player(901, 1, 98, PPM_BIT_PMTT, 188, 9200, 50)];
+        let mut away = [make_player(902, 1, 98, PPM_BIT_PMTT, 188, 9200, 50)];
+        let (_h, _a, mut m) = make_two_team_match(&mut home, &mut away, SHADOW_SIM_MATCH_SEED);
+        let original = (home.clone(), away.clone());
+        let path = std::env::temp_dir().join(format!("fm27_shadow_{}.log", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let log = Logger::new();
+        log.init(&path).unwrap();
+        let heroes = Arc::new(HeroConfig {
+            mode: HeroMode::On,
+            players: vec![HeroPlayerEntry::new(901, HeroPresetKind::Overload)],
+            ..HeroConfig::default()
+        });
+        let hero_before = crate::hero_runtime::hero_stats();
+        let epoch = EVICTION_BUMPS.load(Ordering::Relaxed);
+        for invalid in [false, true] {
+            if invalid {
+                m[MATCH_HOME_TEAM_OFFSET..MATCH_HOME_TEAM_OFFSET + 16].fill(0xff);
+            }
+            for finished in [0, MATCH_FINISHED_MASK] {
+                m[MATCH_FINISHED_OFFSET] = finished;
+                for (mode, source, installed, eligible) in [
+                    (BeyondCap, Pressing, true, true),
+                    (BeyondCap, Commentary, true, false),
+                    (BeyondCap, Commentary, false, true),
+                    (PressingOnly, Pressing, true, true),
+                    (PressingOnly, Commentary, false, false),
+                    (CommentaryOnly, Commentary, true, true),
+                    (CommentaryOnly, Pressing, true, false),
+                ] {
+                    let mut levers = LeverConfig::parse_strict("").unwrap();
+                    levers.star_flair = StarFlairConfig::with_mode(mode);
+                    for generation in [0, 7] {
+                        let mut expected = live_flair_stats();
+                        if eligible {
+                            match source {
+                                Pressing => expected.pressing_calls += 1,
+                                Commentary => expected.commentary_calls += 1,
+                            }
+                        }
+                        unsafe {
+                            apply_in_match_post_call_with_policy(
+                                m.as_mut_ptr(), source, installed, Some(&levers), generation,
+                                Some(&heroes), Some(&log),
+                            );
+                        }
+                        assert_eq!(live_flair_stats(), expected);
+                        assert_eq!(crate::hero_runtime::hero_stats(), hero_before);
+                        assert!(home == original.0 && away == original.1);
+                        assert!(!cached(m.as_ptr() as usize));
+                        assert_eq!(EVICTION_BUMPS.load(Ordering::Relaxed), epoch);
+                    }
+                }
+            }
+        }
+        drop(log);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(!text.contains("Star Boost"));
+    });
+}
+
+#[test]
+fn real_shadow_real_same_base_resumes_star_boost_without_epoch_churn() {
+    isolated_store(|| {
+        let cfg = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
+        let mut home = [make_player(903, 1, 98, PPM_BIT_PMTT, 188, 9200, 50)];
+        let mut away = [make_player(904, 1, 40, 0, 100, 4000, 20)];
+        let (_h, _a, mut m) = make_two_team_match(&mut home, &mut away, 42);
+        let base = m.as_ptr() as usize;
+        assert_eq!(step_star_cached(&mut m, &cfg, 2, 1), 1);
+        assert!(cached(base));
+        set_i32(&mut home[0], MP_EFF_FLAIR_OFFSET, 50);
+        let before = home.clone();
+        m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&SHADOW_SIM_MATCH_SEED.to_le_bytes());
+        let epoch = EVICTION_BUMPS.load(Ordering::Relaxed);
+        for tick in 2..5 {
+            assert_eq!(step_star_cached(&mut m, &cfg, 2, tick), 0);
+            assert!(!cached(base));
+            assert!(home == before);
+        }
+        assert_eq!(EVICTION_BUMPS.load(Ordering::Relaxed), epoch);
+        m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(step_star_cached(&mut m, &cfg, 2, 5), 1);
+        assert_eq!(read_i32(&home[0], MP_EFF_FLAIR_OFFSET), 90);
+        assert!(cached(base));
+        m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+        assert_eq!(step_star_cached(&mut m, &cfg, 2, 6), 0);
+        assert_eq!(EVICTION_BUMPS.load(Ordering::Relaxed), epoch + 1);
+    });
+}
+
+#[test]
+fn shadow_publication_cannot_create_or_replace_a_real_slot() {
+    isolated_store(|| {
+        let mut home = [make_player(905, 1, 98, PPM_BIT_PMTT, 188, 9200, 50)];
+        let mut away = [make_player(906, 1, 40, 0, 100, 4000, 20)];
+        let (h, a, mut m) = make_two_team_match(&mut home, &mut away, 42);
+        let real = MatchHeader {
+            match_ptr: m.as_ptr() as usize, match_seed: 42, match_tick: 1,
+            home_ptr: h.as_ptr() as usize, away_ptr: a.as_ptr() as usize,
+            home_count: 1, away_count: 1,
+        };
+        let shadow = MatchHeader { match_seed: SHADOW_SIM_MATCH_SEED, ..real };
+        let cfg = Arc::new(HeroConfig::default());
+        let generation = snapshot_generation();
+        let heroes = [HeroCandidate::default(); MAX_HERO_FAST];
+        let stars = [StarCandidate::default(); MAX_MATCH_SLOTS];
+        let publish = |which| match which {
+            0 => store_hero_no_heroes(shadow, &cfg, generation),
+            1 => store_hero_candidates(shadow, &cfg, generation, 0, heroes),
+            _ => store_star_candidates(shadow, 1, generation, 0, stars),
+        };
+        for which in 0..3 {
+            publish(which);
+            assert!(!cached(real.match_ptr));
+        }
+        store_hero_no_heroes(real, &cfg, generation);
+        store_star_candidates(real, 2, generation, 0, stars);
+        for which in 0..3 {
+            let seq = MATCH_CACHE.with(|cell| cell.borrow().seq);
+            publish(which);
+            assert_eq!(MATCH_CACHE.with(|cell| cell.borrow().seq), seq);
+            assert!(matches!(
+                unsafe { lookup_hero_with::<()>(m.as_mut_ptr(), &cfg, |_, _| panic!()) },
+                HeroLookupResult::NoHeroes
+            ));
+            assert_eq!(unsafe { lookup_star_with(m.as_mut_ptr(), 2, |seed, _| seed) }, Some(42));
+        }
+    });
+}
+
+#[test]
+fn validator_rejects_injected_shadow_and_unreadable_team_before_callbacks() {
+    isolated_store(|| {
+        let mut home = [make_player(907, 1, 98, PPM_BIT_PMTT, 188, 9200, 50)];
+        let mut away = [make_player(908, 1, 40, 0, 100, 4000, 20)];
+        let (h, a, mut m) = make_two_team_match(&mut home, &mut away, 42);
+        let cfg = Arc::new(HeroConfig::default());
+        let generation = snapshot_generation();
+        let epoch = EVICTION_BUMPS.load(Ordering::Relaxed);
+        let mut heroes = [HeroCandidate::default(); MAX_HERO_FAST];
+        heroes[0].uid = 907;
+        heroes[0].player_ptr = home[0].as_ptr() as usize;
+        let mut stars = [StarCandidate::default(); MAX_MATCH_SLOTS];
+        stars[0].uid = 907;
+        stars[0].player_ptr = heroes[0].player_ptr;
+        for (seed, away_ptr) in [
+            (SHADOW_SIM_MATCH_SEED, a.as_ptr() as usize),
+            (SHADOW_SIM_MATCH_SEED, usize::MAX),
+            (42, usize::MAX),
+            (42, usize::MAX - TEAM_COUNT_OFFSET),
+            #[cfg(any(windows, target_os = "macos"))]
+            (42, usize::MAX - 0x10000),
+        ] {
+            m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&seed.to_le_bytes());
+            m[MATCH_AWAY_TEAM_OFFSET..MATCH_AWAY_TEAM_OFFSET + 8].copy_from_slice(&away_ptr.to_ne_bytes());
+            let header = MatchHeader {
+                match_ptr: m.as_ptr() as usize, match_seed: 42, match_tick: 1,
+                home_ptr: h.as_ptr() as usize, away_ptr, home_count: 1, away_count: 1,
+            };
+            for hero in [true, false] {
+                store_hero_candidates(header, &cfg, generation, 1, heroes);
+                store_star_candidates(header, 1, generation, 1, stars);
+                MATCH_CACHE.with(|cell| {
+                    let mut cache = cell.borrow_mut();
+                    let index = cache.find_slot(header.match_ptr).unwrap();
+                    cache.slots[index].match_seed = seed;
+                });
+                if hero {
+                    assert!(matches!(
+                        unsafe { lookup_hero_with::<()>(m.as_mut_ptr(), &cfg, |_, _| panic!("sampled")) },
+                        HeroLookupResult::Miss
+                    ));
+                } else {
+                    assert!(unsafe {
+                        lookup_star_with::<()>(m.as_mut_ptr(), 1, |_, _| panic!("evaluated"))
+                    }.is_none());
+                }
+                assert!(!cached(header.match_ptr));
+                assert_eq!(EVICTION_BUMPS.load(Ordering::Relaxed), epoch);
+            }
+        }
+    });
 }
 
 #[test]

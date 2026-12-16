@@ -1,6 +1,6 @@
 [package]
 name = "fm27-engine-hook"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2024"
 description = "Native FM27 Engine Tuner match-engine hooks for Windows x64 and macOS ARM64/x86_64"
 

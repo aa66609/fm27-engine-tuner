@@ -1,5 +1,6 @@
 use fm27_tuner_core::{StarFlairConfig, StarTier};
 
+use crate::flair_boost::match_layout::SHADOW_SIM_MATCH_SEED;
 use crate::flair_boost::math::{StarLiveInput, eval_live_flair_boost};
 use crate::match_cache::layout::{
     ExtendedOffsets, MATCH_AWAY_TEAM_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET,
@@ -111,7 +112,7 @@ unsafe fn scan_one_team_stars(
     ext: ExtendedOffsets,
 ) -> i8 {
     let mbi = &mut scan.mbi;
-    if !ptr_plausible(team_ptr) || !mbi.is_readable(team_ptr as usize + TEAM_COUNT_OFFSET, 1) {
+    if match_cache::validated_team_ptr(team_ptr as usize, mbi).is_none() {
         scan.complete = false;
         return 0;
     }
@@ -173,13 +174,23 @@ pub(super) unsafe fn scan_and_apply_live_flair(
 ) -> (usize, Option<BoostSample>) {
     let base = match_ptr as usize;
     let mut mbi = MbiCache::new();
-    if !mbi.is_readable(base + MATCH_SEED_OFFSET, 4)
+    if base.checked_add(MATCH_FINISHED_OFFSET).is_none()
+        || !mbi.is_readable(base + MATCH_SEED_OFFSET, 4)
         || !mbi.is_readable(base + MATCH_HOME_TEAM_OFFSET, 16)
         || !mbi.is_readable(base + MATCH_FINISHED_OFFSET, 1)
     {
         return (0, None);
     }
-    if (unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) } & MATCH_FINISHED_MASK) != 0 {
+    let match_seed =
+        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
+    let finished = (unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) } & MATCH_FINISHED_MASK) != 0;
+    if match_seed == SHADOW_SIM_MATCH_SEED {
+        if finished {
+            match_cache::clear_pressing_this_cache();
+        }
+        return (0, None);
+    }
+    if finished {
         match_cache::evict_match(base);
         match_cache::clear_pressing_this_cache();
         return (0, None);
@@ -196,8 +207,6 @@ pub(super) unsafe fn scan_and_apply_live_flair(
     } else {
         0
     };
-    let match_seed =
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
     let team_ptrs = [
         unsafe {
             std::ptr::read_unaligned(match_ptr.add(MATCH_HOME_TEAM_OFFSET) as *const usize) as *mut u8

@@ -1,8 +1,7 @@
 //! In-match live flair boost — Stateless Dual-Vtable `eff_flair` (>50) Breakthrough Booster.
 //!
-//! Works seamlessly across BOTH watched matches and headless background full-sim matches,
-//! surviving `0x180e33140` `.pkm` destroy/deserialize rebuilds and `DEFAULT_BALANCED_CFG`
-//! `Technique` remaps without caching a single raw `playing_data*` pointer!
+//! Covers watched matches, background full simulations and replays. Like Hero Mode,
+//! Star Boost excludes throwaway shadow simulations, including finished preview clones.
 //!
 //! Verified binary offsets on FM27 (`27.2.0+2531741`) `game_plugin.dll`:
 //! - `MATCH + 0x20` (`u32`): `match_seed`
@@ -136,11 +135,12 @@ fn record_star_boost_log(
 
 /// Scans Home and Away active players inside `MATCH` and statelessly lifts qualifying stars'
 /// `eff_flair` and `Flair_rolled` in the active layout immediately after a vanilla refresh.
+/// Eligible shadow callbacks count as calls but never scan teams, boost or publish candidates.
 ///
 /// # Safety
 /// `match_ptr` must be a live `MATCH*` obtained from `MATCH_PRESSING_MANAGER_DEFENDER + 0x08`
-/// (in-match pressing hook) or `COMMENTARY_SYSTEM::vtable[4]` arg1 (in-match commentary hook). Every pointer and field range
-/// is checked via `VirtualQuery` (`is_range_readable` / `is_range_writable`) before dereference.
+/// (in-match pressing hook) or `COMMENTARY_SYSTEM::vtable[4]` arg1 (in-match commentary hook).
+/// The match and its objects must stay live throughout the callback.
 pub unsafe fn apply_live_flair_to_match(
     match_ptr: *mut u8,
     cfg: &StarFlairConfig,
@@ -182,6 +182,8 @@ pub(crate) unsafe fn apply_live_flair_to_match_cached(
     excluded_player_ptrs: &[usize],
     custom_logger: Option<&Logger>,
 ) -> usize {
+    // Check mode capability only. The hook dispatcher arbitrates BeyondCap's fallback
+    // before entering this function, so extra replay callbacks never touch the cache or stats.
     let source_enabled = match source {
         MatchTickSource::Pressing => cfg.mode.uses_pressing_hook(),
         MatchTickSource::Commentary => cfg.mode.uses_commentary_hook(),

@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use fm27_tuner_core::{HeroConfig, LeverConfig, MatchScope};
+use fm27_tuner_core::{HeroConfig, LeverConfig, MatchScope, StarFlairMode};
 
 use crate::flair_boost::{self, MatchTickSource};
 use crate::hero_runtime;
@@ -68,8 +68,13 @@ pub type Vtable1Fn = unsafe extern "system" fn(this: *mut c_void) -> u8;
 static ORIG_VTABLE20: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VTABLE1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_VTABLE1_OFFSET: AtomicU32 = AtomicU32::new(0);
+// The patcher publishes originals before swapping slots, even if restoring protection fails.
+#[cfg(any(windows, target_os = "macos"))]
 static ORIG_PRESSING_VT1: AtomicUsize = AtomicUsize::new(0);
+static PRESSING_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+#[cfg(any(windows, target_os = "macos"))]
 static ORIG_COMMENTARY_VT4: AtomicUsize = AtomicUsize::new(0);
+static COMMENTARY_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static PLAYERS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 static PLAYERS_SKIPPED_SCOPE: AtomicU64 = AtomicU64::new(0);
@@ -81,8 +86,8 @@ static HOT_CONFIG: OnceLock<HotConfig> = OnceLock::new();
 static HOT_HERO_CONFIG: OnceLock<HotHeroConfig> = OnceLock::new();
 
 /// Result of evaluating whether a `vtable[20]` call is in scope for the `levers.cfg` mix/remap.
-/// `scope` decides nothing else: pre-match Star Gate, in-match Star Boost and Hero Mode act on every match (Hero Mode
-/// excepts the shadow-simulator clones, `match_seed` `0x020F933B`).
+/// `scope` does not gate pre-match Star Gate, in-match Star Boost or Hero Mode.
+/// Both in-match features exclude the engine's throwaway shadow simulations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeCheck {
     /// In scope — the mix/remap is applied.
@@ -159,7 +164,7 @@ pub fn players_skipped_scope() -> u64 {
 pub fn is_disabled() -> bool { DISABLED.load(Ordering::Acquire) }
 
 /// Sets the process-wide hook disabled flag (latching `true` converts all installed wrappers into
-/// pure passthroughs and triggers Hero Mode snapshot restoration on the next in-match tick).
+/// pure passthroughs and restores Hero Mode snapshots on the next eligible in-match callback).
 pub fn set_disabled(disabled: bool) {
     DISABLED.store(disabled, Ordering::Release);
 }
@@ -171,11 +176,19 @@ pub(crate) fn latch_disabled() -> bool {
     !DISABLED.swap(true, Ordering::AcqRel)
 }
 
+pub(crate) fn is_pressing_hook_installed() -> bool {
+    PRESSING_HOOK_INSTALLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn is_commentary_hook_installed() -> bool {
+    COMMENTARY_HOOK_INSTALLED.load(Ordering::Acquire)
+}
+
 pub fn hooks_installed() -> (bool, bool, bool) {
     (
         ORIG_VTABLE20.load(Ordering::Acquire) != 0,
-        ORIG_PRESSING_VT1.load(Ordering::Acquire) != 0,
-        ORIG_COMMENTARY_VT4.load(Ordering::Acquire) != 0,
+        is_pressing_hook_installed(),
+        is_commentary_hook_installed(),
     )
 }
 
@@ -793,8 +806,10 @@ pub unsafe fn install_pressing_vtable1_hook(slot_addr: usize, orig_fn: usize) ->
             &ORIG_PRESSING_VT1,
             vtable_pressing1_wrapper as *const () as usize,
             "MATCH_PRESSING_MANAGER_DEFENDER::pressing",
-        )
+        )?;
     }
+    PRESSING_HOOK_INSTALLED.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// Atomically patches the commentary fallback slot (Windows 4, macOS 5).
@@ -813,8 +828,10 @@ pub unsafe fn install_commentary_vtable4_hook(
             &ORIG_COMMENTARY_VT4,
             vtable_commentary4_wrapper as *const () as usize,
             "COMMENTARY_SYSTEM::commentary",
-        )
+        )?;
     }
+    COMMENTARY_HOOK_INSTALLED.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// Forwards all ten native arguments before applying the pre-match rules.
@@ -950,23 +967,77 @@ unsafe extern "system" fn vtable_pressing1_wrapper(
     }));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InMatchDispatchPlan {
+    pub run_hero: bool,
+    pub run_star: bool,
+    pub collect_readonly_hero_exclusions: bool,
+}
+
+/// A watched replay may receive commentary callbacks absent from the background simulation.
+/// Give both Hero writes and restores to pressing whenever that hook installed successfully.
+#[inline]
+pub(crate) fn hero_source_allowed(source: MatchTickSource, pressing_installed: bool) -> bool {
+    match source {
+        MatchTickSource::Pressing => true,
+        MatchTickSource::Commentary => !pressing_installed,
+    }
+}
+
+pub(crate) fn plan_in_match_dispatch(
+    source: MatchTickSource,
+    pressing_installed: bool,
+    levers: Option<&LeverConfig>,
+    heroes: Option<&HeroConfig>,
+    has_active_hero_snapshots: bool,
+) -> InMatchDispatchPlan {
+    let hero_allowed = hero_source_allowed(source, pressing_installed);
+    let hero_wanted = heroes.is_some_and(HeroConfig::is_runtime_active) || has_active_hero_snapshots;
+    let run_hero = hero_wanted && hero_allowed;
+    let run_star = levers.is_some_and(|c| match (c.star_flair.mode, source) {
+        (StarFlairMode::BeyondCap, MatchTickSource::Commentary) => !pressing_installed,
+        (StarFlairMode::BeyondCap | StarFlairMode::PressingOnly, MatchTickSource::Pressing)
+        | (StarFlairMode::CommentaryOnly, MatchTickSource::Commentary) => true,
+        _ => false,
+    });
+    let collect_readonly_hero_exclusions = !run_hero
+        && run_star
+        && heroes.is_some_and(|h| h.mode == fm27_tuner_core::HeroMode::On && !h.players.is_empty());
+    InMatchDispatchPlan {
+        run_hero,
+        run_star,
+        collect_readonly_hero_exclusions,
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn dispatch_in_match(match_ptr: *mut u8, source: MatchTickSource) {
-    if !crate::match_cache::layout::extended_layout_supported() {
+    let pressing_installed = is_pressing_hook_installed();
+    dispatch_in_match_with_state(
+        match_ptr,
+        source,
+        pressing_installed,
+        DISABLED.load(Ordering::Acquire),
+    );
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn dispatch_in_match_with_state(
+    match_ptr: *mut u8,
+    source: MatchTickSource,
+    pressing_installed: bool,
+    disabled: bool,
+) {
+    if !match_cache::layout::extended_layout_supported() || !match_cache::ptr_plausible(match_ptr) {
         return;
     }
-    if !match_cache::ptr_plausible(match_ptr) {
-        return;
-    }
-    if DISABLED.load(Ordering::Acquire) {
-        if hero_runtime::has_active_snapshots() {
-            unsafe {
-                let _ = hero_runtime::restore_match_if_needed(match_ptr, None);
-            }
+    if disabled {
+        if hero_runtime::has_active_snapshots() && hero_source_allowed(source, pressing_installed) {
+            unsafe { hero_runtime::restore_match_if_needed(match_ptr, None) };
         }
         return;
     }
-    run_in_match_post_call(match_ptr, source);
+    run_in_match_post_call(match_ptr, source, pressing_installed);
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -1003,25 +1074,25 @@ fn post_commentary_vtable4_return(match_ptr: *mut u8) {
     dispatch_in_match(match_ptr, MatchTickSource::Commentary);
 }
 
-/// Binds the live `levers.cfg` / `heroes.cfg` snapshots to [`apply_in_match_post_call_with_gen`].
-#[cfg(any(windows, target_os = "macos"))]
-fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
+/// Binds the live config snapshots and hook availability to the same dispatch policy as tests.
+#[cfg(any(windows, target_os = "macos", test))]
+fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource, pressing_installed: bool) {
     let dispatch = |levers: Option<&LeverConfig>, levers_gen: u64| {
+        let apply = |heroes: Option<&Arc<HeroConfig>>| unsafe {
+            apply_in_match_post_call_with_policy(
+                match_ptr,
+                source,
+                pressing_installed,
+                levers,
+                levers_gen,
+                heroes,
+                None,
+            );
+        };
         if let Some(hh) = HOT_HERO_CONFIG.get() {
-            hh.with_active_fast(|_, heroes| unsafe {
-                apply_in_match_post_call_with_gen(
-                    match_ptr,
-                    source,
-                    levers,
-                    levers_gen,
-                    Some(heroes),
-                    None,
-                );
-            });
+            hh.with_active_fast(|_, heroes| apply(Some(heroes)));
         } else {
-            unsafe {
-                apply_in_match_post_call_with_gen(match_ptr, source, levers, levers_gen, None, None);
-            }
+            apply(None);
         }
     };
     if let Some(hc) = HOT_CONFIG.get() {
@@ -1031,13 +1102,11 @@ fn run_in_match_post_call(match_ptr: *mut u8, source: MatchTickSource) {
     }
 }
 
-/// Shared post-call body of both in-match Star Boost hook points: Hero Mode -> in-match Star Boost (skipping
-/// the players Hero Mode already handles).
+/// Synthetic post-call entry point assuming the primary pressing hook is installed.
 ///
-/// `levers.cfg` `scope` is not consulted: it gates the `vtable[20]` mix/remap only, and in-match Star Boost
-/// and Hero Mode act on every match (Hero Mode excepts the shadow-simulator clones,
-/// `match_seed` `0x020F933B`). in-match Star Boost and Hero Mode also act on the `MATCH` of replay and
-/// highlight viewers.
+/// `levers.cfg` `scope` gates only the `vtable[20]` mix/remap. Star Boost and Hero Mode
+/// apply to real matches, replays and highlights, but not throwaway shadow simulations.
+/// Dispatch still runs so Hero can discard leaked shadow snapshots without restoring them.
 ///
 /// # Safety
 /// `match_ptr` must be the live `MATCH*` seen by the hook (or null/implausible). Initial scans
@@ -1063,39 +1132,61 @@ pub(crate) unsafe fn apply_in_match_post_call_with_gen(
     heroes: Option<&Arc<HeroConfig>>,
     custom_logger: Option<&Logger>,
 ) {
+    unsafe {
+        apply_in_match_post_call_with_policy(
+            match_ptr,
+            source,
+            true,
+            levers,
+            levers_gen,
+            heroes,
+            custom_logger,
+        );
+    }
+}
+
+pub(crate) unsafe fn apply_in_match_post_call_with_policy(
+    match_ptr: *mut u8,
+    source: MatchTickSource,
+    pressing_installed: bool,
+    levers: Option<&LeverConfig>,
+    levers_gen: u64,
+    heroes: Option<&Arc<HeroConfig>>,
+    custom_logger: Option<&Logger>,
+) {
     if !match_cache::ptr_plausible(match_ptr) {
         return;
     }
-
-    let run_hero =
-        heroes.is_some_and(|h| h.is_runtime_active()) || hero_runtime::has_active_snapshots();
-    let run_star = levers.is_some_and(|c| match source {
-        MatchTickSource::Pressing => c.star_flair.mode.uses_pressing_hook(),
-        MatchTickSource::Commentary => c.star_flair.mode.uses_commentary_hook(),
-    });
-
-    if !run_hero && !run_star {
+    let plan = plan_in_match_dispatch(
+        source,
+        pressing_installed,
+        levers,
+        heroes.map(Arc::as_ref),
+        hero_runtime::has_active_snapshots(),
+    );
+    if !plan.run_hero && !plan.run_star {
         return;
     }
-
-    let handled_heroes = if run_hero {
+    let handled_heroes = if plan.run_hero {
         unsafe { hero_runtime::apply_in_match_heroes(match_ptr, heroes, source, custom_logger) }
+    } else if plan.collect_readonly_hero_exclusions {
+        unsafe { hero_runtime::collect_readonly_hero_exclusions(match_ptr, heroes.unwrap()) }
     } else {
         match_cache::HandledHeroes::new()
     };
 
-    if run_star {
-        if let Some(cfg) = levers {
-            unsafe {
-                let _ = flair_boost::apply_live_flair_to_match_cached(
-                    match_ptr,
-                    &cfg.star_flair,
-                    levers_gen,
-                    source,
-                    handled_heroes.as_slice(),
-                    custom_logger,
-                );
-            }
+    if plan.run_star
+        && let Some(cfg) = levers
+    {
+        unsafe {
+            flair_boost::apply_live_flair_to_match_cached(
+                match_ptr,
+                &cfg.star_flair,
+                levers_gen,
+                source,
+                handled_heroes.as_slice(),
+                custom_logger,
+            );
         }
     }
 }
@@ -1670,6 +1761,8 @@ mod tests {
         pressing_vt[1] = orig_pressing;
         unsafe { install_pressing_vtable1_hook((&pressing_vt[1] as *const usize) as usize, orig_pressing) }
             .expect("pressing slot patch must succeed");
+        assert!(is_pressing_hook_installed());
+        assert!(hooks_installed().1);
         assert_eq!(pressing_vt[0], 0xCAFE_0000);
         assert_eq!(pressing_vt[1], vtable_pressing1_wrapper as *const () as usize);
         assert_eq!(pressing_vt[2], 0xCAFE_0000);
@@ -1694,6 +1787,8 @@ mod tests {
         comm_vt[4] = orig_commentary;
         unsafe { install_commentary_vtable4_hook((&comm_vt[4] as *const usize) as usize, orig_commentary) }
             .expect("commentary slot patch must succeed");
+        assert!(is_commentary_hook_installed());
+        assert!(hooks_installed().2);
         assert_eq!(comm_vt[3], 0xBEEF_0000);
         assert_eq!(comm_vt[4], vtable_commentary4_wrapper as *const () as usize);
         assert_eq!(comm_vt[5], 0xBEEF_0000);
@@ -2125,6 +2220,335 @@ mod tests {
 
     fn read_i32(buf: &[u8], off: usize) -> i32 {
         i32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+    }
+
+    // Give the final player to Away so both teams are complete and cacheable.
+    fn make_replay_match(players: &mut [Vec<u8>], seed: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (last, rest) = players.split_last_mut().unwrap();
+        let (home, mut away, m) = make_match(rest, seed);
+        away[TEAM_COUNT_OFFSET] = 1;
+        away[TEAM_PLAYERS_OFFSET..TEAM_PLAYERS_OFFSET + 8]
+            .copy_from_slice(&(last.as_mut_ptr() as usize).to_ne_bytes());
+        (home, away, m)
+    }
+
+    fn replay_heroes(mode: HeroMode, uids: &[u32]) -> HeroConfig {
+        HeroConfig {
+            mode,
+            players: uids
+                .iter()
+                .map(|&uid| HeroPlayerEntry::new(uid, HeroPresetKind::Overload))
+                .collect(),
+            ..HeroConfig::default()
+        }
+    }
+
+    #[test]
+    fn in_match_dispatch_matrix() {
+        use MatchTickSource::{Commentary, Pressing};
+        use StarFlairMode::{BeyondCap, CommentaryOnly, Off, PressingOnly, VanillaCap};
+
+        let mut cfg = LeverConfig::parse_strict("").unwrap();
+        let heroes = [
+            (None, false, false),
+            (Some(replay_heroes(HeroMode::Off, &[1])), false, false),
+            (Some(replay_heroes(HeroMode::Observe, &[1])), true, false),
+            (Some(replay_heroes(HeroMode::On, &[1])), true, true),
+            (Some(replay_heroes(HeroMode::On, &[])), false, false),
+        ];
+        // Columns: hero source, BeyondCap, PressingOnly, CommentaryOnly.
+        for (source, installed, eligible, beyond, pressing, commentary) in [
+            (Pressing, true, true, true, true, false),
+            (Pressing, false, true, true, true, false),
+            (Commentary, true, false, false, false, true),
+            (Commentary, false, true, true, false, true),
+        ] {
+            for (mode, run_star) in [
+                (Off, false),
+                (VanillaCap, false),
+                (BeyondCap, beyond),
+                (PressingOnly, pressing),
+                (CommentaryOnly, commentary),
+            ] {
+                cfg.star_flair.mode = mode;
+                for (hero, active, on) in &heroes {
+                    for snapshots in [false, true] {
+                        let plan = plan_in_match_dispatch(
+                            source,
+                            installed,
+                            Some(&cfg),
+                            hero.as_ref(),
+                            snapshots,
+                        );
+                        assert_eq!(
+                            plan,
+                            InMatchDispatchPlan {
+                                run_hero: eligible && (*active || snapshots),
+                                run_star,
+                                collect_readonly_hero_exclusions: !eligible && run_star && *on,
+                            },
+                            "{source:?} installed={installed} {mode:?} {hero:?} snapshots={snapshots}"
+                        );
+                    }
+                }
+            }
+            let restore = plan_in_match_dispatch(source, installed, None, None, true);
+            assert_eq!(restore.run_hero, eligible);
+            assert!(!restore.run_star && !restore.collect_readonly_hero_exclusions);
+        }
+    }
+
+    #[test]
+    fn ai_background_and_highlight_replay_match_after_every_callback() {
+        use crate::match_cache::layout::{MP_BALL_CARRIER_OFFSET, MP_LAST_T3_ROLL_TICK_OFFSET};
+        use MatchTickSource::{Commentary, Pressing};
+
+        let levers = LeverConfig::parse_strict("star_flair_mode beyond_cap\n").unwrap();
+        let mut cfg = replay_heroes(HeroMode::On, &[101]);
+        cfg.overload.rare_prob_pct = 100;
+        let cfg = Arc::new(cfg);
+        let mut background = [
+            make_match_player(101, 20, PPM_BIT_PMOO, 70, 5000, 15, 8),
+            make_match_player(102, 98, PPM_BIT_PMTT, 188, 9200, 50, 52),
+        ];
+        let mut replay = background.clone();
+        let seed = 0x5C0F_E021;
+        let (_bh, _ba, mut bg) = make_replay_match(&mut background, seed);
+        let (_rh, _ra, mut hl) = make_replay_match(&mut replay, seed);
+        let post = |m: &mut [u8], source| unsafe {
+            apply_in_match_post_call_with_gen(
+                m.as_mut_ptr(),
+                source,
+                Some(&levers),
+                1,
+                Some(&cfg),
+                None,
+            );
+        };
+        let compare = |a: &[Vec<u8>], b: &[Vec<u8>]| {
+            for (p, q) in a.iter().zip(b) {
+                for (offset, len) in [
+                    (MP_FLAIR_SIGNED_OFFSET, 1),
+                    (MP_PPM_OFFSET, 8),
+                    (MP_EFF_FLAIR_OFFSET, 4),
+                    (MP_FLAIR_ROLLED_OFFSET, 4),
+                    (MP_DRIB_ROLLED_OFFSET, 4),
+                    (MP_FT_ROLLED_OFFSET, 4),
+                    (MP_SALT_OFFSET, 4),
+                ] {
+                    assert_eq!(p[offset..offset + len], q[offset..offset + len], "{offset:#x}");
+                }
+            }
+        };
+        for tick in [1, 480, 481] {
+            set_match_tick(&mut bg, tick);
+            set_match_tick(&mut hl, tick);
+            if tick >= 480 {
+                let refresh = if tick == 480 { -5000 } else { tick };
+                for players in [&mut background, &mut replay] {
+                    for p in players.iter_mut() {
+                        for (off, value) in [
+                            (MP_LAST_REFRESH_TICK_OFFSET, refresh),
+                            (MP_LAST_T3_ROLL_TICK_OFFSET, tick),
+                            (MP_FLAIR_ROLLED_OFFSET, 9),
+                            (MP_DRIB_ROLLED_OFFSET, 4),
+                            (MP_FT_ROLLED_OFFSET, 3),
+                            (MP_EFF_FLAIR_OFFSET, 50),
+                            (MP_SALT_OFFSET, 30001 + tick),
+                        ] {
+                            p[off..off + 4].copy_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    let carrier = if tick == 480 {
+                        players[0].as_ptr() as usize
+                    } else {
+                        0
+                    };
+                    players[0][MP_BALL_CARRIER_OFFSET..MP_BALL_CARRIER_OFFSET + 8]
+                        .copy_from_slice(&carrier.to_ne_bytes());
+                }
+            }
+            post(&mut hl, Commentary); // Watched-only dead ball, before either pressing call.
+            compare(&background, &replay);
+            post(&mut bg, Pressing);
+            post(&mut hl, Pressing);
+            compare(&background, &replay);
+            assert_eq!(background[0][MP_FLAIR_SIGNED_OFFSET], 98);
+            assert_eq!(read_i32(&background[1], MP_EFF_FLAIR_OFFSET), 90);
+            if tick == 480 {
+                assert_ne!(read_i32(&background[0], MP_SALT_OFFSET), 30001 + tick);
+            }
+            post(&mut hl, Commentary);
+            compare(&background, &replay);
+        }
+        for m in [&mut bg, &mut hl] {
+            let restored = unsafe { hero_runtime::restore_match_if_needed(m.as_mut_ptr(), None) };
+            assert_eq!(restored, 1);
+        }
+        compare(&background, &replay);
+    }
+
+    #[test]
+    fn commentary_only_excludes_unique_eligible_heroes_without_running_hero_mode() {
+        use crate::match_cache::layout::{MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET};
+
+        hero_runtime::isolated_store(|| {
+            let levers = LeverConfig::parse_strict("star_flair_mode commentary\n").unwrap();
+            let mut cfg = replay_heroes(HeroMode::On, &[11, 13, 14, 15]);
+            cfg.players[3].allow_gk = true;
+            let mut cfg = Arc::new(cfg);
+            let mut players = [11, 12, 13, 14, 15, 11, 13]
+                .map(|uid| make_match_player(uid, 98, PPM_BIT_PMTT, 188, 9200, 50, 52));
+            players[3][MP_GK_POS_OFFSET] = 15;
+            players[4][MP_GK_POS_OFFSET] = 15;
+            players[5][MP_STATUS_OFFSET] = 2; // Bench copy does not disqualify UID 11.
+            players[6][MP_STATUS_OFFSET] = 7;
+            let original = players.clone();
+            let (_home, _away, mut m) = make_replay_match(&mut players, 0x5C0F_E022);
+            let before = hero_runtime::hero_stats();
+            let generation = match_cache::snapshot_generation();
+            let exclusions = |m: &mut [u8], cfg: &HeroConfig| unsafe {
+                hero_runtime::collect_readonly_hero_exclusions(m.as_mut_ptr(), cfg).to_vec()
+            };
+            assert!(exclusions(&mut m, &replay_heroes(HeroMode::On, &[])).is_empty());
+            assert!(exclusions(&mut m, &replay_heroes(HeroMode::Off, &[11])).is_empty());
+            {
+                use crate::match_cache::layout::{ExtendedLayoutVersion, ScopedExtendedLayout};
+                let _layout = ScopedExtendedLayout::new(ExtendedLayoutVersion::Unsupported);
+                assert!(exclusions(&mut m, &cfg).is_empty());
+            }
+            let eligible = exclusions(&mut m, &cfg);
+            assert_eq!(eligible, [players[0].as_ptr() as usize, players[4].as_ptr() as usize]);
+            assert!(players == original);
+            let post = |m: &mut [u8], cfg: &Arc<HeroConfig>| unsafe {
+                apply_in_match_post_call_with_gen(
+                    m.as_mut_ptr(),
+                    MatchTickSource::Commentary,
+                    Some(&levers),
+                    1,
+                    Some(cfg),
+                    None,
+                );
+            };
+            post(&mut m, &cfg);
+            for i in [0, 3, 4, 5] {
+                assert!(players[i] == original[i]);
+            }
+            for i in [1, 2, 6] {
+                assert_eq!(read_i32(&players[i], MP_EFF_FLAIR_OFFSET), 90);
+            }
+            m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK;
+            assert!(exclusions(&mut m, &cfg).is_empty());
+            m[MATCH_FINISHED_OFFSET] = 0;
+            m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4]
+                .copy_from_slice(&hero_runtime::SHADOW_SIM_MATCH_SEED.to_le_bytes());
+            assert!(exclusions(&mut m, &cfg).is_empty());
+            m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4]
+                .copy_from_slice(&0x5C0F_E022u32.to_le_bytes());
+            Arc::make_mut(&mut cfg).mode = HeroMode::Observe;
+            assert!(exclusions(&mut m, &cfg).is_empty());
+            post(&mut m, &cfg);
+            assert_eq!(read_i32(&players[0], MP_EFF_FLAIR_OFFSET), 90);
+            assert_eq!(hero_runtime::hero_stats(), before);
+            assert_eq!(match_cache::snapshot_generation(), generation);
+            assert!(!hero_runtime::has_active_snapshots());
+
+            Arc::make_mut(&mut cfg).mode = HeroMode::On;
+            let handled = unsafe {
+                hero_runtime::apply_in_match_heroes(
+                    m.as_mut_ptr(),
+                    Some(&cfg),
+                    MatchTickSource::Pressing,
+                    None,
+                )
+            };
+            assert_eq!(handled.as_slice(), eligible.as_slice());
+            let restored = unsafe { hero_runtime::restore_match_if_needed(m.as_mut_ptr(), None) };
+            assert_eq!(restored, 2);
+        });
+    }
+
+    #[test]
+    fn disabled_eligible_source_drops_reused_match_without_restoring() {
+        use MatchTickSource::{Commentary, Pressing};
+
+        hero_runtime::isolated_store(|| {
+            let cfg = Arc::new(replay_heroes(HeroMode::On, &[16]));
+            for installed in [true, false] {
+                for tick in [1, 2] {
+                    for (change_home, change_away) in [(true, false), (false, true), (true, true)] {
+                        let mut players = [
+                            make_match_player(16, 20, 0, 70, 5000, 15, 8),
+                            make_match_player(17, 30, 0, 70, 5000, 15, 8),
+                        ];
+                        let (home, away, mut m) = make_replay_match(&mut players, 0x5C0F_E024);
+                        set_match_tick(&mut m, 1);
+                        let source = if installed { Pressing } else { Commentary };
+                        unsafe {
+                            apply_in_match_post_call_with_policy(
+                                m.as_mut_ptr(), source, installed, None, 0, Some(&cfg), None,
+                            );
+                        }
+                        assert!(hero_runtime::has_active_snapshots());
+                        let fresh = players.clone();
+                        let mut h2 = home.clone();
+                        let mut a2 = away.clone();
+                        if change_home {
+                            m[MATCH_HOME_TEAM_OFFSET..MATCH_HOME_TEAM_OFFSET + 8]
+                                .copy_from_slice(&(h2.as_mut_ptr() as usize).to_ne_bytes());
+                        }
+                        if change_away {
+                            m[MATCH_AWAY_TEAM_OFFSET..MATCH_AWAY_TEAM_OFFSET + 8]
+                                .copy_from_slice(&(a2.as_mut_ptr() as usize).to_ne_bytes());
+                        }
+                        set_match_tick(&mut m, tick);
+                        let stats = hero_runtime::hero_stats();
+                        if installed {
+                            dispatch_in_match_with_state(m.as_mut_ptr(), Commentary, true, true);
+                            assert!(hero_runtime::has_active_snapshots());
+                        }
+                        dispatch_in_match_with_state(m.as_mut_ptr(), source, installed, true);
+                        assert!(!hero_runtime::has_active_snapshots());
+                        assert_eq!(hero_runtime::hero_stats(), stats);
+                        assert!(players == fresh);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn disabled_restore_waits_for_the_eligible_source() {
+        use MatchTickSource::{Commentary, Pressing};
+
+        let cfg = Arc::new(replay_heroes(HeroMode::On, &[16]));
+        let mut players = [make_match_player(16, 20, 0, 70, 5000, 15, 8)];
+        let original = players.clone();
+        let (_home, _away, mut m) = make_match(&mut players, 0x5C0F_E023);
+        for installed in [true, false] {
+            unsafe {
+                apply_in_match_post_call_with_policy(
+                    m.as_mut_ptr(),
+                    if installed { Pressing } else { Commentary },
+                    installed,
+                    None,
+                    0,
+                    Some(&cfg),
+                    None,
+                );
+            }
+            let boosted = players.clone();
+            assert_ne!(
+                boosted[0][MP_FLAIR_SIGNED_OFFSET],
+                original[0][MP_FLAIR_SIGNED_OFFSET]
+            );
+            dispatch_in_match_with_state(m.as_mut_ptr(), Commentary, installed, true);
+            if installed {
+                assert!(players == boosted);
+                dispatch_in_match_with_state(m.as_mut_ptr(), Pressing, installed, true);
+            }
+            assert!(players == original);
+        }
     }
 
     #[test]

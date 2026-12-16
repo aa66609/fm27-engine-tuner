@@ -92,7 +92,7 @@ pub enum StarFlairMode {
     Off,
     /// Pre-match Star Gate only (`GAME_MATCH_BUILDER::vtable[20]`; vanilla `eff_flair <= 50` ceiling).
     VanillaCap,
-    /// Pre-match Star Gate + in-match dual hooks (`pressing` primary + `commentary` watched fallback).
+    /// Pre-match Star Gate + pressing, falling back to watched commentary only if pressing is unavailable.
     BeyondCap,
     /// Pre-match Star Gate + pressing hook only (`MATCH_PRESSING_MANAGER_DEFENDER::vtable[1]`).
     PressingOnly,
@@ -131,11 +131,14 @@ impl StarFlairMode {
         !matches!(self, Self::Off)
     }
 
+    /// Mode capability, independent of which hooks the runtime installed.
     #[inline]
     pub fn uses_pressing_hook(self) -> bool {
         matches!(self, Self::BeyondCap | Self::PressingOnly)
     }
 
+    /// Mode capability. For `BeyondCap`, the runtime only dispatches commentary when the
+    /// pressing hook was not installed; `CommentaryOnly` explicitly selects commentary.
     #[inline]
     pub fn uses_commentary_hook(self) -> bool {
         matches!(self, Self::BeyondCap | Self::CommentaryOnly)

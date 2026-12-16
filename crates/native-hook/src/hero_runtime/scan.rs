@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 
-use fm27_tuner_core::HeroConfig;
+use fm27_tuner_core::{HeroConfig, HeroMode};
 
-use crate::hero_runtime::state::is_natural_attacker;
+use crate::hero_runtime::state::{TeamPtrPair, is_natural_attacker};
 use crate::match_cache::layout::{
-    ExtendedOffsets, MATCH_AWAY_TEAM_OFFSET, MATCH_HOME_TEAM_OFFSET, MP_FLAIR_SIGNED_OFFSET,
-    MP_GK_POS_OFFSET, MP_POS_BLOCK_LEN, TEAM_COUNT_OFFSET, TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET,
+    ExtendedOffsets, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET, MP_POS_BLOCK_LEN, TEAM_COUNT_OFFSET,
+    TEAM_MAX_SLOTS, TEAM_PLAYERS_OFFSET,
 };
 pub use crate::match_cache::layout::{MP_UID_OFFSET, TEAM_GOALS_OFFSET};
 use crate::match_cache::{
-    HeroCandidate, MAX_HERO_FAST, MAX_MATCH_SLOTS, MatchHeader, MbiCache, ptr_plausible,
+    HandledHeroes, HeroCandidate, MAX_HERO_FAST, MAX_MATCH_SLOTS, MatchHeader, MbiCache,
+    ptr_plausible,
 };
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,12 @@ pub(super) struct ScannedPlayer {
     pub player_ptr: *mut u8,
     pub uid: u32,
     pub status: u8,
+}
+
+impl ScannedPlayer {
+    pub(super) fn is_active(&self) -> bool {
+        matches!(self.status, 1 | 4 | 7)
+    }
 }
 
 impl Default for ScannedPlayer {
@@ -43,17 +50,13 @@ struct Team {
 pub(super) struct Teams([Option<Team>; 2]);
 
 impl Teams {
-    pub(super) unsafe fn read(match_ptr: *mut u8, mbi: &mut MbiCache) -> Self {
-        Self(
-            [MATCH_HOME_TEAM_OFFSET, MATCH_AWAY_TEAM_OFFSET].map(|offset| {
-                let ptr = unsafe { match_ptr.add(offset).cast::<*mut u8>().read_unaligned() };
-                if !ptr_plausible(ptr) || !mbi.is_readable(ptr as usize + TEAM_COUNT_OFFSET, 1) {
-                    return None;
-                }
-                let count = unsafe { ptr.add(TEAM_COUNT_OFFSET).cast::<i8>().read() };
-                Some(Team { ptr, count })
-            }),
-        )
+    /// Use only the current header's validated count pages, never a merged store marker.
+    pub(super) unsafe fn from_validated_ptrs(teams: TeamPtrPair) -> Self {
+        Self([teams.home, teams.away].map(|side| {
+            let ptr = side? as *mut u8;
+            let count = unsafe { ptr.add(TEAM_COUNT_OFFSET).cast::<i8>().read() };
+            Some(Team { ptr, count })
+        }))
     }
 
     pub(super) unsafe fn scan(
@@ -162,6 +165,54 @@ pub(super) struct HeroCandBatch {
     pub overflow: bool,
 }
 
+impl HeroCandBatch {
+    pub(super) fn is_duplicate(&self, uid: u32) -> bool {
+        self.active_uid_counts.get(&uid).is_some_and(|&n| n > 1)
+    }
+}
+
+/// CommentaryOnly still respects Hero precedence when pressing owns all Hero mutations.
+/// Use the slow scan's eligibility checks, never its store, cache publication or telemetry.
+pub(crate) unsafe fn collect_readonly_hero_exclusions(
+    match_ptr: *mut u8,
+    cfg: &HeroConfig,
+) -> HandledHeroes {
+    let mut handled = HandledHeroes::new();
+    if cfg.mode != HeroMode::On || cfg.players.is_empty() || !ptr_plausible(match_ptr) {
+        return handled;
+    }
+    let Some(ext) = crate::match_cache::layout::active_extended_offsets() else {
+        return handled;
+    };
+    let mut mbi = MbiCache::new();
+    let Some(header) = (unsafe { super::read_match_header(match_ptr, &mut mbi) }) else {
+        return handled;
+    };
+    if header.finished || header.match_seed == super::SHADOW_SIM_MATCH_SEED {
+        return handled;
+    }
+    let teams = unsafe { Teams::from_validated_ptrs(header.validated_teams(&mut mbi)) };
+    let (players, len, _) = unsafe { teams.scan(&mut mbi, ext) };
+    let scanned = &players[..len];
+    let batch = unsafe { collect_hero_candidates(scanned, cfg, false, &mut mbi, ext) };
+    // UID counts cover both teams, even when the fast candidate array overflows.
+    for sp in scanned {
+        if !sp.is_active() || batch.is_duplicate(sp.uid) {
+            continue;
+        }
+        let Some(spec) = cfg.resolve_player(sp.uid) else {
+            continue;
+        };
+        let addr = sp.player_ptr as usize;
+        if check_hero_player_rw(&mut mbi, addr, ext)
+            && (spec.allow_gk || unsafe { *sp.player_ptr.add(MP_GK_POS_OFFSET) } < 15)
+        {
+            handled.push(addr);
+        }
+    }
+    handled
+}
+
 pub(super) unsafe fn collect_hero_candidates(
     scanned: &[ScannedPlayer],
     hero_cfg: &HeroConfig,
@@ -186,7 +237,7 @@ pub(super) unsafe fn collect_hero_candidates(
             continue;
         }
         out.listed = true;
-        if matches!(sp.status, 1 | 4 | 7) {
+        if sp.is_active() {
             *out.active_uid_counts.entry(sp.uid).or_insert(0) += 1;
         }
         let p_addr = sp.player_ptr as usize;

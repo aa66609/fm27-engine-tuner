@@ -41,6 +41,8 @@ mod platform {
 }
 
 pub use platform::*;
+/// Both internal preview simulators mark their throwaway MATCH clones with this seed.
+pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
 pub const MATCH_FINISHED_MASK: u8 = 0x04;
 pub const TEAM_MAX_SLOTS: usize = 26;
 pub const MP_POS_BLOCK_LEN: usize = 15;
@@ -290,6 +292,9 @@ pub struct HeroCandidate {
 
 #[derive(Clone, Copy)]
 pub struct HeroFastContext {
+    pub home_ptr: usize,
+    pub away_ptr: usize,
+    pub snapshot_gen: u64,
     pub match_seed: u32,
     pub match_clock: i32,
     pub match_tick: i32,

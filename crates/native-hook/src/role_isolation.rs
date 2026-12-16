@@ -12,7 +12,7 @@
 //!   [`BasePlayingDataShadow`] fronted by a collision-free 256-entry lock-free TLS result cache,
 //!   NEVER mutating `this + 0x08..+0x4D` or `this`'s unsynchronized LRU caches (`+0x50..+0xB80`).
 //! - **Design B (Content-Keyed Bounded Snapshot Registry)**: 16-shard 2-generation bounded
-//!   `RwLock` registry (`128 + 128` entries per shard = `2048 + 2048 = 4096` max) keyed by
+//!   `RwLock` registry (32,768 active + 32,768 previous per shard; 1,048,576 entries max) keyed by
 //!   `non_flair_68b` (`attrs[0..41] || attrs[42..69]`) with optional `MATCH_PLAYER + 0x50` UID
 //!   disambiguation. Survives `MATCH` serialization/deserialization, `MATCH_PLAYER::clone`,
 //!   pre-match Star Gate and in-match Hero Mode `#41 Flair` writes, and `levers.cfg` hot-reload.
@@ -21,6 +21,13 @@
 //!   and `[15..69] <= 100`) -> native passthrough; unseen out-of-range (e.g., remapped `.pkm`
 //!   replay from a prior session or ring eviction) -> signed `i8` clamped shadow (`[0, 20]` /
 //!   `[1, 100]`) -> `BASE_vt1`/`BASE_vt2`.
+
+#[cfg(any(test, windows, target_os = "macos"))]
+mod persistence;
+#[cfg(any(test, windows, target_os = "macos"))]
+pub(crate) use persistence::init_global_persistence;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use persistence::PreparedPersistence;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -68,8 +75,8 @@ pub const VT20_A3_UID_OFFSET: usize = 0x40;
 
 /// Number of independent `RwLock` shards in [`SnapshotRegistry`] (power of 2).
 pub const REGISTRY_SHARDS: usize = 16;
-/// Per-shard active/previous generation cap (`16 * 128 = 2048` active + `2048` prev = `4096` max).
-pub const SHARD_GEN_CAPACITY: usize = 128;
+/// Lazy tables: 16 × 32,768 × 2 generations = 1,048,576 entries maximum.
+pub const SHARD_GEN_CAPACITY: usize = 32_768;
 /// Cap on distinct UIDs stored under an identical 68-byte non-Flair attribute fingerprint.
 const MAX_UID_VARIANTS_PER_KEY: usize = 16;
 
@@ -271,6 +278,11 @@ fn hash_bytes_68(key: &[u8; NON_FLAIR_KEY_LEN]) -> u64 {
 }
 
 #[inline]
+fn shard_index(key: &[u8; NON_FLAIR_KEY_LEN]) -> usize {
+    (hash_bytes_68(key) as usize) & (REGISTRY_SHARDS - 1)
+}
+
+#[inline]
 fn hash_tls_slot(
     eval_fn: usize,
     is_oop: bool,
@@ -454,6 +466,8 @@ impl GenTable {
 struct RegistryShard {
     active: GenTable,
     prev: GenTable,
+    #[cfg(any(test, windows, target_os = "macos"))]
+    seq: u64,
 }
 
 impl RegistryShard {
@@ -520,6 +534,9 @@ pub struct SnapshotRegistry {
     shards: [RwLock<RegistryShard>; REGISTRY_SHARDS],
     has_entries: AtomicBool,
     gen_cap: usize,
+    publishes_global_flag: bool,
+    #[cfg(any(test, windows, target_os = "macos"))]
+    queue: Option<std::sync::Weak<std::sync::Mutex<persistence::PersistQueueState>>>,
 }
 
 impl SnapshotRegistry {
@@ -533,6 +550,21 @@ impl SnapshotRegistry {
             shards: std::array::from_fn(|_| RwLock::new(RegistryShard::default())),
             has_entries: AtomicBool::new(false),
             gen_cap: cap,
+            publishes_global_flag: false,
+            #[cfg(any(test, windows, target_os = "macos"))]
+            queue: None,
+        }
+    }
+
+    fn global_ram() -> Self {
+        Self { publishes_global_flag: true, ..Self::new() }
+    }
+
+    // Mutations publish under the shard guard, so clear cannot publish a stale false.
+    fn publish_presence(&self, present: bool) {
+        self.has_entries.store(present, Ordering::Release);
+        if self.publishes_global_flag {
+            HAS_VANILLA_SNAPSHOTS.store(present, Ordering::Release);
         }
     }
 
@@ -567,13 +599,16 @@ impl SnapshotRegistry {
         }
         let stored_uid = normalize_uid(uid);
         let key = extract_non_flair_key(live_attrs);
-        let shard_idx = (hash_bytes_68(&key) as usize) & (REGISTRY_SHARDS - 1);
+        let shard_idx = shard_index(&key);
         let mut guard = self.shards[shard_idx]
             .write()
             .unwrap_or_else(|e| e.into_inner());
         guard.record(key, stored_uid, *vanilla_attrs, self.gen_cap);
-        drop(guard);
-        self.has_entries.store(true, Ordering::Release);
+        #[cfg(any(test, windows, target_os = "macos"))]
+        self.enqueue(
+            &mut guard, shard_idx, persistence::Kind::Upsert, stored_uid, key, *vanilla_attrs,
+        );
+        self.publish_presence(true);
         true
     }
 
@@ -590,7 +625,7 @@ impl SnapshotRegistry {
             return None;
         }
         let key = extract_non_flair_key(live_attrs);
-        let shard_idx = (hash_bytes_68(&key) as usize) & (REGISTRY_SHARDS - 1);
+        let shard_idx = shard_index(&key);
         let guard = self.shards[shard_idx]
             .read()
             .unwrap_or_else(|e| e.into_inner());
@@ -606,7 +641,7 @@ impl SnapshotRegistry {
         }
         let target_uid = normalize_uid(uid);
         let key = extract_non_flair_key(live_attrs);
-        let shard_idx = (hash_bytes_68(&key) as usize) & (REGISTRY_SHARDS - 1);
+        let shard_idx = shard_index(&key);
         {
             let read_guard = self.shards[shard_idx]
                 .read()
@@ -619,7 +654,14 @@ impl SnapshotRegistry {
         let mut write_guard = self.shards[shard_idx]
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        write_guard.evict(&key, target_uid)
+        let removed = write_guard.evict(&key, target_uid);
+        #[cfg(any(test, windows, target_os = "macos"))]
+        if removed != 0 {
+            self.enqueue(
+                &mut write_guard, shard_idx, persistence::Kind::Evict, target_uid, key, [0; ATTR_BLOCK_LEN],
+            );
+        }
+        removed
     }
 
     /// Inserts `vanilla_attrs` into the registry ONLY if no snapshot is currently present for
@@ -634,7 +676,7 @@ impl SnapshotRegistry {
         }
         let stored_uid = normalize_uid(uid);
         let key = extract_non_flair_key(vanilla_attrs);
-        let shard_idx = (hash_bytes_68(&key) as usize) & (REGISTRY_SHARDS - 1);
+        let shard_idx = shard_index(&key);
         if self.has_entries() {
             let read_guard = self.shards[shard_idx]
                 .read()
@@ -650,8 +692,11 @@ impl SnapshotRegistry {
             return false;
         }
         write_guard.record(key, stored_uid, *vanilla_attrs, self.gen_cap);
-        drop(write_guard);
-        self.has_entries.store(true, Ordering::Release);
+        #[cfg(any(test, windows, target_os = "macos"))]
+        self.enqueue(
+            &mut write_guard, shard_idx, persistence::Kind::Ensure, stored_uid, key, *vanilla_attrs,
+        );
+        self.publish_presence(true);
         true
     }
 
@@ -667,10 +712,14 @@ impl SnapshotRegistry {
             guard.active.clear();
             guard.prev.clear();
         }
-        self.has_entries.store(false, Ordering::Release);
+        #[cfg(any(test, windows, target_os = "macos"))]
+        if self.has_entries() {
+            self.invalidate_queue();
+        }
+        self.publish_presence(false);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, windows, target_os = "macos"))]
     fn total_entries(&self) -> usize {
         self.shards
             .iter()
@@ -710,12 +759,8 @@ pub fn record_vanilla_snapshot_for_player(
     if !allow_unchanged && live_attrs == vanilla_attrs {
         return false;
     }
-    let reg = GLOBAL_REGISTRY.get_or_init(SnapshotRegistry::new);
-    let recorded = reg.record_for_player(uid, live_attrs, vanilla_attrs, allow_unchanged);
-    if recorded {
-        HAS_VANILLA_SNAPSHOTS.store(true, Ordering::Release);
-    }
-    recorded
+    GLOBAL_REGISTRY.get_or_init(SnapshotRegistry::global_ram)
+        .record_for_player(uid, live_attrs, vanilla_attrs, allow_unchanged)
 }
 
 /// Looks up a player's vanilla snapshot from the process-wide Option C registry.
@@ -747,12 +792,8 @@ pub fn ensure_vanilla_snapshot_for_player(uid: u32, vanilla_attrs: &[u8; ATTR_BL
     if !is_valid_vanilla_attr_block(vanilla_attrs) {
         return false;
     }
-    let reg = GLOBAL_REGISTRY.get_or_init(SnapshotRegistry::new);
-    let inserted = reg.ensure_for_player(uid, vanilla_attrs);
-    if inserted {
-        HAS_VANILLA_SNAPSHOTS.store(true, Ordering::Release);
-    }
-    inserted
+    GLOBAL_REGISTRY.get_or_init(SnapshotRegistry::global_ram)
+        .ensure_for_player(uid, vanilla_attrs)
 }
 
 /// Clears the process-wide Option C snapshot registry and resets [`has_vanilla_snapshots`] to
@@ -761,7 +802,6 @@ pub fn clear_vanilla_snapshots() {
     if let Some(reg) = GLOBAL_REGISTRY.get() {
         reg.clear();
     }
-    HAS_VANILLA_SNAPSHOTS.store(false, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -1271,6 +1311,125 @@ mod tests {
         assert_eq!(reg.lookup(1001, &remapped_shared), Some(vanilla_a));
         assert_eq!(reg.lookup(1002, &remapped_shared), Some(vanilla_b));
         assert_eq!(reg.lookup(1003, &remapped_shared), Some(vanilla_c));
+    }
+
+    fn matchday_player(uid: u32) -> ([u8; ATTR_BLOCK_LEN], [u8; ATTR_BLOCK_LEN]) {
+        let mut vanilla = make_vanilla_attrs(3);
+        vanilla[15] = (uid % 100 + 1) as u8;
+        vanilla[16] = (uid / 100 + 1) as u8;
+        let mut live = vanilla;
+        live[22] = 90;
+        (live, vanilla)
+    }
+
+    #[test]
+    fn large_matchday_retains_all_players_including_early_builds() {
+        let old = SnapshotRegistry::with_shard_gen_capacity(128);
+        let current = SnapshotRegistry::new();
+        for uid in 1..=5256 {
+            let (live, vanilla) = matchday_player(uid);
+            assert!(old.record(uid, &live, &vanilla));
+            assert!(current.record(uid, &live, &vanilla));
+        }
+        assert!(old.total_entries() <= 4096);
+        assert!((1..=128).any(|uid| old.lookup(uid, &matchday_player(uid).0).is_none()));
+        assert_eq!(current.total_entries(), 5256);
+        for uid in 1..=5256 {
+            let (live, vanilla) = matchday_player(uid);
+            assert_eq!(current.lookup(uid, &live), Some(vanilla), "UID {uid}");
+        }
+    }
+
+    #[test]
+    fn background_builder_and_replay_without_builder_score_identical_ip_and_oop() {
+        use crate::hook::{
+            ATTR_BLOCK_OFFSET, ProcessOutcome, SnapshotSink, Vtable20State,
+            apply_vtable20_post_call_with_sink,
+        };
+
+        unsafe extern "system" fn score(
+            this: *mut u8,
+            role: u64,
+            _: u32,
+            _: i8,
+            _: i32,
+            _: u8,
+        ) -> u8 {
+            let attr = if role == 1 { 22 } else { ATTR_IDX_FLAIR };
+            unsafe { *this.add(PLAYING_DATA_ATTRS_OFFSET + attr) }
+        }
+
+        let fixture = persistence::tests::Fixture::new();
+        let (reg, mut writer) = fixture.open(SHARD_GEN_CAPACITY);
+        let cfg = fm27_tuner_core::LeverConfig::parse_strict("remap 22 2.0 0.0 1 100\n").unwrap();
+        let state = Vtable20State {
+            disabled: &AtomicBool::new(false),
+            remapped: &AtomicU64::new(0),
+            skipped_scope: &AtomicU64::new(0),
+            warned_missing_vt1: &AtomicBool::new(false),
+            warned_invalid_vt1: &AtomicBool::new(false),
+        };
+        let uid = 80_001u32;
+        let mut player = vec![0u8; 0x1400];
+        player[VT20_A3_UID_OFFSET..VT20_A3_UID_OFFSET + 4].copy_from_slice(&uid.to_le_bytes());
+        let block = VT20_PLAYING_DATA_MINUS_A3 + ATTR_BLOCK_OFFSET;
+        let vanilla = make_vanilla_attrs(4);
+        player[block..block + ATTR_BLOCK_LEN].copy_from_slice(&vanilla);
+        let a3 = player.as_mut_ptr();
+        let result = unsafe {
+            apply_vtable20_post_call_with_sink(
+                a3.add(VT20_PLAYING_DATA_MINUS_A3),
+                a3 as usize,
+                0,
+                || Some(0),
+                &cfg,
+                || false,
+                |_| false,
+                &state,
+                SnapshotSink::Local(&reg),
+                None,
+            )
+        };
+        assert_eq!(result, Some(ProcessOutcome::Remapped { total_players: 1 }));
+        assert_ne!(player[block + 22], vanilla[22]);
+        let ratings = |p: &mut [u8], registry: &SnapshotRegistry| {
+            [false, true].map(|oop| unsafe {
+                dispatch_role_rating(
+                    p.as_mut_ptr().add(block - PLAYING_DATA_ATTRS_OFFSET),
+                    if oop { 2 } else { 1 },
+                    1,
+                    18,
+                    0,
+                    0,
+                    oop,
+                    false,
+                    score as *const () as usize,
+                    score as *const () as usize,
+                    0,
+                    Some(registry),
+                    |_| uid,
+                )
+            })
+        };
+        let background = ratings(&mut player, &reg);
+        assert_eq!(background, [vanilla[22], vanilla[ATTR_IDX_FLAIR]]);
+        for other in 1..=5256 {
+            let (live, original) = matchday_player(other);
+            reg.record(other, &live, &original);
+        }
+        clear_tls_cache();
+        let mut replay = player.clone();
+        replay[block + ATTR_IDX_FLAIR] = 98;
+        assert_eq!(ratings(&mut replay, &reg), background);
+
+        // Restart: no surviving registry, writer, TLS rating, or second builder call.
+        writer.flush_once(&reg).unwrap();
+        drop((reg, writer));
+        clear_tls_cache();
+        let (restored, _writer) = fixture.open(SHARD_GEN_CAPACITY);
+        let mut replay = player.clone();
+        replay[block + ATTR_IDX_FLAIR] = 98;
+        assert_eq!(ratings(&mut replay, &restored), background);
     }
 
     #[test]

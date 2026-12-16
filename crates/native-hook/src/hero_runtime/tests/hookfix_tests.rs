@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::apply_in_match_post_call;
+use crate::hook::{apply_in_match_post_call, apply_in_match_post_call_with_policy};
 use fm27_tuner_core::LeverConfig;
 use std::sync::Arc;
 
@@ -44,6 +44,30 @@ impl Game {
         log: Option<&Logger>,
     ) {
         unsafe { apply_in_match_post_call(self.m.as_mut_ptr(), source, levers, Some(cfg), log) };
+        assert!(
+            self.players
+                .iter()
+                .all(|p| read_i32(p, MP_FLAIR_ROLLED_OFFSET) <= 105)
+        );
+    }
+
+    fn fallback(
+        &mut self,
+        cfg: Option<&Arc<HeroConfig>>,
+        levers: Option<&LeverConfig>,
+        log: Option<&Logger>,
+    ) {
+        unsafe {
+            apply_in_match_post_call_with_policy(
+                self.m.as_mut_ptr(),
+                MatchTickSource::Commentary,
+                false,
+                levers,
+                0,
+                cfg,
+                log,
+            );
+        }
         assert!(
             self.players
                 .iter()
@@ -99,7 +123,832 @@ fn main_match_off_restores_only_surviving_vanilla_bits() {
             None,
         );
     }
+    assert_eq!(game.ppm(), P1, "installed pressing owns restores");
+    game.fallback(None, None, None);
     assert!(game.players == original);
+}
+
+#[test]
+fn same_address_replay_drops_stale_baseline_before_on_off_or_forced_restore() {
+    isolated_store(|| {
+        let mut cfg = overload_on_cfg(UID);
+        cfg.overload.rare_prob_pct = 100;
+        let cfg = Arc::new(cfg);
+        for mode in [Some(HeroMode::On), Some(HeroMode::Off), None] {
+            let mut game = Game::new(UID, P0, 20);
+            let key = first_player_key(&game.m, 50037616, &game.players);
+            let match_key = (key.0, key.1);
+            game.players[0][MP_SALT_OFFSET..MP_SALT_OFFSET + 4]
+                .copy_from_slice(&57983i32.to_le_bytes());
+            set_on_ball(&mut game.players[0], true);
+            game.visit(&cfg);
+            set_tick(&mut game.m, 5000);
+            game.visit(&cfg); // Complete teams and the same Arc exercise the candidate cache.
+            game.visit(&cfg);
+            assert_eq!(tick_counter_of(match_key), Some(5000));
+            let old = snapshot_at(key).unwrap();
+            assert_eq!((old.orig_raw_flair, old.orig_salt), (20, 57983));
+            assert!(old.salt_modified);
+
+            // No finished callback. Reuse the buffers, UID, seed and both refresh stamps.
+            set_tick(&mut game.m, 1);
+            let raw = if mode == Some(HeroMode::On) { 42 } else { 98 };
+            game.players[0].copy_from_slice(&make_hero_player(
+                UID, 1, 1, 20, raw, P1, 80, 11, 5, 4, 12345,
+            ));
+            let fresh = game.players.clone();
+            let before = hero_stats().hero_restores;
+            match mode {
+                Some(HeroMode::On) => {
+                    game.visit(&cfg);
+                    let new = snapshot_at(key).unwrap();
+                    assert_eq!((new.orig_raw_flair, new.orig_salt), (42, 12345));
+                    assert_eq!(game.players[0][MP_FLAIR_SIGNED_OFFSET], 98);
+                    assert_eq!(read_i32(&game.players[0], MP_SALT_OFFSET), 12345);
+                    assert_eq!(hero_stats().hero_restores, before);
+                    game.off();
+                }
+                Some(_) => game.off(),
+                None => assert_eq!(unsafe { restore_match_if_needed(game.m.as_mut_ptr(), None) }, 0),
+            }
+            assert_eq!(
+                hero_stats().hero_restores,
+                before + u64::from(mode == Some(HeroMode::On))
+            );
+            assert!(game.players == fresh);
+            assert_eq!(entries_of(match_key), NOTHING_LEFT);
+        }
+    });
+}
+
+#[test]
+fn normal_seed_switch_drops_snapshots_before_the_old_seed_returns() {
+    isolated_store(|| {
+        let cfg = Arc::new(overload_on_cfg(UID));
+        let unrelated = Arc::new(overload_on_cfg(UID + 1));
+        for active in [true, false] {
+            let mut game = Game::new(UID, P0, 20);
+            let player = first_player_key(&game.m, 50037616, &game.players);
+            let key = (player.0, player.1);
+            game.visit(&cfg);
+            let snap = snapshot_at(player).unwrap();
+            assert_eq!((snap.orig_raw_flair, snap.last_raw_flair), (20, Some(98)));
+            assert_eq!(snap.owned_ppm, P1 & !P0);
+            assert!(has_active_snapshots());
+            let restores = hero_stats().hero_restores;
+
+            // No finish callback. B reuses the address but owns no Hero snapshots.
+            game.m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&99u32.to_le_bytes());
+            let boosted = game.players.clone();
+            if active {
+                game.visit(&unrelated);
+                visits();
+                game.visit(&unrelated);
+                assert_eq!(visits(), (0, 0));
+            } else {
+                game.off();
+            }
+            assert!(!has_active_snapshots());
+            assert_eq!(entries_of(key), NOTHING_LEFT);
+            assert!(game.players == boosted);
+
+            // The fresh A coincidentally matches both old writes, at the same pointers.
+            game.m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&key.1.to_le_bytes());
+            set_tick(&mut game.m, 2);
+            game.players[0].copy_from_slice(&make_hero_player(
+                UID, 1, 1, 20, 98, P1, 80, 11, 5, 4, 12345,
+            ));
+            let fresh = game.players.clone();
+            game.off();
+            assert_eq!(game.players[0][MP_FLAIR_SIGNED_OFFSET], 98);
+            assert_eq!(game.ppm(), P1);
+            assert!(game.players == fresh);
+            assert_eq!(hero_stats().hero_restores, restores);
+        }
+    });
+}
+
+#[test]
+fn cross_thread_tick_rollback_rescans_cached_hero_candidates() {
+    isolated_store(|| {
+        for mode in [HeroMode::On, HeroMode::Observe] {
+            let mut cfg = overload_on_cfg(UID);
+            cfg.mode = mode;
+            let cfg = Arc::new(cfg);
+            assert!(!cfg.resolve_player(UID).unwrap().allow_gk);
+            let mut game = Game::new(UID, P0, 20);
+            let key = first_player_key(&game.m, 50037616, &game.players);
+            let match_key = (key.0, key.1);
+            let cached_gk = |game: &mut Game| unsafe {
+                match_cache::lookup_hero_with(game.m.as_mut_ptr(), &cfg, |_, cands| cands[0].is_gk)
+            };
+            game.visit(&cfg);
+            assert!(matches!(cached_gk(&mut game), match_cache::HeroLookupResult::Candidates(false)));
+            game.visit(&cfg);
+            assert_eq!(tick_counter_of(match_key), Some(1));
+            assert_eq!(snapshot_at(key).is_some(), mode == HeroMode::On);
+
+            // Only the global store sees tick 5000; this thread's TLS still sees tick 1.
+            let generation = match_cache::snapshot_generation();
+            set_tick(&mut game.m, 5000);
+            std::thread::scope(|scope| {
+                scope.spawn(|| game.visit(&cfg));
+            });
+            assert_eq!(tick_counter_of(match_key), Some(5000));
+            assert_eq!(match_cache::snapshot_generation(), generation);
+
+            game.players[0].copy_from_slice(&make_hero_player(
+                UID, 1, 15, 1, 42, P0, 80, 11, 5, 4, 12345,
+            ));
+            if mode == HeroMode::Observe {
+                // Observe counts active UIDs regardless of GK eligibility. Only a rescan
+                // can see this new duplicate in the previously unlisted away slot.
+                game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&UID.to_le_bytes());
+            }
+            let fresh = game.players.clone();
+            let before = hero_stats();
+            for tick in [2, 3] {
+                set_tick(&mut game.m, tick);
+                let handled = unsafe {
+                    apply_in_match_heroes(game.m.as_mut_ptr(), Some(&cfg), MatchTickSource::Pressing, None)
+                };
+                assert!(handled.as_slice().is_empty());
+                assert!(game.players == fresh);
+                assert!(snapshot_at(key).is_none());
+                assert_eq!(tick_counter_of(match_key), Some(tick));
+                assert!(matches!(cached_gk(&mut game), match_cache::HeroLookupResult::Candidates(true)));
+                let after = hero_stats();
+                assert_eq!(after.hero_restores, before.hero_restores);
+                assert_eq!(after.hero_boosts, before.hero_boosts);
+                assert_eq!(after.observe_hits, before.observe_hits);
+                if mode == HeroMode::Observe {
+                    assert!(after.duplicate_uid_skips > before.duplicate_uid_skips);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn cross_thread_tick_rollback_without_snapshots_invalidates_other_thread_candidates() {
+    isolated_store(|| {
+        for mode in [HeroMode::Observe, HeroMode::On] {
+            let mut cfg = overload_on_cfg(UID);
+            cfg.mode = mode;
+            let cfg = Arc::new(cfg);
+            assert!(!cfg.resolve_player(UID).unwrap().allow_gk);
+            let mut game = Game::new(UID, P0, 20);
+            let key = first_player_key(&game.m, 50037616, &game.players);
+            let match_key = (key.0, key.1);
+            let cached_gk = |game: &mut Game| unsafe {
+                match_cache::lookup_hero_with(game.m.as_mut_ptr(), &cfg, |_, cands| cands[0].is_gk)
+            };
+            if mode == HeroMode::On {
+                // Duplicate active UIDs prevent either player from acquiring a snapshot.
+                game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&UID.to_le_bytes());
+            }
+            game.visit(&cfg);
+            assert!(matches!(cached_gk(&mut game), match_cache::HeroLookupResult::Candidates(false)));
+            assert_eq!(tick_counter_of(match_key), Some(1));
+            assert!(!match_has_snapshots(match_key));
+            let generation = match_cache::snapshot_generation();
+
+            let visit_replay = |game: &mut Game, tick| {
+                set_tick(&mut game.m, tick);
+                let before = hero_stats();
+                let handled = unsafe {
+                    apply_in_match_heroes(game.m.as_mut_ptr(), Some(&cfg), MatchTickSource::Pressing, None)
+                };
+                assert!(handled.as_slice().is_empty());
+                assert_eq!(game.players[0][MP_FLAIR_SIGNED_OFFSET], 42);
+                assert!(!match_has_snapshots(match_key));
+                assert_eq!(tick_counter_of(match_key), Some(tick));
+                if mode == HeroMode::Observe {
+                    let after = hero_stats();
+                    assert!(after.duplicate_uid_skips > before.duplicate_uid_skips);
+                    assert_eq!(after.observe_hits, before.observe_hits);
+                }
+                assert!(matches!(cached_gk(game), match_cache::HeroLookupResult::Candidates(true)));
+            };
+
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    set_tick(&mut game.m, 5000);
+                    game.visit(&cfg);
+                    assert_eq!(tick_counter_of(match_key), Some(5000));
+                    assert!(!match_has_snapshots(match_key));
+                    assert_eq!(match_cache::snapshot_generation(), generation);
+
+                    // The worker sees the rollback first, with the same addresses and seed.
+                    game.players[0].copy_from_slice(&make_hero_player(
+                        UID, 1, 15, 1, 42, P0, 80, 11, 5, 4, 12345,
+                    ));
+                    if mode == HeroMode::Observe {
+                        game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4]
+                            .copy_from_slice(&UID.to_le_bytes());
+                    } else {
+                        game.players[1][MP_STATUS_OFFSET] = 0;
+                    }
+                    visit_replay(&mut game, 2);
+                });
+            });
+            // Tick 3 passes both the local (1) and shared (2) tick checks.
+            let replay_generation = match_cache::snapshot_generation();
+            visit_replay(&mut game, 3);
+            assert_eq!(replay_generation, generation + 1);
+        }
+    });
+}
+
+#[test]
+fn bench_only_rollback_invalidates_other_thread_before_gk_promotion() {
+    isolated_store(|| {
+        let cfg = Arc::new(overload_on_cfg(UID));
+        assert!(!cfg.resolve_player(UID).unwrap().allow_gk);
+        let mut game = Game::new(UID, P0, 20);
+        let key = (game.m.as_ptr() as usize, 50037616);
+        let cached_gk = |game: &mut Game| unsafe {
+            match_cache::lookup_hero_with(game.m.as_mut_ptr(), &cfg, |_, cands| cands[0].is_gk)
+        };
+        game.players[0][MP_STATUS_OFFSET] = 0;
+        game.visit(&cfg);
+        assert_eq!(take_probe().tick_counter_after_count, None);
+        assert!(matches!(cached_gk(&mut game), match_cache::HeroLookupResult::Candidates(false)));
+        let generation = match_cache::snapshot_generation();
+        let stats = hero_stats();
+
+        let fresh = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                set_tick(&mut game.m, 5000);
+                game.visit(&cfg);
+                assert_eq!(take_probe().tick_counter_after_count, None);
+                assert_eq!(match_cache::snapshot_generation(), generation);
+
+                // Only B sees the rollback. Neither run has owned a snapshot.
+                set_tick(&mut game.m, 2);
+                game.players[0][MP_STATUS_OFFSET] = 1;
+                game.players[0][MP_GK_POS_OFFSET] = 15;
+                let fresh = game.players.clone();
+                game.visit(&cfg);
+                assert!(game.players == fresh);
+                assert_eq!(tick_counter_of(key), Some(2));
+                assert!(!match_has_snapshots(key));
+                fresh
+            }).join().unwrap()
+        });
+
+        // Tick 3 passes both A's local tick 1 and B's shared tick 2.
+        set_tick(&mut game.m, 3);
+        game.visit(&cfg);
+        assert!(game.players == fresh);
+        assert_eq!(hero_stats(), stats);
+        assert!(!match_has_snapshots(key));
+        assert_eq!(match_cache::snapshot_generation(), generation + 1);
+        assert!(matches!(cached_gk(&mut game), match_cache::HeroLookupResult::Candidates(true)));
+    });
+}
+
+#[test]
+fn pruning_bench_only_markers_invalidates_cached_candidates_once() {
+    isolated_store(|| {
+        let mut guard = store().lock().unwrap();
+        let generation = match_cache::snapshot_generation();
+        for i in 0..33 {
+            guard.begin_tick((i, 1), 1, TeamPtrPair::default(), true, false);
+        }
+        guard.prune_if_oversized((32, 1));
+        assert_eq!(guard.match_states.len(), 1);
+        assert_eq!(guard.match_states[&(32, 1)].counted_tick, None);
+        guard.prune_if_oversized((32, 1));
+        assert_eq!(match_cache::snapshot_generation(), generation + 1);
+    });
+}
+
+#[test]
+fn tick_pruning_preserves_rollback_detection_for_snapshot_owners() {
+    let mut s = HeroRuntimeStore::default();
+    let key = (0x10000, 1);
+    fill_match(&mut s, key, 1);
+    s.stamp_visit(key, 1);
+    s.begin_tick(key, 5000, TeamPtrPair::default(), true, true);
+    for i in 0..40 {
+        s.begin_tick((i, 2), 1, TeamPtrPair::default(), true, true);
+    }
+    s.prune_if_oversized((39, 2));
+    assert!(!s.drop_if_reused(key, 5000, TeamPtrPair::default()));
+    assert!(s.match_owns_snapshots(key));
+    assert!(s.drop_if_reused(key, 1, TeamPtrPair::default()));
+    assert!(!s.match_owns_snapshots(key));
+}
+
+#[test]
+fn dispatched_shadow_drops_only_leaked_clone_snapshots() {
+    isolated_store(|| {
+        let cfg = Arc::new(overload_on_cfg(UID));
+        let mut game = Game::new(UID, P0, 20);
+        let real = first_player_key(&game.m, 50037616, &game.players);
+        let shadow = (real.0, SHADOW_SIM_MATCH_SEED, real.2);
+        let original = game.players.clone();
+        game.visit(&cfg);
+        let baseline = snapshot_at(real).unwrap();
+        let boosted = game.players.clone();
+        let stats = hero_stats();
+        game.m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4]
+            .copy_from_slice(&SHADOW_SIM_MATCH_SEED.to_le_bytes());
+        for finished in [0, MATCH_FINISHED_MASK] {
+            game.m[MATCH_FINISHED_OFFSET] = finished;
+            plant_leaked_shadow_snapshot(shadow, UID);
+            game.visit(&cfg);
+            assert_eq!(entries_of((shadow.0, shadow.1)), NOTHING_LEFT);
+            assert_eq!(snapshot_at(real), Some(baseline));
+            assert_eq!(hero_stats(), stats);
+            assert!(game.players == boosted);
+        }
+        game.m[MATCH_FINISHED_OFFSET] = 0;
+        game.m[MATCH_SEED_OFFSET..MATCH_SEED_OFFSET + 4].copy_from_slice(&real.1.to_le_bytes());
+        game.off();
+        assert!(game.players == original);
+    });
+}
+
+fn set_team(m: &mut [u8], offset: usize, ptr: usize) {
+    m[offset..offset + 8].copy_from_slice(&ptr.to_ne_bytes());
+}
+
+fn tracked_teams(key: MatchKey) -> TeamPtrPair {
+    store().lock().unwrap().match_states[&key].teams
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReuseVisit {
+    On,
+    Off,
+    Observe,
+    Empty(HeroMode),
+    Missing,
+    Forced,
+    Finished,
+    Duplicate,
+    Goalkeeper,
+}
+
+fn check_reused_game(home_changed: bool, away_changed: bool, tick: i32, visit: ReuseVisit) {
+    let mut game = Game::new(UID, P0, 20);
+    let player = first_player_key(&game.m, 50037616, &game.players);
+    let key = (player.0, player.1);
+    let cfg = Arc::new(overload_on_cfg(UID));
+    let mut home = game.home.clone();
+    let mut away = game.away.clone();
+    game.visit(&cfg);
+    assert_eq!(game.ppm(), P1);
+    assert_eq!(snapshot_at(player).unwrap().orig_raw_flair, 20);
+    // Seed both logs to detect bookkeeping surviving an instance change.
+    {
+        let mut guard = store().lock().unwrap();
+        guard.warned_duplicates.insert((key.0, key.1, UID + 1));
+        guard.logged_observe.insert((key.0, key.1, UID + 1));
+    }
+    if home_changed {
+        set_team(&mut game.m, MATCH_HOME_TEAM_OFFSET, home.as_mut_ptr() as usize);
+    }
+    if away_changed {
+        set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, away.as_mut_ptr() as usize);
+    }
+    set_tick(&mut game.m, tick);
+    // Keep the player allocation, UID and both refresh stamps. Inherit the old PPM bits:
+    // an incorrect restore would remove them even when raw Flair no longer matches.
+    game.players[0].copy_from_slice(&make_hero_player(
+        UID, 1, 1, 20, 42, P1, 80, 11, 5, 4, 12345,
+    ));
+    match visit {
+        ReuseVisit::Finished => game.m[MATCH_FINISHED_OFFSET] = MATCH_FINISHED_MASK,
+        ReuseVisit::Duplicate => {
+            game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&UID.to_le_bytes());
+        }
+        ReuseVisit::Goalkeeper => game.players[0][MP_GK_POS_OFFSET] = 15,
+        _ => {}
+    }
+    let fresh = game.players.clone();
+    let before = hero_stats();
+    match visit {
+        ReuseVisit::Off => game.off(),
+        ReuseVisit::Empty(mode) => game.visit(&Arc::new(HeroConfig {
+            mode,
+            ..HeroConfig::default()
+        })),
+        ReuseVisit::Missing => game.fallback(None, None, None),
+        ReuseVisit::Forced => {
+            assert_eq!(unsafe { restore_match_if_needed(game.m.as_mut_ptr(), None) }, 0);
+        }
+        ReuseVisit::Observe => {
+            let mut observe = overload_on_cfg(UID);
+            observe.mode = HeroMode::Observe;
+            let observe = Arc::new(observe);
+            game.visit(&observe);
+            game.visit(&observe);
+        }
+        ReuseVisit::Duplicate => {
+            game.visit(&cfg);
+            game.visit(&cfg);
+        }
+        ReuseVisit::On | ReuseVisit::Finished | ReuseVisit::Goalkeeper => game.visit(&cfg),
+    }
+    let expected = match visit {
+        ReuseVisit::On => {
+            let snap = snapshot_at(player).unwrap();
+            assert_eq!(snap.orig_raw_flair, 42);
+            assert_eq!(snap.owned_ppm, 0);
+            assert_eq!(snap.orig_flair_rolled, 11);
+            assert_eq!(snap.orig_drib_rolled, 5);
+            assert_eq!(snap.orig_ft_rolled, 4);
+            assert_eq!(snap.orig_salt, 12345);
+            assert_eq!(game.players[0][MP_FLAIR_SIGNED_OFFSET], 98);
+            assert_eq!(hero_stats().hero_boosts, before.hero_boosts + 1);
+            (1, true, 0, 0, true)
+        }
+        ReuseVisit::Observe => {
+            assert_eq!(hero_stats().observe_hits, before.observe_hits + 1);
+            (0, true, 0, 1, false)
+        }
+        ReuseVisit::Duplicate => {
+            assert_eq!(hero_stats().duplicate_uid_skips, before.duplicate_uid_skips + 2);
+            (0, true, 1, 0, false)
+        }
+        ReuseVisit::Goalkeeper => (0, true, 0, 0, false),
+        _ => NOTHING_LEFT,
+    };
+    assert_eq!(entries_of(key), expected, "{visit:?}");
+    assert_eq!(hero_stats().hero_restores, before.hero_restores);
+    if expected.1 {
+        assert_eq!(tick_counter_of(key), Some(tick));
+        let teams = tracked_teams(key);
+        let current_home = if home_changed { &home } else { &game.home };
+        let current_away = if away_changed { &away } else { &game.away };
+        assert_eq!(teams.home, Some(current_home.as_ptr() as usize));
+        assert_eq!(teams.away, Some(current_away.as_ptr() as usize));
+        if matches!(visit, ReuseVisit::On) {
+            game.off();
+            assert_eq!(hero_stats().hero_restores, before.hero_restores + 1);
+        } else {
+            store().lock().unwrap().drop_match_unrestored(key);
+        }
+    }
+    assert!(game.players == fresh, "{visit:?}, tick={tick}, home={home_changed}, away={away_changed}");
+    assert_eq!(entries_of(key), NOTHING_LEFT);
+}
+
+#[test]
+fn team_reuse_never_restores_a_previous_instance_even_at_the_same_tick() {
+    isolated_store(|| {
+        for tick in [1, 2] {
+            for (home, away) in [(true, false), (false, true), (true, true)] {
+                for visit in [
+                    ReuseVisit::On, ReuseVisit::Off, ReuseVisit::Observe,
+                    ReuseVisit::Empty(HeroMode::On), ReuseVisit::Empty(HeroMode::Observe),
+                    ReuseVisit::Missing, ReuseVisit::Forced, ReuseVisit::Finished,
+                    ReuseVisit::Duplicate, ReuseVisit::Goalkeeper,
+                ] {
+                    check_reused_game(home, away, tick, visit);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn partial_teams_merge_at_same_tick_and_zero_count_still_identifies_a_team() {
+    isolated_store(|| {
+        let cfg = Arc::new(overload_on_cfg(UID));
+        for initially_unknown in [false, true] {
+            let mut game = Game::new(UID, P0, 20);
+            let player = first_player_key(&game.m, 50037616, &game.players);
+            let key = (player.0, player.1);
+            let a1 = game.away.as_mut_ptr() as usize;
+            if initially_unknown {
+                set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, 0);
+            }
+            game.visit(&cfg);
+            let old = snapshot_at(player).unwrap();
+            let stats = hero_stats();
+            assert_eq!(tracked_teams(key).away, (!initially_unknown).then_some(a1));
+            set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, a1);
+            game.visit(&cfg);
+            assert_eq!(tracked_teams(key).away, Some(a1));
+            #[cfg(any(windows, target_os = "macos"))]
+            let unknowns: &[usize] = &[
+                0,
+                0xffff,
+                usize::MAX,
+                usize::MAX - TEAM_COUNT_OFFSET,
+                usize::MAX - 0x10000,
+            ];
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let unknowns: &[usize] = &[0, 0xffff, usize::MAX, usize::MAX - TEAM_COUNT_OFFSET];
+            for &unknown in unknowns {
+                set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, unknown);
+                game.visit(&cfg);
+                assert_eq!(tracked_teams(key).away, Some(a1));
+                assert_eq!(snapshot_at(player), Some(old));
+                set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, a1);
+                game.visit(&cfg);
+                assert_eq!(snapshot_at(player), Some(old));
+            }
+            game.home[TEAM_COUNT_OFFSET] = 0;
+            game.visit(&cfg);
+            assert_eq!(snapshot_at(player), Some(old));
+            game.home[TEAM_COUNT_OFFSET] = 1;
+            if !initially_unknown {
+                set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, 0);
+                game.visit(&cfg);
+            }
+            assert_eq!(hero_stats(), stats);
+            let mut a2 = game.away.clone();
+            a2[TEAM_COUNT_OFFSET] = 0;
+            set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, a2.as_mut_ptr() as usize);
+            game.players[0][MP_FLAIR_SIGNED_OFFSET] = 42;
+            let fresh = game.players.clone();
+            game.off();
+            assert!(game.players == fresh);
+            assert_eq!(entries_of(key), NOTHING_LEFT);
+            assert_eq!(hero_stats().hero_restores, stats.hero_restores);
+        }
+    });
+}
+
+#[test]
+fn local_run_state_tracks_inactive_ticks_and_rollback_without_publishing() {
+    isolated_store(|| {
+        let mut local = HeroRuntimeStore::default();
+        let key = (0x10000, 10);
+        let generation = match_cache::snapshot_generation();
+        let unknown = TeamPtrPair::default();
+        let known = TeamPtrPair { home: Some(0x20000), away: Some(0x30000) };
+        assert!(local.begin_tick(key, 1, known, false, false));
+        assert!(local.match_states.is_empty());
+        assert!(local.begin_tick(key, 1, unknown, true, false));
+        assert_eq!(local.match_states[&key].counted_tick, None);
+        assert!(local.begin_tick(key, 1, unknown, true, true));
+        assert!(!local.begin_tick(key, 1, known, false, false));
+        assert!(local.begin_tick(key, 2, unknown, false, false));
+        assert_eq!(local.match_states[&key].counted_tick, Some(1));
+        assert_eq!(local.match_states[&key].teams, known);
+        assert_eq!(local.match_states[&key].last_tick, 2);
+        fill_match(&mut local, key, 1);
+        local.sync_flag();
+        assert!(!has_active_snapshots());
+        assert!(local.begin_tick(key, 1, unknown, false, false));
+        assert!(local.match_states.is_empty());
+        assert!(local.snapshots.is_empty());
+        assert_eq!(match_cache::snapshot_generation(), generation);
+        assert!(!has_active_snapshots());
+    });
+}
+
+#[test]
+fn watch_goals_reuse_of_one_base_keeps_other_same_seed_snapshot() {
+    isolated_store(|| {
+        let mut a = Game::new(UID, P0, 20);
+        let mut b = Game::new(UID, P0, 33);
+        let original_b = b.players.clone();
+        let cfg = Arc::new(overload_on_cfg(UID));
+        a.visit(&cfg);
+        b.visit(&cfg);
+        let key_b = first_player_key(&b.m, 50037616, &b.players);
+        let stored_b = snapshot_at(key_b).unwrap();
+        let mut other = a.home.clone();
+        set_team(&mut a.m, MATCH_HOME_TEAM_OFFSET, other.as_mut_ptr() as usize);
+        let fresh_a = a.players.clone();
+        a.off();
+        assert!(a.players == fresh_a);
+        assert_eq!(snapshot_at(key_b), Some(stored_b));
+        assert_eq!(entries_of((key_b.0, key_b.1)), (1, true, 0, 0, true));
+        b.off();
+        assert!(b.players == original_b);
+    });
+}
+
+#[test]
+fn fast_path_rejects_generation_change_after_sampling_before_touching_new_owner() {
+    isolated_store(|| {
+        let mut game = Game::new(UID, P0, 20);
+        let key = first_player_key(&game.m, 50037616, &game.players);
+        let cfg = Arc::new(overload_on_cfg(UID));
+        game.visit(&cfg);
+        let mut new_home = game.home.clone();
+        let new_home_addr = new_home.as_mut_ptr() as usize;
+        let before = match_cache::snapshot_generation();
+        let bumps = match_cache::EVICTION_BUMPS.load(Ordering::Relaxed);
+        let mut after = 0;
+        let mut fresh = None;
+        let result = unsafe {
+            fast_path::sample_then_interleave(game.m.as_mut_ptr(), &cfg, || {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        set_team(&mut game.m, MATCH_HOME_TEAM_OFFSET, new_home_addr);
+                        game.players[0].copy_from_slice(&make_hero_player(
+                            UID, 1, 1, 20, 42, P0, 80, 11, 5, 4, 12345,
+                        ));
+                        game.visit(&cfg);
+                    });
+                });
+                after = match_cache::snapshot_generation();
+                assert!(after > before);
+                fresh = Some(game.players.clone());
+            })
+        };
+        assert!(result.is_none());
+        assert_eq!(match_cache::EVICTION_BUMPS.load(Ordering::Relaxed), bumps);
+        assert_eq!(match_cache::snapshot_generation(), after);
+        assert_eq!(tracked_teams((key.0, key.1)).home, Some(new_home_addr));
+        assert_eq!(snapshot_at(key).unwrap().orig_raw_flair, 42);
+        assert!(game.players == fresh.unwrap());
+        game.off();
+        assert_eq!(game.players[0][MP_FLAIR_SIGNED_OFFSET], 42);
+    });
+}
+
+fn cache_bench_candidate(game: &mut Game, cfg: &Arc<HeroConfig>) -> MatchKey {
+    let key = (game.m.as_ptr() as usize, 50037616);
+    game.players[0][MP_STATUS_OFFSET] = 0;
+    game.visit(cfg);
+    assert_eq!(entries_of(key), (0, true, 0, 0, false));
+    assert_eq!(tick_counter_of(key), None);
+    let generation = match_cache::snapshot_generation();
+    let cached = unsafe {
+        match_cache::lookup_hero_with(game.m.as_mut_ptr(), cfg, |ctx, cands| {
+            assert_eq!(ctx.match_tick, 1);
+            assert_eq!(ctx.snapshot_gen, generation);
+            assert_eq!(cands.len(), 1);
+            cands[0].is_gk
+        })
+    };
+    assert!(matches!(cached, match_cache::HeroLookupResult::Candidates(false)));
+    key
+}
+
+fn visit_and_check_eligibility_rescan(game: &mut Game, cfg: &Arc<HeroConfig>, key: MatchKey) {
+    let fresh = game.players.clone();
+    let before = hero_stats();
+    game.visit(cfg);
+    assert!(game.players == fresh);
+    assert_eq!(hero_stats().hero_restores, before.hero_restores);
+    assert_eq!(hero_stats().hero_boosts, before.hero_boosts);
+    assert_eq!(hero_stats().observe_hits, before.observe_hits);
+    // Observe counts active GKs, so its replay also introduces a duplicate UID.
+    let duplicate = cfg.mode == HeroMode::Observe;
+    assert_eq!(
+        hero_stats().duplicate_uid_skips,
+        before.duplicate_uid_skips + if duplicate { 2 } else { 0 }
+    );
+    assert_eq!(entries_of(key), (0, true, usize::from(duplicate), 0, false));
+    let rescanned = unsafe {
+        match_cache::lookup_hero_with(game.m.as_mut_ptr(), cfg, |_, cands| {
+            (cands[0].is_gk, cands.len())
+        })
+    };
+    assert!(matches!(
+        rescanned,
+        match_cache::HeroLookupResult::Candidates((true, n)) if n == 1 + usize::from(duplicate)
+    ));
+}
+
+#[test]
+fn drop_bookkeeping_invalidates_bench_candidates_before_cross_thread_tick_rollback() {
+    isolated_store(|| {
+        // An unrelated snapshot keeps Off dispatch active for the bench-only match.
+        let mut owner = Game::new(UID, P0, 20);
+        owner.visit(&Arc::new(overload_on_cfg(UID)));
+        assert!(has_active_snapshots());
+        for mode in [HeroMode::On, HeroMode::Observe] {
+            let mut game = Game::new(UID, P0, 20);
+            let mut cfg = overload_on_cfg(UID);
+            cfg.mode = mode;
+            let cfg = Arc::new(cfg);
+            assert!(!cfg.resolve_player(UID).unwrap().allow_gk);
+            let key = cache_bench_candidate(&mut game, &cfg);
+            let generation = match_cache::snapshot_generation();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    set_tick(&mut game.m, 5000);
+                    game.visit(&cfg);
+                    assert_eq!(store().lock().unwrap().match_states[&key].last_tick, 5000);
+                    assert!(!match_has_snapshots(key));
+                    assert_eq!(match_cache::snapshot_generation(), generation);
+                    game.off();
+                    assert_eq!(entries_of(key), NOTHING_LEFT);
+                    assert_eq!(match_cache::snapshot_generation(), generation + 1);
+                    game.off(); // No marker left to invalidate.
+                    assert_eq!(match_cache::snapshot_generation(), generation + 1);
+                });
+            });
+
+            // Tick 2 passes this thread's tick-1 check and there is no shared marker.
+            set_tick(&mut game.m, 2);
+            game.players[0][MP_STATUS_OFFSET] = 1;
+            game.players[0][MP_GK_POS_OFFSET] = 15;
+            if mode == HeroMode::Observe {
+                game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&UID.to_le_bytes());
+            }
+            visit_and_check_eligibility_rescan(&mut game, &cfg, key);
+            assert_eq!(tick_counter_of(key), Some(2));
+            game.off();
+        }
+        owner.off();
+    });
+}
+
+// Stage a same-generation conflict without going through Off, which now invalidates TLS.
+fn detach_bench_marker(key: MatchKey) -> TeamPtrPair {
+    let marker = store().lock().unwrap().match_states.remove(&key).unwrap();
+    assert_eq!(marker.counted_tick, None);
+    assert_eq!(entries_of(key), NOTHING_LEFT);
+    marker.teams
+}
+
+#[test]
+fn fast_path_switched_seed_after_sampling_evicts_and_rescans_gk_eligibility() {
+    isolated_store(|| {
+        let mut game = Game::new(UID, P0, 20);
+        let cfg = Arc::new(overload_on_cfg(UID));
+        assert!(!cfg.resolve_player(UID).unwrap().allow_gk);
+        let key = cache_bench_candidate(&mut game, &cfg);
+        let generation = match_cache::snapshot_generation();
+        let other = (key.0, 99);
+        game.players[0][MP_STATUS_OFFSET] = 1;
+        game.players[0][MP_GK_POS_OFFSET] = 15;
+        let fresh = game.players.clone();
+        let before = hero_stats();
+        let bumps = match_cache::EVICTION_BUMPS.load(Ordering::Relaxed);
+        let result = unsafe {
+            fast_path::sample_then_interleave(game.m.as_mut_ptr(), &cfg, || {
+                // Only the foreign seed has a marker, so drop_if_reused must be false.
+                let teams = detach_bench_marker(key);
+                store().lock().unwrap().begin_tick(other, 1, teams, true, false);
+                assert_eq!(entries_of(other), (0, true, 0, 0, false));
+                assert_eq!(match_cache::snapshot_generation(), generation);
+            })
+        };
+        assert!(result.is_none());
+        assert_eq!(match_cache::EVICTION_BUMPS.load(Ordering::Relaxed), bumps + 1);
+        assert_eq!(match_cache::snapshot_generation(), generation + 1);
+        assert_eq!(entries_of(other), NOTHING_LEFT);
+        assert_eq!(entries_of(key), NOTHING_LEFT);
+        assert!(game.players == fresh);
+
+        assert_eq!(hero_stats(), before);
+        visit_and_check_eligibility_rescan(&mut game, &cfg, key);
+        assert_eq!(tick_counter_of(key), Some(1));
+    });
+}
+
+#[test]
+fn fast_path_same_generation_team_conflict_rescans_gk_and_duplicate_eligibility() {
+    isolated_store(|| {
+        for mode in [HeroMode::On, HeroMode::Observe] {
+            let mut game = Game::new(UID, P0, 20);
+            let mut cfg = overload_on_cfg(UID);
+            cfg.mode = mode;
+            let cfg = Arc::new(cfg);
+            let key = cache_bench_candidate(&mut game, &cfg);
+            let generation = match_cache::snapshot_generation();
+            detach_bench_marker(key);
+            let mut other = game.away.clone();
+            let other_ptr = other.as_mut_ptr() as usize;
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, other_ptr);
+                    game.players[0][MP_STATUS_OFFSET] = 1;
+                    if mode == HeroMode::On {
+                        game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&UID.to_le_bytes());
+                    }
+                    game.visit(&cfg); // B creates only duplicate/observe bookkeeping.
+                });
+            });
+            assert_eq!(tracked_teams(key).away, Some(other_ptr));
+            assert!(!match_has_snapshots(key));
+            assert_eq!(match_cache::snapshot_generation(), generation);
+            let original = game.away.as_mut_ptr() as usize;
+            set_team(&mut game.m, MATCH_AWAY_TEAM_OFFSET, original);
+            game.players[0][MP_GK_POS_OFFSET] = 15;
+            let away_uid = if mode == HeroMode::On { 890 } else { UID };
+            game.players[1][MP_UID_OFFSET..MP_UID_OFFSET + 4].copy_from_slice(&away_uid.to_le_bytes());
+            let cached = unsafe {
+                match_cache::lookup_hero_with(game.m.as_mut_ptr(), &cfg, |ctx, cands| {
+                    assert_eq!(ctx.snapshot_gen, generation);
+                    assert_eq!(ctx.away_ptr, original);
+                    assert_eq!(cands.len(), 1);
+                    cands[0].is_gk
+                })
+            };
+            assert!(matches!(cached, match_cache::HeroLookupResult::Candidates(false)));
+            let bumps = match_cache::EVICTION_BUMPS.load(Ordering::Relaxed);
+            visit_and_check_eligibility_rescan(&mut game, &cfg, key);
+            assert_eq!(match_cache::EVICTION_BUMPS.load(Ordering::Relaxed), bumps + 1);
+            assert_eq!(match_cache::snapshot_generation(), generation + 1);
+            assert_eq!(tracked_teams(key).away, Some(original));
+            store().lock().unwrap().drop_match_unrestored(key);
+        }
+    });
 }
 
 #[test]
@@ -216,14 +1065,16 @@ fn removing_raw_boost_only_restores_the_last_hero_write() {
     }
 }
 
-fn isolated_store(run: impl FnOnce()) {
+pub(crate) fn isolated_store(run: impl FnOnce()) {
     let thread = std::thread::current();
     let name = thread.name().unwrap();
-    if std::env::args_os().any(|arg| arg == name) {
+    const SUBPROC_ENV: &str = "FM27_ISOLATED_SUBPROC";
+    if std::env::var_os(SUBPROC_ENV).is_some_and(|v| v == name) {
         run();
         return;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(SUBPROC_ENV, name)
         .args(["--exact", name])
         .output()
         .unwrap();
@@ -251,10 +1102,15 @@ fn same_tick_misses_take_one_lock_and_scan() {
             cfg.mode = mode;
             let cfg = Arc::new(cfg);
             game.post(&cfg, MatchTickSource::Commentary, None, None);
+            assert_eq!(visits(), (0, 0));
+            game.fallback(Some(&cfg), None, None);
+            assert_eq!(visits(), (1, 1));
             for _ in 0..6 {
+                game.fallback(Some(&cfg), None, None);
                 game.visit(&cfg);
             }
-            assert_eq!(visits(), (1, 1));
+            assert_eq!(visits(), (0, 0));
+            assert_eq!(entries_of((game.m.as_ptr() as usize, 50037616)), NOTHING_LEFT);
         }
     });
 }
@@ -374,18 +1230,22 @@ fn listed_sub_and_starter_are_scanned_on_every_same_tick_call() {
         game.players[0][MP_STATUS_OFFSET] = 0;
         game.visit(&cfg);
         assert_eq!(game.ppm(), P0);
+        let boosts = hero_boosts();
         game.players[0][MP_STATUS_OFFSET] = 1;
-        for source in [
-            MatchTickSource::Commentary,
-            MatchTickSource::Pressing,
-            MatchTickSource::Pressing,
-        ] {
+        game.post(&cfg, MatchTickSource::Commentary, Some(&star), None);
+        assert_eq!(game.ppm(), P0);
+        assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 50);
+        game.fallback(Some(&cfg), Some(&star), None);
+        assert_eq!(game.ppm(), P1);
+        assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 50);
+        for _ in 0..2 {
             game.set_ppm(P0);
-            game.post(&cfg, source, Some(&star), None);
+            game.post(&cfg, MatchTickSource::Pressing, Some(&star), None);
             assert_eq!(game.ppm(), P1);
             assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 50);
         }
         assert_eq!(visits(), (5, 5));
+        assert_eq!(hero_boosts(), boosts + 1);
         game.off();
         assert_eq!(game.ppm(), P0);
     });
@@ -398,8 +1258,12 @@ fn star_boosts_when_hero_scan_is_skipped() {
         let cfg = Arc::new(overload_on_cfg(UID));
         let star = LeverConfig::parse_strict("star_flair_mode beyond_cap\n").unwrap();
         game.make_star();
-        game.post(&cfg, MatchTickSource::Commentary, None, None);
+        game.post(&cfg, MatchTickSource::Commentary, Some(&star), None);
+        assert_eq!(visits(), (0, 0));
         assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 50);
+        game.fallback(Some(&cfg), Some(&star), None);
+        assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 90);
+        game.make_star();
         game.post(&cfg, MatchTickSource::Pressing, Some(&star), None);
         assert_eq!(read_i32(&game.players[0], MP_EFF_FLAIR_OFFSET), 90);
         assert_eq!(visits(), (1, 1));
@@ -434,6 +1298,8 @@ fn same_tick_pressing_writes_log_independently_of_tick_totals() {
         let before = hero_stats();
         let original = game.players.clone();
         game.post(&cfg, MatchTickSource::Commentary, None, Some(&log));
+        assert_eq!(visits(), (0, 0));
+        game.fallback(Some(&cfg), None, Some(&log));
         assert!(game.players == original);
         let mut checkpoints = Vec::new();
         for i in 1..=200 {
@@ -448,6 +1314,9 @@ fn same_tick_pressing_writes_log_independently_of_tick_totals() {
                 game.post(&cfg, MatchTickSource::Pressing, None, Some(&log));
                 game.players[0][MP_DRIB_ROLLED_OFFSET] = 1;
                 game.post(&cfg, MatchTickSource::Commentary, None, Some(&log));
+                assert_eq!(read_i32(&game.players[0], MP_DRIB_ROLLED_OFFSET), 1);
+                game.fallback(Some(&cfg), None, Some(&log));
+                assert!(game.players == original);
             }
         }
         assert_eq!(hero_stats(), before);

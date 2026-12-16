@@ -32,8 +32,9 @@ use std::sync::atomic::Ordering;
 use fm27_tuner_core::{HeroConfig, HeroMode, ResolvedHeroSpec};
 
 use crate::match_cache::layout::{
-    ExtendedOffsets, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET, MATCH_HOME_TEAM_OFFSET,
-    MATCH_SEED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET, MatchTickSource,
+    ExtendedOffsets, MATCH_AWAY_TEAM_OFFSET, MATCH_FINISHED_MASK, MATCH_FINISHED_OFFSET,
+    MATCH_HOME_TEAM_OFFSET, MATCH_SEED_OFFSET, MP_FLAIR_SIGNED_OFFSET, MP_GK_POS_OFFSET,
+    MatchTickSource,
 };
 use crate::logger::Logger;
 use crate::match_cache::{self, HandledHeroes, MbiCache, ptr_plausible};
@@ -42,11 +43,9 @@ pub use crate::match_cache::layout::{MATCH_CLOCK_OFFSET, MATCH_TICK_OFFSET, MP_P
 
 /// `match_seed` the engine writes into the throwaway `MATCH` clones of its two shadow
 /// simulators (`mov` of `0x020F933B` at `0x184C802AE` in `0x184C80240` and at `0x1832928BD`
-/// in `0x183292860`). No hook sees those clones end, so Hero Mode never touches them.
-/// Known limitation: Hero Mode returns an empty handled list on a shadow clone, so Star Boost
-/// (in-match) no longer excludes heroes there. This only affects the throwaway preview clone,
-/// never the real match.
-pub const SHADOW_SIM_MATCH_SEED: u32 = 0x020F_933B;
+/// in `0x183292860`). Hero Mode and Star Boost both skip these clones. Hero Mode still
+/// discards any leaked shadow snapshots without writing to the clone.
+pub use crate::match_cache::layout::SHADOW_SIM_MATCH_SEED;
 
 mod fast_path;
 mod probe;
@@ -56,6 +55,7 @@ mod state;
 mod write_log;
 
 pub use scan::{MP_UID_OFFSET, TEAM_GOALS_OFFSET};
+pub(crate) use scan::collect_readonly_hero_exclusions;
 use scan::{Teams, check_hero_player_rw, collect_hero_candidates};
 pub use snapshot::{HeroSnapshot, RefreshTicks};
 pub use state::{
@@ -64,7 +64,7 @@ pub use state::{
 };
 use state::{
     HERO_BOOSTS, HERO_DUP_SKIPS, HERO_OBSERVE_HITS, HERO_SALT_LOCKS, HeroEvalInput,
-    MatchKey, PlayerSnapshotKey, UidLogKey, emit_info, emit_warn, eval_hero_update, store,
+    MatchKey, PlayerSnapshotKey, TeamPtrPair, UidLogKey, emit_info, emit_warn, eval_hero_update, store,
 };
 
 /// Pure, deterministic Hero Mode per-player evaluator (zero raw pointers, 100% unit-testable).
@@ -133,6 +133,47 @@ unsafe fn restore_player_from_snapshot(
     }
     unsafe { fast_path::restore_verified_player(player_ptr, snap, ext) };
     true
+}
+
+struct HeroMatchHeader {
+    match_seed: u32,
+    match_clock: i32,
+    match_tick: i32,
+    finished: bool,
+    home_ptr: usize,
+    away_ptr: usize,
+}
+
+impl HeroMatchHeader {
+    // Defer even the count-page queries until the caller has ruled out shadow clones.
+    fn validated_teams(&self, mbi: &mut MbiCache) -> TeamPtrPair {
+        TeamPtrPair {
+            home: match_cache::validated_team_ptr(self.home_ptr, mbi),
+            away: match_cache::validated_team_ptr(self.away_ptr, mbi),
+        }
+    }
+}
+
+unsafe fn read_match_header(match_ptr: *mut u8, mbi: &mut MbiCache) -> Option<HeroMatchHeader> {
+    let base = match_ptr as usize;
+    if !mbi.is_readable(base.checked_add(MATCH_SEED_OFFSET)?, 4)
+        || !mbi.is_readable(base.checked_add(MATCH_HOME_TEAM_OFFSET)?, 16)
+        || !mbi.is_readable(base.checked_add(MATCH_CLOCK_OFFSET)?, 4)
+        || !mbi.is_readable(base.checked_add(MATCH_TICK_OFFSET)?, 4)
+        || !mbi.is_readable(base.checked_add(MATCH_FINISHED_OFFSET)?, 1)
+    {
+        return None;
+    }
+    unsafe {
+        Some(HeroMatchHeader {
+            match_seed: match_ptr.add(MATCH_SEED_OFFSET).cast::<u32>().read_unaligned(),
+            match_clock: match_ptr.add(MATCH_CLOCK_OFFSET).cast::<i32>().read_unaligned(),
+            match_tick: match_ptr.add(MATCH_TICK_OFFSET).cast::<i32>().read_unaligned(),
+            finished: *match_ptr.add(MATCH_FINISHED_OFFSET) & MATCH_FINISHED_MASK != 0,
+            home_ptr: match_ptr.add(MATCH_HOME_TEAM_OFFSET).cast::<usize>().read_unaligned(),
+            away_ptr: match_ptr.add(MATCH_AWAY_TEAM_OFFSET).cast::<usize>().read_unaligned(),
+        })
+    }
 }
 
 /// Restores all snapshotted heroes inside `match_ptr` (called when `DISABLED` latches,
@@ -210,17 +251,10 @@ unsafe fn apply_hero_mode_to_match_inner(
 
     let base = match_ptr as usize;
     let mut mbi = MbiCache::new();
-    if !mbi.is_readable(base + MATCH_SEED_OFFSET, 4)
-        || !mbi.is_readable(base + MATCH_HOME_TEAM_OFFSET, 16)
-        || !mbi.is_readable(base + MATCH_CLOCK_OFFSET, 4)
-        || !mbi.is_readable(base + MATCH_TICK_OFFSET, 4)
-        || !mbi.is_readable(base + MATCH_FINISHED_OFFSET, 1)
-    {
+    let Some(header) = (unsafe { read_match_header(match_ptr, &mut mbi) }) else {
         return HandledHeroes::new();
-    }
-
-    let match_seed =
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_SEED_OFFSET) as *const u32) };
+    };
+    let HeroMatchHeader { match_seed, match_clock, match_tick, finished, .. } = header;
     if match_seed == SHADOW_SIM_MATCH_SEED {
         if has_active_snapshots() {
             store()
@@ -230,30 +264,31 @@ unsafe fn apply_hero_mode_to_match_inner(
         }
         return HandledHeroes::new();
     }
-    let match_clock =
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_CLOCK_OFFSET) as *const i32) };
-    let match_tick =
-        unsafe { std::ptr::read_unaligned(match_ptr.add(MATCH_TICK_OFFSET) as *const i32) };
-    let finished = (unsafe { *match_ptr.add(MATCH_FINISHED_OFFSET) } & MATCH_FINISHED_MASK) != 0;
     if finished {
         match_cache::evict_match(base);
         match_cache::clear_pressing_this_cache();
     }
     let restore_only = force_restore_only || finished || hero_cfg.mode == HeroMode::Off;
     let match_key: MatchKey = (base, match_seed);
+    let header_teams = header.validated_teams(&mut mbi);
 
     let mut lock_counted = false;
     if !runtime_active {
         let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
         probe::inc_lock();
         lock_counted = true;
+        // Includes restore_match_if_needed: reject a reused MATCH before even looking up owners.
+        guard.drop_other_seeds_unrestored(base, match_seed);
+        if guard.drop_if_reused(match_key, match_tick, header_teams) {
+            return HandledHeroes::new();
+        }
         if !guard.match_owns_snapshots(match_key) {
             guard.drop_bookkeeping(match_key);
             return HandledHeroes::new();
         }
     }
 
-    let teams = unsafe { Teams::read(match_ptr, &mut mbi) };
+    let teams = unsafe { Teams::from_validated_ptrs(header_teams) };
     let (scanned_buf, scanned_len, team_goals) = unsafe { teams.scan(&mut mbi, ext) };
     let scanned = &scanned_buf[..scanned_len];
     let batch = unsafe { collect_hero_candidates(scanned, hero_cfg, restore_only, &mut mbi, ext) };
@@ -264,15 +299,21 @@ unsafe fn apply_hero_mode_to_match_inner(
     } else {
         probe::inc_lock_and_scan();
     }
+    // Check reuse under the same lock as every snapshot lookup, including after a rescan.
+    let is_new_tick = guard.begin_tick(
+        match_key,
+        match_tick,
+        header_teams,
+        !restore_only && batch.listed,
+        !batch.active_uid_counts.is_empty(),
+    );
     let owns_snapshots_before = guard.match_owns_snapshots(match_key);
 
     guard.visit_counter += 1;
     let visit_stamp = guard.visit_counter;
-    let is_new_tick = guard.last_counted_tick.get(&match_key).copied() != Some(match_tick);
-    if is_new_tick && !batch.active_uid_counts.is_empty() {
-        guard.last_counted_tick.insert(match_key, match_tick);
-    }
-    probe::record_tick_counter(guard.last_counted_tick.get(&match_key).map(|&t| (match_key, t)));
+    probe::record_tick_counter(
+        guard.match_states.get(&match_key).and_then(|st| st.counted_tick.map(|t| (match_key, t))),
+    );
 
     let mut handled_heroes = HandledHeroes::new();
     let mut first_write = None;
@@ -281,16 +322,14 @@ unsafe fn apply_hero_mode_to_match_inner(
         let snap_key: PlayerSnapshotKey = (base, match_seed, sp.player_ptr as usize);
         let uid_key: UidLogKey = (base, match_seed, sp.uid);
         guard.drop_snapshot_of_other_uid(snap_key, sp.uid);
-        let is_active = matches!(sp.status, 1 | 4 | 7);
+        let is_active = sp.is_active();
         let resolved_opt = if restore_only {
             None
         } else {
             hero_cfg.resolve_player(sp.uid)
         };
 
-        let is_dup_conflict = resolved_opt.is_some()
-            && is_active
-            && batch.active_uid_counts.get(&sp.uid).copied().unwrap_or(0) > 1;
+        let is_dup_conflict = resolved_opt.is_some() && is_active && batch.is_duplicate(sp.uid);
         if is_dup_conflict {
             if guard.warned_duplicates.insert(uid_key) {
                 let msg = format!(
@@ -613,8 +652,11 @@ pub(super) unsafe fn ensure_role_isolation_snapshot_before_raw_write(
 }
 
 #[cfg(test)]
+pub(crate) use tests::hookfix_tests::isolated_store;
+
+#[cfg(test)]
 mod tests {
-    mod hookfix_tests;
+    pub(super) mod hookfix_tests;
     mod pk_refresh_tests;
 
     use std::collections::BTreeSet;
@@ -630,7 +672,7 @@ mod tests {
     #[cfg(windows)]
     use crate::memory::{is_range_readable as range_readable, is_range_writable as range_writable};
     use crate::match_cache::layout::{
-        ExtendedLayoutVersion, MATCH_AWAY_TEAM_OFFSET, MP_BALL_CARRIER_OFFSET, MP_CA_OFFSET,
+        ExtendedLayoutVersion, MP_BALL_CARRIER_OFFSET, MP_CA_OFFSET,
         MP_CURRENT_REP_OFFSET, MP_DRIB_ROLLED_OFFSET, MP_EFF_FLAIR_OFFSET, MP_FLAIR_ROLLED_OFFSET,
         MP_FT_ROLLED_OFFSET, MP_LAST_REFRESH_TICK_OFFSET, MP_LAST_T3_ROLL_TICK_OFFSET, MP_PA_OFFSET,
         MP_PPM_OFFSET, MP_SALT_OFFSET, MP_STATUS_OFFSET, ScopedExtendedLayout, TEAM_COUNT_OFFSET,
@@ -1546,7 +1588,7 @@ mod tests {
         let mut s = HeroRuntimeStore::default();
         for &(mp, seed) in &[target, other] {
             fill_match(&mut s, (mp, seed), 3);
-            s.last_counted_tick.insert((mp, seed), 9);
+            s.begin_tick((mp, seed), 9, TeamPtrPair::default(), true, true);
             s.warned_duplicates.insert((mp, seed, 77));
             s.logged_observe.insert((mp, seed, 77));
             s.stamp_visit((mp, seed), 5);
@@ -1557,13 +1599,13 @@ mod tests {
         let (tm, ts) = target;
         let (om, os) = other;
         assert!(!s.match_owns_snapshots(target));
-        assert!(!s.last_counted_tick.contains_key(&target));
+        assert!(!s.match_states.contains_key(&target));
         assert!(!s.warned_duplicates.contains(&(tm, ts, 77)));
         assert!(!s.logged_observe.contains(&(tm, ts, 77)));
         assert!(!s.last_seen.contains_key(&target));
         assert_eq!(owned_match_keys(&s), [other].into_iter().collect());
         assert_eq!(s.snapshots.len(), 3);
-        assert_eq!(s.last_counted_tick.get(&other), Some(&9));
+        assert_eq!(s.match_states.get(&other).map(|st| st.last_tick), Some(9));
         assert!(s.warned_duplicates.contains(&(om, os, 77)));
         assert!(s.logged_observe.contains(&(om, os, 77)));
         assert_eq!(s.last_seen.get(&other), Some(&5));
@@ -2298,9 +2340,9 @@ mod tests {
         store()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .last_counted_tick
+            .match_states
             .get(&match_key)
-            .copied()
+            .and_then(|st| st.counted_tick)
     }
 
     fn stamp_of(match_key: MatchKey) -> Option<u64> {
@@ -2355,7 +2397,7 @@ mod tests {
         assert_eq!(take_probe().scans, 0, "no player scan");
         assert!(handled.is_empty());
         assert!(players[0] == vanilla);
-        assert_eq!(tick_counter_of(match_key), None, "no last_counted_tick key");
+        assert_eq!(tick_counter_of(match_key), None, "no match state");
         assert_eq!(stamp_of(match_key), None, "no last_seen key");
     }
 
@@ -2393,7 +2435,7 @@ mod tests {
         remove_planted(k1_pkey);
         assert_eq!(scans, 0, "K2 owns nothing: no player scan");
         assert!(players[0] == vanilla, "K2's player bytes must not change");
-        assert_eq!(k2_counter, None, "no last_counted_tick[K2]");
+        assert_eq!(k2_counter, None, "no match_states[K2]");
         assert!(k1_left, "K1's snapshot must stay");
     }
 
@@ -2418,7 +2460,7 @@ mod tests {
         remove_planted(k1_pkey);
         assert_eq!(scans, 0, "K2 owns nothing: no player scan");
         assert!(players[0] == vanilla, "K2's player bytes must not change");
-        assert_eq!(k2_counter, None, "no last_counted_tick[K2]");
+        assert_eq!(k2_counter, None, "no match_states[K2]");
         assert!(k1_left, "K1's snapshot must stay");
     }
 
@@ -2548,7 +2590,7 @@ mod tests {
         let (mut s, keys) = six_full_matches();
         for (stamp, &k) in keys.iter().enumerate() {
             s.stamp_visit(k, stamp as u64 + 1);
-            s.last_counted_tick.insert(k, 9);
+            s.begin_tick(k, 9, TeamPtrPair::default(), true, true);
             s.warned_duplicates.insert((k.0, k.1, 77));
             s.logged_observe.insert((k.0, k.1, 77));
         }
@@ -2558,12 +2600,12 @@ mod tests {
 
         assert_eq!(owned_match_keys(&s), [k3, k4, k5, k6].into_iter().collect());
         for k in [k1, k2] {
-            assert!(!s.last_counted_tick.contains_key(&k), "evicted {k:?} tick counter");
+            assert!(!s.match_states.contains_key(&k), "evicted {k:?} match state");
             assert!(!s.warned_duplicates.contains(&(k.0, k.1, 77)), "evicted {k:?} dup log");
             assert!(!s.logged_observe.contains(&(k.0, k.1, 77)), "evicted {k:?} observe log");
         }
         for k in [k3, k4, k5, k6] {
-            assert_eq!(s.last_counted_tick.get(&k), Some(&9));
+            assert_eq!(s.match_states.get(&k).map(|st| st.last_tick), Some(9));
             assert!(s.warned_duplicates.contains(&(k.0, k.1, 77)));
             assert!(s.logged_observe.contains(&(k.0, k.1, 77)));
         }
@@ -2607,14 +2649,14 @@ mod tests {
 
 
     /// Entries the global store holds for `match_key`:
-    /// (snapshots, tick counter, duplicate-UID log entries, observe log entries, stamp).
+    /// (snapshots, run marker, duplicate-UID log entries, observe log entries, stamp).
     fn entries_of(match_key: MatchKey) -> (usize, bool, usize, usize, bool) {
         let guard = store().lock().unwrap_or_else(|e| e.into_inner());
         let of_key = |&(mp, seed, _): &(usize, u32, usize)| (mp, seed) == match_key;
         let log_of_key = |&&(mp, seed, _): &&UidLogKey| (mp, seed) == match_key;
         (
             guard.snapshots.keys().copied().filter(|k| of_key(k)).count(),
-            guard.last_counted_tick.contains_key(&match_key),
+            guard.match_states.contains_key(&match_key),
             guard.warned_duplicates.iter().filter(log_of_key).count(),
             guard.logged_observe.iter().filter(log_of_key).count(),
             guard.last_seen.contains_key(&match_key),
@@ -2760,20 +2802,20 @@ mod tests {
         let mut s = HeroRuntimeStore::default();
         let keep: MatchKey = (0x1000, 1);
         for i in 0..40usize {
-            s.last_counted_tick.insert((0x2000 + i, 2), 1);
+            s.begin_tick((0x2000 + i, 2), 1, TeamPtrPair::default(), true, true);
         }
         for i in 0..200u32 {
             s.logged_observe.insert((0x3000, 3, i));
             s.warned_duplicates.insert((0x3000, 3, i));
         }
-        s.last_counted_tick.insert(keep, 7);
+        s.begin_tick(keep, 7, TeamPtrPair::default(), true, true);
         s.logged_observe.insert((keep.0, keep.1, 9));
         s.warned_duplicates.insert((keep.0, keep.1, 9));
         s.prune_if_oversized(keep);
-        assert!(s.last_counted_tick.len() <= 32);
+        assert!(s.match_states.len() <= 32);
         assert!(s.logged_observe.len() <= 128);
         assert!(s.warned_duplicates.len() <= 128);
-        assert_eq!(s.last_counted_tick.get(&keep), Some(&7));
+        assert_eq!(s.match_states.get(&keep).map(|st| st.last_tick), Some(7));
         assert!(s.logged_observe.contains(&(keep.0, keep.1, 9)));
         assert!(s.warned_duplicates.contains(&(keep.0, keep.1, 9)));
     }
@@ -2804,7 +2846,7 @@ mod tests {
         let mut s = HeroRuntimeStore::default();
         match which {
             0 => {
-                s.last_counted_tick.insert(key, 1);
+                s.begin_tick(key, 1, TeamPtrPair::default(), true, true);
             }
             1 => {
                 s.last_seen.insert(key, 1);
@@ -2820,7 +2862,7 @@ mod tests {
     }
 
     const BOOKKEEPING_MAPS: [&str; 4] =
-        ["last_counted_tick", "last_seen", "warned_duplicates", "logged_observe"];
+        ["match_states", "last_seen", "warned_duplicates", "logged_observe"];
 
     #[test]
     fn inactive_visit_end_drops_each_bookkeeping_map_of_a_match_without_snapshots() {
@@ -2828,7 +2870,7 @@ mod tests {
         for (which, name) in BOOKKEEPING_MAPS.into_iter().enumerate() {
             let mut s = store_with_one_entry(which, key);
             s.finish_visit(key, false, false, 9);
-            assert!(s.last_counted_tick.is_empty(), "{name}: tick counter must go");
+            assert!(s.match_states.is_empty(), "{name}: match state must go");
             assert!(s.last_seen.is_empty(), "{name}: stamp must go");
             assert!(s.warned_duplicates.is_empty(), "{name}: duplicate log must go");
             assert!(s.logged_observe.is_empty(), "{name}: observe log must go");
@@ -2842,12 +2884,12 @@ mod tests {
         fill_match(&mut s, key, 1);
         s.finish_visit(key, false, false, 9);
         assert_eq!(s.snapshots.len(), 1, "the unseen player's snapshot stays");
-        assert_eq!(s.last_counted_tick.get(&key), Some(&1), "owner keeps its tick counter");
+        assert_eq!(s.match_states[&key].last_tick, 1, "owner keeps its tick counter");
         assert_eq!(s.last_seen.get(&key), Some(&9), "owner is stamped");
         let mut s = store_with_one_entry(3, key);
-        s.last_counted_tick.insert(key, 1);
+        s.begin_tick(key, 1, TeamPtrPair::default(), true, true);
         s.finish_visit(key, false, true, 9);
-        assert_eq!(s.last_counted_tick.get(&key), Some(&1));
+        assert_eq!(s.match_states[&key].last_tick, 1);
         assert!(s.logged_observe.contains(&(key.0, key.1, 7)));
     }
 

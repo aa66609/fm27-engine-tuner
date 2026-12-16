@@ -1,6 +1,6 @@
 [package]
 name = "fm27-stage3d"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2024"
 description = "Pure-Rust FM27 local UnityFS 3D asset loader and wgpu offscreen 86-bone skinned match stage renderer"
 
