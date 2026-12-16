@@ -107,9 +107,19 @@ jobs:
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-sync-unwind-v1
+
+      - name: Record Rust and Xcode versions
+        run: |
+          rustc -Vv
+          cargo -V
+          xcodebuild -version
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
@@ -122,8 +132,11 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
           fi
 
+      - name: Test macOS unwind verifier
+        run: python3 -m unittest discover -s scripts -p 'test_verify_macos_unwind.py' -v
+
       - name: Run pure-source workspace unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Verify C# BepInEx 6 plugin build
         run: dotnet build plugin/FM27EngineTuner.Plugin.csproj -c Release
@@ -136,6 +149,7 @@ jobs:
           else
             ./scripts/build-release-macos.sh
           fi
+          git diff --exit-code HEAD -- Cargo.lock
 
       - name: Verify macOS binaries, ZIP layout and checksums
         shell: bash
@@ -147,6 +161,17 @@ jobs:
           unzip -t FM27EngineTuner-*-macos-arm64.zip
           unzip -l FM27EngineTuner-*-macos-arm64.zip | grep -E ' BepInEx/plugins/FM27EngineTuner/libfm27_engine_hook\.dylib$'
           shasum -a 256 -c SHA256SUMS-macos.txt
+
+      - name: Run macOS unwind diagnostics and hook ABI smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOOK=target/plugin-stage/libfm27_engine_hook.dylib
+          python3 scripts/verify_macos_unwind.py verify --json "$HOOK"
+          xcrun otool -L "$HOOK"
+          xcrun llvm-objdump --macho --unwind-info "$HOOK" | head -n 60 || true
+          xcrun dwarfdump --eh-frame "$HOOK" | head -n 60 || true
+          python3 scripts/macos_hook_smoke.py "$HOOK"
 
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
