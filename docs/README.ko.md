@@ -38,11 +38,22 @@ FM27 Engine Tuner는 Football Manager 27용 매치 엔진 조정 데스크톱 �
 
 ![FM27 Engine Tuner v2.3.3 4:4:4 실제 클럽 능력치 대결](../assets/docs/v233-realism-444-duel-en.png)
 
+![FM27 Engine Tuner v2.3.3 7대 리그 실제 5년 범위 및 실점 분포](../assets/docs/v233-realism-leagues-defense-en.png)
+
 <details>
-<summary>선택 참고: <code>FM27FootCaFree</code> 사용자를 위한 호환 검증 (시뮬레이션 및 실기 1시즌)</summary>
+<summary>심층 진단 차트: 매치 엔진 인과 자코비안 및 FM 27.2.1 100 상한 클리핑 증명 (순정)</summary>
+
+![FM27 Engine Tuner v2.3.3 매치 엔진 인과 자코비안 및 27.2.1 상한 증명](../assets/docs/v233-realism-mechanics-cap-en.png)
+
+</details>
+
+<details>
+<summary>선택 참고: <code>FM27FootCaFree</code> 호환 검증 및 4:4:4 DiD 95% 신뢰구간</summary>
 
 - **시뮬레이션 FootCaFree `holdout_420`(`1,680`경기/프리셋)**: **`Realism`** = **`2.780 G/M`**(페어링 Δ `+0.057` vs FCF 바닐라 `2.724`), 오차 **`443.8`**(FCF 바닐라 `468.0`), 클린시트 `25.15%`, 3실점 이상 `16.57%`, **`0.0%` 클리핑**; `RealFootball 1.2.0`(AirMetro)은 `3.056 G/M`(페어링 Δ `+0.334`, 클린시트 `22.49%`, BTTS `60.02%`, `27.9%` 클리핑).
 - **실제 게임 1시즌 Full Detail 커리어(`+FootCaFree`, `12,295`경기, `808,344`회 리맵, 오류 `0`건)**: 1부 7대 리그(`2,414`경기) **`2.954 G/M`**(FCF 바닐라 `2.864` 대비 `+0.090`), 3골 차 이상 **`17.03%`**(실제 `16.95%`), 클린시트 `24.28%`, 3실점 이상 `19.06%`, CA–승점 Spearman **`ρ = 0.705`**(EPL 상위 4팀이 CA 1–4위와 정확히 일치); 2부 7대 리그(`2,681`경기) **`2.746 G/M`** vs FCF 바닐라 `2.760`(과열 없음), CA–승점 **`ρ = 0.525`**(FCF 바닐라 `0.421` 대비 `+0.104`, 전체 최고).
+
+![FM27 Engine Tuner v2.3.3 4:4:4 DiD 신뢰구간 및 FootCaFree 안정성](../assets/docs/v233-realism-did-fcf-en.png)
 
 </details>
 

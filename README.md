@@ -38,11 +38,22 @@ FM27 Engine Tuner is a desktop workbench and BepInEx 6 plugin suite for Football
 
 ![FM27 Engine Tuner v2.3.3 4:4:4 Real-Club Archetype Duel](assets/docs/v233-realism-444-duel-en.png)
 
+![FM27 Engine Tuner v2.3.3 Per-League 5-Year Real Bands and Defensive Profile](assets/docs/v233-realism-leagues-defense-en.png)
+
 <details>
-<summary>Optional: For <code>FM27FootCaFree</code> Users (Simulated Holdout &amp; Live 1-Season Closed-Loop Data)</summary>
+<summary>Deep-Dive Diagnostics: Causal Match-Engine Jacobian &amp; FM 27.2.1 Hard-Cap Proof (Pure Vanilla)</summary>
+
+![FM27 Engine Tuner v2.3.3 Causal Match-Engine Jacobian and FM 27.2.1 Hard-Cap Proof](assets/docs/v233-realism-mechanics-cap-en.png)
+
+</details>
+
+<details>
+<summary>Optional: For <code>FM27FootCaFree</code> Users &amp; 4:4:4 DiD Confidence Intervals (Holdout &amp; Live 1-Season Data)</summary>
 
 - **Simulated FootCaFree `holdout_420` (`N=1,680`/arm)**: **`Realism`** = **`2.780 G/M`** (`+0.057` paired Δ vs FCF vanilla `2.724`), Rank-9 MSM **`443.8`** (vs FCF vanilla `468.0`), CS `25.15%`, GA3+ `16.57%`, **`0.0%` `>100` clip** — vs `RealFootball 1.2.0` (AirMetro) at `3.056 G/M` (`+0.334` paired Δ, CS `22.49%`, BTTS `60.02%`, `27.9%` `>100` clip).
 - **Live 1-Season Closed-Loop Full-Detail Career (`+FootCaFree`, `12,295` matches, `808,344` remaps, `0` errors)**: Top-7 (`2,414` matches) = **`2.954 G/M`** (`+0.090` vs FCF vanilla `2.864`), `3+` margin **`17.03%`** (real `16.95%`), CS `24.28%`, GA3+ `19.06%`, CA–Pts Spearman **`ρ = 0.705`** (EPL Top 4 matched CA ranks `#1–#4` exactly). Tier-2 (`2,681` matches) = **`2.746 G/M`** vs FCF vanilla `2.760` (zero inflation), CA–Pts **`ρ = 0.525`** (`+0.104` over FCF vanilla `0.421`, highest of all tested modes).
+
+![FM27 Engine Tuner v2.3.3 4:4:4 DiD Confidence Intervals and Optional FootCaFree Robustness](assets/docs/v233-realism-did-fcf-en.png)
 
 </details>
 

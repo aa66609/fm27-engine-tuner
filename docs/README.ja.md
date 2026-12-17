@@ -38,11 +38,22 @@ FM27 Engine Tuner は、Football Manager 27 向けのマッチエンジン調整
 
 ![FM27 Engine Tuner v2.3.3 4:4:4 実クラブ能力対決](../assets/docs/v233-realism-444-duel-en.png)
 
+![FM27 Engine Tuner v2.3.3 7大リーグ実データ帯・失点分布](../assets/docs/v233-realism-leagues-defense-en.png)
+
 <details>
-<summary>任意参考：<code>FM27FootCaFree</code> 併用時の検証（模擬テスト＆実機1シーズン検証）</summary>
+<summary>詳細診断チャート：試合エンジン因果ヤコビアン＆ FM 27.2.1 上限100 検証（純バニラ）</summary>
+
+![FM27 Engine Tuner v2.3.3 試合エンジン因果ヤコビアンと 27.2.1 上限検証](../assets/docs/v233-realism-mechanics-cap-en.png)
+
+</details>
+
+<details>
+<summary>任意参考：<code>FM27FootCaFree</code> 併用検証＆ 4:4:4 DiD 95% 信頼区間</summary>
 
 - **模擬 FootCaFree `holdout_420`（各 `1,680` 試合）**：**`Realism`** = **`2.780 G/M`**（ペア Δ `+0.057` vs FCF バニラ `2.724`）、誤差 **`443.8`**（FCF バニラ `468.0`）、無失点 `25.15%`、3失点以上 `16.57%`、**`0.0%` 頭打ち**；`RealFootball 1.2.0`（AirMetro）は `3.056 G/M`（ペア Δ `+0.334`、無失点 `22.49%`、BTTS `60.02%`、`27.9%` 頭打ち）。
 - **実機1シーズン Full Detail 検証（`+FootCaFree`、`12,295` 試合、`808,344` 回リマップ、`0` エラー）**：1部7リーグ（`2,414` 試合）**`2.954 G/M`**（FCF バニラ `2.864` 比 `+0.090`）、3点差以上 **`17.03%`**（実欧州 `16.95%`）、無失点 `24.28%`、3失点以上 `19.06%`、CA–勝点 Spearman **`ρ = 0.705`**（プレミア上位4クラブが CA 1–4位と完全一致）；2部7リーグ（`2,681` 試合）**`2.746 G/M`** vs FCF バニラ `2.760`（過熱なし）、CA–勝点 **`ρ = 0.525`**（FCF バニラ `0.421` 比 `+0.104`、全モード最高）。
+
+![FM27 Engine Tuner v2.3.3 4:4:4 DiD 信頼区間と FootCaFree 堅牢性](../assets/docs/v233-realism-did-fcf-en.png)
 
 </details>
 

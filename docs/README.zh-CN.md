@@ -38,11 +38,22 @@ FM27 Engine Tuner 是面向 Football Manager 27 的比赛引擎调校工作台�
 
 ![FM27 Engine Tuner v2.3.3 4:4:4 属性对决：技术＋精神反超身体](../assets/docs/v233-realism-444-duel-zhcn.png)
 
+![FM27 Engine Tuner v2.3.3 七大联赛真实 5 年区间带与失球分化](../assets/docs/v233-realism-leagues-defense-zhcn.png)
+
 <details>
-<summary>选读：已安装 <code>FM27FootCaFree</code> 用户的兼容实测（模拟盲测与实机 1 赛季闭环）</summary>
+<summary>深度诊断图表：比赛引擎因果雅可比灵敏度与 FM 27.2.1 百点硬上限实证（纯原版）</summary>
+
+![FM27 Engine Tuner v2.3.3 比赛引擎因果雅可比与 27.2.1 硬上限截断实证](../assets/docs/v233-realism-mechanics-cap-zhcn.png)
+
+</details>
+
+<details>
+<summary>选读：已安装 <code>FM27FootCaFree</code> 用户兼容实测与 4:4:4 双重差分 95% 置信区间</summary>
 
 - **模拟 FootCaFree `holdout_420`（每组 `1,680` 场）**：**`Realism`** 场均 **`2.780`**（配对 Δ `+0.057` vs FCF 原版 `2.724`）、误差 **`443.8`**（FCF 原版 `468.0`）、零封 `25.15%`、失 3+ `16.57%`、**`0.0%` 截断**；对照组 `RealFootball 1.2.0`（AirMetro）升至 `3.056`（配对 Δ `+0.334`，零封 `22.49%`，BTTS `60.02%`，`27.9%` 截断）。
 - **实机 1 赛季全细节闭环（`+FootCaFree`，`12,295` 场、`808,344` 次重映射、`0` 错误）**：七大顶级联赛（`2,414` 场）场均 **`2.954`**（比 FCF 原版 `2.864` 高 `0.090`）、3+ 净胜 **`17.03%`**（真实 `16.95%`）、零封 `24.28%`、失 3+ `19.06%`，CA–积分 Spearman **`ρ = 0.705`**（英超前四与 CA 第 1–4 完全一致）；次级 7 联赛（`2,681` 场）场均 **`2.746`** 对 FCF 原版 `2.760`（零通胀），CA–积分 **`ρ = 0.525`**（比 FCF 原版 `0.421` 高 `0.104`，全部受测模式最高）。
+
+![FM27 Engine Tuner v2.3.3 4:4:4 因果双重差分置信区间与 FootCaFree 稳健性实测](../assets/docs/v233-realism-did-fcf-zhcn.png)
 
 </details>
 
