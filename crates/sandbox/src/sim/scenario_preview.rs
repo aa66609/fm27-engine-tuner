@@ -169,7 +169,7 @@ mod tests {
         let van = player_preset_by_id("avg", Lang::ZhTw).profile;
         let tun = player_preset_by_id("superstar", Lang::ZhTw).profile;
         let sc = scenario_preset_by_id("1v3_danger_pocket", Lang::ZhTw).scenario;
-        let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+        let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
         levers.star_flair.mode = StarFlairMode::BeyondCap;
         let patch = SianimPatchConfig::default();
         let req = DuelRequest {
@@ -268,7 +268,7 @@ mod tests {
             let van = player_preset_by_id(player, Lang::En).profile;
             let mut levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
             if player == "avg" {
-                levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+                levers = LeverConfig::from_preset(BuiltinPreset::Realism);
                 levers.star_flair.mode = StarFlairMode::BeyondCap;
             }
             let req = DuelRequest {
@@ -330,7 +330,7 @@ mod tests {
         sc.danger_zone = DangerZone::CounterBreak;
         let req = DuelRequest {
             profile: &player_preset_by_id("avg", Lang::En).profile, scenario: &sc,
-            tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+            tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
             hero_target: &SandboxHeroEvalTarget::default(), patch_cfg: &SianimPatchConfig::default(),
             is_watched_match: true, lang: Lang::En,
         };

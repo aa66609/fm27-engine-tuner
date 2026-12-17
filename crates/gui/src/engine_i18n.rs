@@ -156,32 +156,32 @@ pub const GLOSSARY: &[GlossaryEntry5] = &[
         key: "12 分錨點",
         tab: GlossaryTab::Conv,
         title: LocalizedText::new(
-            "雙錨點（20／12 分）",
-            "双锚点（20／12 分）",
-            "Dual Anchor (20 / 12)",
-            "이중 기준점 (20 / 12)",
-            "二重アンカー（20／12点）",
+            "曲線錨點（寫實：12–13 分）",
+            "曲线锚点（写实：12–13 分）",
+            "Curve Anchor (Realism: 12–13)",
+            "곡선 기준점 (리얼리즘: 12–13점)",
+            "カーブのアンカー（リアル：12–13点）",
         ),
         short_label: LocalizedText::new(
-            "雙錨點",
-            "双锚点",
-            "Dual Anchor",
-            "이중 기준점",
-            "二重アンカー",
+            "曲線錨點",
+            "曲线锚点",
+            "Curve Anchor",
+            "곡선 기준점",
+            "カーブのアンカー",
         ),
         tip: LocalizedText::new(
-            "FM 27.2.0 雙錨點：上限 ≤ 100 的放大類（倍率 > 1）固定在 20 分（原始值 100），避免高分全卡在上限；開啟 127 護盾或才華突破、收斂類與雙腳則固定在 12 分（原始值 60）。",
-            "FM 27.2.0 双锚点：上限 ≤ 100 的放大规则（倍率 > 1）锚定 20 分（原始值 100），防止高分撞顶；开启 127 突破／护盾、收敛规则与双脚则锚定 12 分（原始值 60）。",
-            "FM 27.2.0 dual pivot: expanding rules capped at 100 anchor at rating 20 (raw 100) so elite ratings stay distinct; 127-shield rules, compressing rules, and feet anchor at rating 12 (raw 60).",
-            "FM 27.2.0 상한 연동 이중 기준점: 상한 100 이하 확대 규칙은 평탄화를 막기 위해 20점(원값 100)에, 127 상한·완화 규칙·양발은 12점(원값 60)에 고정합니다.",
-            "FM 27.2.0 の上限連動アンカー：上限 100 以下の拡大ルールは 20 点（内部値 100）に固定して頭打ちを回避。127 緩衝枠・抑制ルール・両足は 12 点（内部値 60）に固定します。",
+            "調整倍率時，曲線繞著錨點展開或收斂。寫實依屬性採用約 12–13 分的錨點；自訂曲線也可固定在頂端 20 分。",
+            "调整倍率时，曲线围绕锚点展开或收敛。写实按属性选用约 12–13 分的锚点；自定义曲线也可固定在顶端 20 分。",
+            "Changing the multiplier stretches or compresses the curve around its anchor. Realism uses ratings near 12–13 by attribute. Custom curves can also anchor at 20.",
+            "배율을 바꾸면 기준점을 중심으로 격차가 커지거나 줄어듭니다. 리얼리즘은 능력치별로 12–13점 부근을, 사용자 지정 곡선은 최고점인 20점도 기준으로 삼을 수 있습니다.",
+            "倍率を変えるとアンカーを中心に差が広がったり縮まったりします。「リアル」は能力ごとに12–13点付近を使い、カスタムでは最高の20点も基準にできます。",
         ),
         dict: LocalizedText::new(
-            "因應 FM 27.2.0 的 100 上限規則，這套工具會依上限自動切換雙錨點：上限 ≤ 100 的放大曲線（倍率 > 1）固定在 20 分（原始值 100）並往負值區向下拉開，避免 16–20 分擠在同個天花板；開啟 127（才華＋9 項護盾）、收斂曲線（倍率 ≤ 1）與雙腳則以 12 分（原始值 60）為支點，讓 18／19／20 分依然層次分明。",
-            "针对 FM 27.2.0 的上限规则，本工具会按上限自动切换双锚点：上限 ≤ 100 的放大规则（倍率 > 1）以 20 分（原始值 100）为锚点向负值区展开，避免 16–20 分撞顶挤在一起；开启 127 突破／护盾（才华与 9 项精神／工作投入）、收敛规则（倍率 ≤ 1）及双脚则以 12 分（原始值 60）为支点，让 18／19／20 分依然保持清晰梯度。",
-            "FM 27.2.0 adapts its anchor to each cap: expanding rules capped at 100 anchor at rating 20 (raw 100) and stretch downward into the negative zone so ratings 16–20 stay cleanly separated. Rules using a 127 cap (Flair + 9 shields), compressing rules (multiplier ≤ 1.0×), and feet anchor at rating 12 (raw 60) so 18, 19, and 20 remain distinct.",
-            "FM 27.2.0 상한 규칙에 맞춰 상한 연동 이중 기준점을 사용합니다. 상한 100 이하 확대 규칙(배율 > 1)은 20점(원값 100)에 고정해 음수 구간으로 펼치고, 127 상한(천재성 + 9개 완충 항목)·완화 규칙·양발은 12점(원값 60)을 기준점으로 삼아 18·19·20점 구분을 살립니다.",
-            "FM 27.2.0 の上限仕様に合わせた連動アンカーです。上限 100 以下の拡大ルール（倍率 > 1）は 20 点（内部値 100）を固定してマイナス側へ伸ばすことで頭打ちを防ぎ、127 緩衝枠（直観力＋9 項目）・抑制ルール・両足は 12 点（内部値 60）を支点にして 18・19・20 点の差を保ちます。",
+            "錨點是套用上下限前，輸入與輸出相等的位置。寫實依屬性採用原始值 58、60.5、61 或 65，畫面顯示約 12–13 分。自訂曲線可固定中段，也可固定頂端 20 分（原始值 100），只向下拉開差距。",
+            "锚点是应用上下限前，输入与输出相等的位置。写实按属性采用原始值 58、60.5、61 或 65，显示为约 12–13 分。自定义曲线可以固定中段，也可以固定顶端 20 分（原始值 100），只向下拉开差距。",
+            "At the anchor, input equals output before clamping. Realism uses raw 58, 60.5, 61 or 65 depending on the attribute, displayed as 12–13. Custom curves can hold the middle steady or pin rating 20 (raw 100) and stretch downward.",
+            "기준점에서는 상하한을 적용하기 전의 입력값과 출력값이 같습니다. 리얼리즘은 능력치별로 원값 58, 60.5, 61 또는 65를 사용하며 화면에는 12–13점으로 표시합니다. 사용자 지정 곡선은 중간 지점이나 최고점인 20점(원값 100)을 고정할 수 있습니다.",
+            "アンカーは上下限を適用する前の入力と出力が等しい点です。「リアル」では能力に応じて内部値58、60.5、61、65を使い、12–13点と表示します。カスタムでは中間点を固定するほか、最高の20点（内部値100）を固定して下方向に差を広げることもできます。",
         ),
     },
     GlossaryEntry5 {
@@ -600,13 +600,13 @@ pub fn split_glossary_spans(text: &str, lang: Lang) -> Vec<TextSpan> {
             triggers.push((g.title_for(lang), key));
         }
     }
-    // Also match single-anchor inline mentions (20-pt / 12-pt) so hover tooltips stay active.
+    // Keep inline anchor mentions linked to the same glossary entry.
     let anchor_aliases: &[&str] = match lang {
-        Lang::ZhTw => &["20 分錨點", "12 分錨點", "雙錨點"],
-        Lang::ZhCn => &["20 分锚点", "12 分锚点", "双锚点"],
-        Lang::En => &["20-Point Anchor", "12-Point Anchor", "Anchor 20", "Anchor 12", "Dual Anchor"],
-        Lang::Ko => &["20점 기준점", "12점 기준점", "20점 앵커", "12점 앵커", "이중 기준점"],
-        Lang::Ja => &["20点アンカー", "12点アンカー", "20点基準", "12点基準", "二重アンカー"],
+        Lang::ZhTw => &["20 分錨點", "12 分錨點", "13 分錨點", "雙錨點"],
+        Lang::ZhCn => &["20 分锚点", "12 分锚点", "13 分锚点", "双锚点"],
+        Lang::En => &["20-Point Anchor", "12-Point Anchor", "13-Point Anchor", "Anchor 20", "Anchor 12", "Anchor 13", "Dual Anchor"],
+        Lang::Ko => &["20점 기준점", "12점 기준점", "13점 기준점", "20점 앵커", "12점 앵커", "이중 기준점"],
+        Lang::Ja => &["20点アンカー", "12点アンカー", "13点アンカー", "20点基準", "12点基準", "13点基準", "二重アンカー"],
     };
     for &alias in anchor_aliases {
         triggers.push((alias, "12 分錨點"));
@@ -1625,6 +1625,20 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn realism_anchor_mentions_share_the_curve_glossary_entry() {
+        for (lang, label) in [
+            (Lang::ZhTw, "13 分錨點"),
+            (Lang::ZhCn, "13 分锚点"),
+            (Lang::En, "13-Point Anchor"),
+            (Lang::Ko, "13점 기준점"),
+            (Lang::Ja, "13点アンカー"),
+        ] {
+            let spans = split_glossary_spans(label, lang);
+            assert!(matches!(spans.as_slice(), [TextSpan::Tip { key: "12 分錨點", .. }]));
         }
     }
 

@@ -12,9 +12,9 @@ using BepInEx.Unity.IL2CPP;
 [assembly: TargetFramework(".NETCoreApp,Version=v6.0", FrameworkDisplayName = ".NET 6.0")]
 [assembly: AssemblyTitle("FM27 Engine Tuner")]
 [assembly: AssemblyProduct("FM27 Engine Tuner")]
-[assembly: AssemblyVersion("2.3.2.0")]
-[assembly: AssemblyFileVersion("2.3.2.0")]
-[assembly: AssemblyInformationalVersion("2.3.2")]
+[assembly: AssemblyVersion("2.3.3.0")]
+[assembly: AssemblyFileVersion("2.3.3.0")]
+[assembly: AssemblyInformationalVersion("2.3.3")]
 
 namespace FM27EngineTuner;
 
@@ -27,7 +27,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27enginetuner.plugin";
     public const string PluginName = "FM27 Engine Tuner";
-    public const string PluginVersion = "2.3.2";
+    public const string PluginVersion = "2.3.3";
 
     private static IntPtr _nativeHookHandle;
 

@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn setting_counts_include_scope_mode_and_each_changed_tier_once() {
         use fm27_tuner_core::{LeverConfig, MatchScope, StarFlairMode};
-        let base = LeverConfig::balanced();
+        let base = LeverConfig::realism();
         let mut edited = base.clone();
         edited.star_flair.t2.min_ca = 160;
         edited.star_flair.t2.min_reputation = 7700;

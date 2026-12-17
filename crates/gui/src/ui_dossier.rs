@@ -6,13 +6,20 @@ use crate::engine::{
     trace_attr_in_state,
 };
 use crate::i18n::{AttrBadgeTone, Lang, attr_name, category_name, dossier_engine_notes};
-use crate::model::{ENGINE_MAX_RAW, attr_category, pivot_fm_for_bounds};
+use crate::model::attr_category;
 use crate::tokens::{FONT_MONO, c, ca, tok, u};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, SharedString, div, prelude::*,
 };
 
-const SCORE5_FM: [i32; 5] = [1, 10, 12, 18, 20];
+fn score5_samples(anchor: i32) -> [i32; 5] {
+    let mut samples = [1, 10, 12, 18, 20];
+    if !samples.contains(&anchor) {
+        samples[2] = anchor;
+        samples.sort_unstable();
+    }
+    samples
+}
 
 impl TunerApp {
     /// Renders an interactive glossary term span (subtle underline + hover tooltip).
@@ -1031,14 +1038,9 @@ impl TunerApp {
     }
 
     fn render_score5_table(&self, id: i32) -> AnyElement {
-        let (a, hi) = self
-            .config
-            .channel(id)
-            .remap
-            .map(|r| (r.a, r.hi))
-            .unwrap_or((1.0, ENGINE_MAX_RAW));
-        let anc_fm = pivot_fm_for_bounds(id, a, hi);
-        let traces: Vec<_> = SCORE5_FM
+        let (anc_fm, _) = self.active_pivot(id);
+        let samples = score5_samples(anc_fm);
+        let traces: Vec<_> = samples
             .iter()
             .map(|&fm| trace_attr_in_state(&self.config, id, fm, self.match_state))
             .collect();
@@ -1065,7 +1067,7 @@ impl TunerApp {
                             .py(u(3.))
                             .child(self.t("顯示", "显示", "FM", "표시", "表示")),
                     )
-                    .children(SCORE5_FM.iter().map(|&fm| {
+                    .children(samples.iter().map(|&fm| {
                         let is_anc = fm == anc_fm;
                         let lbl = match (self.lang, is_anc) {
                             (Lang::ZhTw | Lang::ZhCn, true) => format!("{fm} 分*"),
@@ -1397,6 +1399,18 @@ mod tests {
     use super::*;
     use crate::engine::{axis_max, span_compare};
     use crate::model::LeverConfig;
+
+    #[test]
+    fn score5_samples_include_the_actual_anchor_once() {
+        let cfg = LeverConfig::realism();
+        assert_eq!(score5_samples(cfg.channel_pivot(38).0), [1, 10, 12, 18, 20]);
+        assert_eq!(score5_samples(cfg.channel_pivot(53).0), [1, 10, 13, 18, 20]);
+        for fm in 1..=20 {
+            let samples = score5_samples(fm);
+            assert!(samples.contains(&fm));
+            assert!(samples.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
 
     #[test]
     fn span_bar_pcts_never_panics_on_ceiling_constant_or_negative_slope() {

@@ -3,7 +3,7 @@
 //! Operates strictly on `playing_data` (`MATCH_PLAYER + 0x2E0`) immediately after
 //! `process_attr_block` finishes inside `post_vtable20_return`, using the pre-remap
 //! `vanilla_attrs` snapshot for every eligibility gate so `levers.cfg` remaps (such as
-//! `DEFAULT_BALANCED_CFG` remapping `Technique` to signed `[-60, 100]`) never corrupt
+//! `DEFAULT_REALISM_CFG` remapping `Technique` to signed `[-27, 100]`) never corrupt
 //! star matching.
 //!
 //! Verified offsets on FM27 (`27.2.0+2531741`) `game_plugin.dll`:
@@ -551,14 +551,14 @@ mod preview_equivalence_tests {
         };
         let lever_cfgs = [
             {
-                let mut cfg = LeverConfig::balanced();
+                let mut cfg = LeverConfig::realism();
                 cfg.star_flair = StarFlairConfig::with_mode(StarFlairMode::BeyondCap);
                 cfg
             },
             star("remap 41 1.0 -122.0 -128 100\n", StarFlairMode::BeyondCap),
             star("remap 41 0.5 0.0 1 100\n", StarFlairMode::VanillaCap),
             star("remap 41 2.0 0.0 1 127\n", StarFlairMode::CommentaryOnly),
-            LeverConfig::balanced(),
+            LeverConfig::realism(),
         ];
 
         let mut blocks = Vec::new();

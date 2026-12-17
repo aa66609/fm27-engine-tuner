@@ -191,7 +191,7 @@ impl TunerApp {
     pub(crate) fn render_what_if_controls(&self, cx: &mut Context<Self>) -> Div {
         let lang = self.lang;
         let wi = &self.ws.sandbox.what_if.overrides;
-        let curves: [Option<BuiltinPreset>; 4] = [None, Some(BuiltinPreset::Balanced), Some(BuiltinPreset::Gentle50), Some(BuiltinPreset::VanillaOff)];
+        let curves: [Option<BuiltinPreset>; 4] = [None, Some(BuiltinPreset::Realism), Some(BuiltinPreset::VanillaPace), Some(BuiltinPreset::VanillaOff)];
         let stars: [Option<StarFlairMode>; 4] = [None, Some(STAR_FLAIR_UI_MODES[0]), Some(STAR_FLAIR_UI_MODES[1]), Some(STAR_FLAIR_UI_MODES[2])];
         let heroes: [Option<HeroMode>; 3] = [None, Some(HeroMode::Off), Some(HeroMode::On)];
         let h_presets = [HeroPresetKind::Steady, HeroPresetKind::Showman, HeroPresetKind::Overload];

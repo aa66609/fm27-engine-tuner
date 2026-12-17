@@ -459,7 +459,7 @@ hero_player 103 showman rare=98
 
 #[test]
 fn hook_state_reports_disabled_when_vt20_installed_without_extended_layout() {
-    let mut levers = LeverConfig::balanced();
+    let mut levers = LeverConfig::realism();
     levers.star_flair.mode = StarFlairMode::PressingOnly;
     levers.star_flair.t1.min_ca = 149;
     levers.scope = MatchScope::WatchedOnly;
@@ -518,7 +518,7 @@ fn hook_state_and_force_reload_stale_invalid_lifecycle() {
     assert_eq!(st_err.mode, HeroMode::On);
     assert_eq!(st_err.player_count, 1);
 
-    let mut levers = LeverConfig::balanced();
+    let mut levers = LeverConfig::realism();
     levers.star_flair.mode = StarFlairMode::PressingOnly;
     levers.star_flair.t1.min_ca = 149;
     levers.star_flair.t3.live_eff_flair = 93;

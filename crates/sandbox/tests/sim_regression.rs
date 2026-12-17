@@ -292,7 +292,7 @@ fn cm09_gate_chain_attributes_gate4_non_flair_gate1_and_matched_seeds() {
     }
     assert!(g1_found, "Balance/Strength remap must trigger Gate 1 divergence");
 
-    let bal_levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let bal_levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     let mut matched_found = false;
     for seed in 1u32..=512 {
         let d = engine.generate_duel(&DuelRequest {
@@ -315,7 +315,7 @@ fn cm10_cm11_hidden_5253_phase2_lunge_and_overhead_ball_continuity() {
     let engine = SandboxEngine::new_synthetic();
     let profile = player_preset_by_id("fenomeno", Lang::En).profile;
     let scenario = scenario_preset_by_id("overhead_shot", Lang::En).scenario;
-    let levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     let duel = engine.generate_duel(&DuelRequest {
         profile: &profile, scenario: &scenario, tuned_levers: &levers, tuned_hero: None,
         hero_target: &SandboxHeroEvalTarget::default(), patch_cfg: &SianimPatchConfig::default(),

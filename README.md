@@ -9,12 +9,53 @@ FM27 Engine Tuner is a desktop workbench and BepInEx 6 plugin suite for Football
 
 ---
 
-## What's New in v2.3.2 — Replay & AI vs. AI Highlight Consistency
+## What's New in v2.3.3 — Official `Realism` Preset (`R19`) & macOS Apple Silicon Stability Fix
+
+- **New Official `Realism` Preset (`R19`)**: Calibrated across **52,980 headless real-club FM 27.2.1 matches** (`train_420` plus a strictly disjoint, unseen `holdout_420` spanning 7 European top leagues, 7 Tier-2 leagues, and an equal-cardinality `4:4:4` archetype duel). Formally verified with Z3 SMT and live `27.2.1` DLL proofs (`0` Avoid wraps across all `89/89` IP+OOP roles; `0.0%` `>100` technical/defensive clipping) and validated in live Full-Detail closed-loop career play. Retires the legacy `Balanced` and `Gentle 50%` presets (which over-suppressed scoring), streamlining the built-in lineup to **`Realism`**, **`Vanilla Pace`**, and **`Mod Off`**.
+  - **Symmetric attack/defense curves around real specialist averages (`60.5 / 61.0`)**, untouched GK core, position-neutral `#32 Anticipation` & `#68 Concentration` mixes, `#21/#25/#33/#67` `116` fatigue/OOP shields, `#41 Flair` safe `105` cap, and `16%` mental-assisted Pace/Accel (`0.74x` around `65.0`).
+  - **Key verified gains (Pure Vanilla FM 27.2.1)**: Restores healthy scoring (`2.694 G/M`, `+0.046` paired Δ vs. vanilla `2.646`, `p = 0.415`, within 90% TOST `±0.139`), cuts Rank-9 realism error by **30.0%** (`626.8 → 438.7`, lowest of all tested setups), and widens top-vs-bottom separation (`3+`-goal margin `12.28% → 14.21%`). In equal-cardinality `4:4:4` duels, Physical's GD/Pts share drops from `68.7%/63.3%` to **`44.4%/40.6%`** (`Tech + Mental = 55.6% GD / 59.4% Pts`) — the only tested preset with statistically significant `Tech−Phys` DiD on both GD (`+0.668, p = 0.0036`) and Pts (`+0.825, p = 0.0077`).
+
+### v2.3.3 Pure Vanilla FM 27.2.1 Benchmark (`holdout_420`, `N=1,680`/arm)
+
+**420 strictly unseen real-club fixtures × 4 fresh CRN seeds** (`1,680` matches/arm; IPW equal-league mean across EPL, La Liga, Serie A, Bundesliga, Ligue 1, Eredivisie, and Liga Portugal — **100% Pure Vanilla, without `FM27FootCaFree`**), benchmarked against **35 real European seasons (`2021/22–2025/26`)**:
+
+| Metric (Pure Vanilla `27.2.1`) | Real 7-Lg (5y) | Vanilla FM27 | Old `Balanced` (Retired) | `RealFootball 1.2.0` *(AirMetro, O2)* | **`Realism` (v2.3.3)** |
+|---|---:|---:|---:|---:|---:|
+| **Goals / Match (G/M)\*** | **2.834** | 2.646 | 2.220 (`-0.426`) | 2.879 (`+0.233`) | **2.694 (`+0.046`)** |
+| **Rank-9 Realism Error (MSM↓)** | — | 626.8 | 1,971.8 | 653.6 | **438.7 (`-30.0%`, Best)** |
+| **3+ Goal Margin %** | 16.95% | 12.28% | 9.47% | 15.04% | **14.21% (`+1.93 pp`)** |
+| **Draw % / 0–0 %** | 25.10% / 6.13% | 25.35% / 7.00% | 28.27% / 10.82% | 24.01% / 5.82% | **24.87% / 7.57%** |
+| **Home GA / Away GA** | 1.269 / 1.565 | 1.184 / 1.462 | 0.972 / 1.247 | 1.306 / 1.573 | **1.195 / 1.499** |
+| **Clean Sheet / Concede 3+ (GA3+, side)** | 25.96% / 17.52% | 27.28% / 15.68% | 34.15% / 10.51% | 24.38% / 18.13% | **27.71% / 16.34%** |
+| **Over 2.5 Goals % / BTTS %** | 53.91% / 54.21% | 48.92% / 52.44% | 36.92% / 42.51% | 54.15% / 57.06% | **51.24% / 52.16%** |
+| **Tier-2 7-League G/M (`N=560`/arm)** | — | 2.657 | 1.927 (`-0.730`) | 2.623 (`-0.034`) | **2.466 (`-0.191`)** |
+| **`27.2.1` `>100` Attacker Tech Clipping** | — | 0.0% | 0.0% | 12.2% | **0.0%** |
+| **AI Role Safety (Z3 Avoid / Option C)** | — | N/A | 0/89 + Option C | 6 slots `< -27` (no Option C) | **0/89 + Option C** |
+
+*\*Δ values in parentheses are fixture-paired CRN estimates, so they can differ by `±0.002` from the difference of the rounded column means. Context on **`RealFootball 1.2.0`** (by **AirMetro**, O2): originally tuned on Mac `27.0` before `27.2.x` enforced `raw <= 100`, its `2.521x` slope clips `12.2%` of Top-7 attacker technicals on `27.2.1` and pushes EPL (`3.340`), La Liga (`3.121`), and Serie A (`3.090`) above real-world ranges. In Tier-2 leagues (`2.623` vs. vanilla `2.657`), however, `RealFootball 1.2.0` stays closer to vanilla scoring than `Realism` (`2.466`).*
+
+![FM27 Engine Tuner v2.3.3 Realism 7-League Scoring and Rank-9 Realism Error](assets/docs/v233-realism-7league-en.png)
+
+![FM27 Engine Tuner v2.3.3 4:4:4 Real-Club Archetype Duel](assets/docs/v233-realism-444-duel-en.png)
+
+<details>
+<summary>Optional: For <code>FM27FootCaFree</code> Users (Simulated Holdout &amp; Live 1-Season Closed-Loop Data)</summary>
+
+- **Simulated FootCaFree `holdout_420` (`N=1,680`/arm)**: **`Realism`** = **`2.780 G/M`** (`+0.057` paired Δ vs FCF vanilla `2.724`), Rank-9 MSM **`443.8`** (vs FCF vanilla `468.0`), CS `25.15%`, GA3+ `16.57%`, **`0.0%` `>100` clip** — vs `RealFootball 1.2.0` (AirMetro) at `3.056 G/M` (`+0.334` paired Δ, CS `22.49%`, BTTS `60.02%`, `27.9%` `>100` clip).
+- **Live 1-Season Closed-Loop Full-Detail Career (`+FootCaFree`, `12,295` matches, `808,344` remaps, `0` errors)**: Top-7 (`2,414` matches) = **`2.954 G/M`** (`+0.090` vs FCF vanilla `2.864`), `3+` margin **`17.03%`** (real `16.95%`), CS `24.28%`, GA3+ `19.06%`, CA–Pts Spearman **`ρ = 0.705`** (EPL Top 4 matched CA ranks `#1–#4` exactly). Tier-2 (`2,681` matches) = **`2.746 G/M`** vs FCF vanilla `2.760` (zero inflation), CA–Pts **`ρ = 0.525`** (`+0.104` over FCF vanilla `0.421`, highest of all tested modes).
+
+</details>
+
+- **Fixed macOS Match-Load & Pause Freezes (Apple Silicon)**: Resolved an issue on Apple Silicon Macs where FM27 (27.2.0 / 27.2.1) could freeze while loading into a match or pausing during play when the game's built-in responsiveness watchdog triggered. Verified across Hero Mode Off, Log Only, and Hero Mode On.
+- **Upgrade**: Close FM27 first.
+  - **Desktop workbench (recommended)**: Open `v2.3.3` and click **Apply to FM27**. The app loads your existing `levers.cfg` at startup and preserves it, `heroes.cfg`, the replay cache and your saves. To use the new preset, select **Realism** before applying.
+  - **Standalone ZIP**: Extracting with overwrite **replaces `levers.cfg` with the new Realism defaults**. To keep custom curves, Star Boost and `scope`, skip `levers.cfg` or back it up first. The ZIP contains neither `heroes.cfg` nor the replay cache. Both stay intact, as do your saves.
+
+### Earlier in v2.3.2 — Replay & AI vs. AI Highlight Consistency
 
 - **AI vs. AI Goal Highlights & Cross-Restart Replay Parity**: Unified background simulation and replay rules for **Star Boost** and **Hero Mode**, and added persistent storage for Option C vanilla snapshots (`FM27EngineTuner.optc_cache.bin`, up to `1,048,576` entries) so newly played matches stay consistent on replay — even after closing and reopening FM27.
-- **Cleaner Simulation & Multi-Replay Stability**: Star Boost and Hero Mode now skip the engine's internal preview copies (shadow simulations), and back-to-back highlight/replay viewing across large multi-league saves is hardened against pooled match reuse.
+- **Cleaner Simulation & Multi-Replay Stability**: Star Boost and Hero Mode skip the engine's internal preview copies (shadow simulations), and back-to-back highlight/replay viewing across large multi-league saves is hardened against pooled match reuse.
 - **Important Notes (Pre-v2.3.2 Matches & Hero Mode)**: Matches already played and saved **before v2.3.2** cannot be reconstructed retroactively and may still differ on replay; consistency starts with **new matches played on v2.3.2+**. For **Hero Mode**, choose your Hero roster upfront and avoid frequent swaps — adding/removing a Hero (or toggling Hero Mode) later affects replays of matches played *before* that change. *(By contrast, players naturally developing into or out of **Star Boost** tiers over a save never affect older replays.)*
-- **Upgrade**: Close FM27, then re-run **Apply to FM27** with the `v2.3.2` app or extract the `v2.3.2` standalone ZIP. Your existing `levers.cfg`, `heroes.cfg`, and saves are preserved automatically.
 
 ---
 
@@ -87,18 +128,18 @@ Optional BepInEx 6 UI Toolkit addon to manage `heroes.cfg` inside FM27 without a
 
 ### 5. FM 27.2.0 / 27.2.1 Cap Guide (`100` vs. `127`), Option C AI Role Isolation & macOS Apple Silicon
 
-All 54 modifiable attributes (`15–68`) behave differently above `100` in FM 27.2.0 / 27.2.1. Click **`Apply Recommended Setup`** (or import any external `levers.cfg`) to enable all **10 safe `127` slots** and lock every `<= 100` boundary automatically (`Ctrl+Z` undoable), or toggle `Cap 100 ↔ Cap 127` individually:
+**Realism (R19)** is already calibrated: `#21/#25/#33/#67` use `hi=116` for protection, `#41` uses `hi=105` for a small fresh boost, and the rest stay at `<= 100`. **Apply Recommended Setup** and imports of older `levers.cfg` files correct unsafe caps, mix totals and ineffective over-100 rules without enabling every eligible slot. Use `Ctrl+Z` to undo or switch `Cap 100 ↔ Cap 127` on individual supported attributes. The table covers all 54 attributes (`15–68`):
 
 | Cap Rule | Count | Attributes | FM 27.2.0 / 27.2.1 Behavior & Guidance |
 |---|---:|---|---|
 | **Safe `127` — Fresh Boost** | `1` | `#41 Flair` | **Only** attribute with a genuine fresh-match lift above `100` (when tactical Creative Freedom `<= 15`; stays safely `< 120`). |
 | **Safe `127` — Fatigue / OOP Shield** | `9` | `#20 Marking`, `#21 Off The Ball`, `#25 Vision`, `#32 Anticipation`, `#33 Decisions`, `#35 Positioning`, `#44 Work Rate`, `#67 Composure`, `#68 Concentration` | Fresh-capped at `100`, while `101–127` absorbs heavy match fatigue & `-2×/-3×` out-of-position drops (outfield Technical stats are OOP-exempt). |
 | **Must Stay `<= 100` (Avoid >100)** | `13` | `#39/#40` Feet, `#49 Accel`, `#51 Strength`, `#53 Pace`, `#54 Jumping`, `#55 Leadership`, `#56 Dirtiness`, `#57 Balance`, `#61 Agility`, `#63 Injury`, `#65 Nat. Fitness`, `#66 Determination` | Critical guardrails: `#39/#40` Feet strictly `[1, 100]`, `#55/#66` `<= 101` (keeps Born Leader shouts), `#53 Pace` `<= 100` (prevents 4× tactical distortion), plus `#59 Consistency` & `#62 Important Matches` `>= 0`. |
-| **Keep at `100` (Fresh-Capped)** | `31` | Remaining `15–68` attributes (outfield Technical & Goalkeeping) | Capped at `100` when fresh with little/no shield benefit; anchor FM 20 at `100` so ratings `16–20` stay separated cleanly. |
+| **Keep at `100` (Fresh-Capped)** | `31` | Remaining `15–68` attributes (outfield Technical & Goalkeeping) | Keep `hi <= 100`: fresh values cap at `100` with little shield benefit. Realism spreads low and mid ratings around specialist averages `60.5 / 61.0`, with FM 18–20 naturally reaching `100`. Custom curves can instead anchor FM 20 at `100`. |
 
 - **Option C — Engine-Level AI Role Isolation**: hooks all **89** In-Possession & Out-of-Possession AI role evaluators to read pure vanilla `1–100` snapshots so negative curves never wrap AI role math, drop key weights, or inflate suitability to `100%`.
 - **Option C replay cache (v2.3.2+)**: persists vanilla snapshots to `FM27EngineTuner.optc_cache.bin` next to `levers.cfg` so AI vs. AI goal highlights and match replays stay consistent even after closing and reopening FM27. It grows on demand up to `1,048,576` entries (~`148 MiB` compacted; `224 MiB` hard file limit, plus extra temporary space during compaction).
-- **Auto-Optimize & Safety Guards**: importing any `levers.cfg` / `.zip` / `.rfpreset.json` preserves custom mixes, applies safe `127`/`100` rules, fixes mix totals (`Ctrl+Z` once for raw import, twice to revert), and pairs with **Match-State Preview** (`Fresh 100%` / `50% Cond` / `50% + OOP`) plus a 3-point `realfootball_native` coexistence guard.
+- **Auto-Optimize & Safety Guards**: Importing `levers.cfg` / `.zip` / `.rfpreset.json` keeps custom mix sources, brings disallowed over-100 caps back to `<= 100`, normalizes non-unit positive mix totals to `100%` and repairs ineffective over-100 rules. If repaired, press `Ctrl+Z` once for the original import and twice to revert. Clean imports, including R19, stay unchanged and take one undo. Also available: **Match-State Preview** (`Fresh 100%` / `50% Cond` / `50% + OOP`) plus a 3-point `realfootball_native` coexistence guard.
 - **macOS Apple Silicon (v2.3+)**: native GPUI + Metal 3D Sandbox using `StandaloneOSX` assets, plus `libfm27_engine_hook.dylib` with full Star Gate, Star Boost, Hero Mode, and Option C AI Role Isolation.
 
 ---
@@ -108,47 +149,51 @@ All 54 modifiable attributes (`15–68`) behave differently above `100` in FM 27
 Vanilla FM27 flattens technical and mental separation through three stacked mechanics:
 1. **Uneven pre-curve compression**: before entering the 1–50 match curve, **Technical (`0.60x + 40`)** is squeezed into `22–50` (span **28**), **Vision & Composure (`0.70x + 30`)** into `17–50` (**33**), and **Mental (`0.75x + 25`)** into `14–50` (**36**), while **Physical (`0.90x + 10`)** keeps `7–50` (**43**) and **Jumping Reach** skips compression completely.
 2. **Steady physics vs. dice rolls**: **Pace (99.4%)**, **Jumping Reach / Stamina (100%)**, and **Acceleration (85.7%)** read almost deterministically every tick, whereas **93.0%** of Mental checks (**Decisions 96%**, **Marking 99%**) and **62.0%** of Technical checks (**Technique 77%**) roll dice before acting.
-3. **FM 27.2.0 / 27.2.1's `<= 100` cap & dual-anchor curves**: built-in presets (`Balanced`, `Gentle 50%`, `Vanilla Pace`, `Mod Off`) anchor expanding categories at **FM 20 = raw `100`** and stretch downward into the uncapped negative range (safeguarded by AI role isolation), while gently compressing Pace/Accel around **FM 12** — plus optional **`Watched Only`** (`scope watched_only`) to keep background AI vs AI matches vanilla, UI zoom (`Aa 100%` / `Ctrl +`/`−`/`0`), and 5-language auto-detection.
+3. **FM 27.2.0 / 27.2.1 `<= 100` cap & real-specialist pivot curves**: **`Realism`** centers Attack/Defense/Mental curves around real Top-7 specialist averages (`raw 60.5–61.0`) with safe `116` fatigue/OOP shields on `#21/#25/#33/#67`, `105` fresh-safe Flair, `lo >= -27` on all 8 tuned AI-role Avoid slots (7 at `-27`, `#53` Pace at `1`; the other 4 of 12 stay vanilla), and `0.74x` mental-assisted Pace/Accel around `65.0` — plus optional **`Watched Only`** (`scope watched_only`) to keep background AI vs AI matches vanilla, UI zoom (`Aa 100%` / `Ctrl +`/`−`/`0`), and 5-language auto-detection.
 
-![FM27 Engine Tuner — Attribute Curve Tuning (#38 Technique on Balanced)](assets/docs/gui-technical-en.png)
-*1. **Attribute curve tuning (`#38 Technique` on `Balanced`)**: inspect how `Gap ×1.65` restores effective span from `22–50` to `3–50` alongside Match-State Preview, AI-isolation badges, and steady vs. RNG read breakdowns.*
+![FM27 Engine Tuner — Attribute Curve Tuning (#38 Technique)](assets/docs/gui-technical-en.png)
+*1. **Attribute curve tuning (`#38 Technique`)**: inspect how the calibrated curve restores effective span alongside Match-State Preview, AI-isolation badges, and steady vs. RNG read breakdowns.*
 
 > [!TIP]
 > **Cross-Attribute Mixing (`mix`) — Turn One-Dimensional Stat-Sticks Into Complete Footballers**
-> Before the match curve runs, any attribute can blend weighted percentages of original pre-remap ratings (`Sum = 100%`, zero chaining). Real examples built into **`Balanced`**:
-> - **`#54 Jumping Reach` = `75%` Jumping + `15%` Heading + `10%` Bravery** — pure tall jumpers with poor Heading/Bravery no longer dominate every aerial duel on height alone.
-> - **`#17 Finishing` = `70%` Finishing + `15%` Composure + `10%` Technique + `5%` Anticipation** — cool-headed technical strikers convert 1v1s more reliably than a single raw Finishing number.
-> - **`#25 Vision` = `55%` Vision + `30%` Passing + `10%` Technique + `5%` Decisions** — links playmaking Vision with real Passing execution and football IQ.
+> Before the match curve runs, any attribute can blend weighted percentages of original pre-remap ratings (`Sum = 100%`, zero chaining). Real examples built into **`Realism`**:
+> - **`#17 Finishing` = `80%` Finishing + `10%` Composure + `10%` Technique** — cool-headed technical strikers convert 1v1s more reliably than a single raw Finishing number.
+> - **`#25 Vision` = `70%` Vision + `15%` Passing + `10%` Technique + `5%` Decisions** — links playmaking Vision with real Passing execution and football IQ.
+> - **`#32 Anticipation` & `#68 Concentration` = `85%` self + `10%` Decisions + `5%` Composure** — position-neutral mental mixes that help smart defenders and strikers alike without penalizing attackers.
+> - **`#49 Acceleration` & `#53 Pace` = `84%` self + `8%` Off The Ball + `8%` Anticipation** — ties off-the-ball intelligence and reading of the game into effective sprint separation.
 
 ![FM27 Engine Tuner — Cross-Attribute Mixing & 127 Shield (#25 Vision)](assets/docs/gui-mix-en.png)
-*2. **Cross-Attribute Mixing & `127` Shield (`#25 Vision`)**: drag live **Linked Attributes** weights (`55% Vision + 30% Passing + 10% Technique + 5% Decisions = 100%`), add any source attribute with `+`, and toggle **`Cap 100 · Standard` ↔ `Cap 127 · Shield`** directly.*
+*2. **Cross-Attribute Mixing & `127` Shield (`#25 Vision`)**: drag live **Linked Attributes** weights (`Sum = 100%`), add any source attribute with `+`, and toggle **`Cap 100 · Standard` ↔ `Cap 127 · Shield`** directly.*
 
-| Category | Pre-Compression | Dice Roll % | Vanilla Span (`1–20`) | `Balanced` Span (`1–20`) | `Balanced` Adjustment |
+| Category | Pre-Compression | Dice Roll % | Vanilla Span (`1–20`) | `Realism` Span (`1–20`) | `Realism` Adjustment |
 |---|---|---:|:---:|:---:|---|
-| **Technical** *(Technique, Passing, Dribbling, Finishing…)* | `0.60x + 40` | **62.0%** | `22–50` **(28)** | `3–50` **(47)** | `1.65x - 65` (FM 20 anchor) + Technique/Composure/Vision mixes |
-| **Vision & Composure** | `0.70x + 30` | **82%–85%** | `17–50` **(33)** | `2–50` **(48)** | `1.45x - 45` (FM 20 anchor) + Passing/Decisions feeds |
-| **Mental** *(Decisions, Anticipation, Positioning, Marking…)* | `0.75x + 25` | **93.0%** | `14–50` **(36)** | `2–50` **(48)** | `1.35x - 35` (FM 20 anchor) to counter dice noise |
-| **Physical** *(Pace, Acceleration, Jumping)* | `0.90x + 10` *(Jumping exempt)* | **1%–10%** | `7–50` **(43)** | `11–47` **(36)** | Mild `0.85x + 9` (FM 12 anchor); Heading/Bravery into Jumping |
+| **Attack Tech** *(Technique, Passing, Dribbling, Finishing…)* | `0.60x + 40` | **62.0%** | `22–50` **(28)** | `13–50` **(37)** | `1.55x - 33.275` (pivot `60.5`, `hi=100`, Avoid `>= -27`) + Tech/Composure/Vision mixes |
+| **Vision & Composure** *(+ `#21/#33` Attack Mental)* | `0.70x + 30` / `0.75x + 25` | **82%–96%** | `17–50` **(33)** | `10–50` **(40)** | `1.40x - 24.2` (pivot `60.5`, **`hi=116`** fatigue/OOP shield) + Passing/Decisions mixes |
+| **Defense** *(Marking, Tackling, Anticipation, Positioning, Conc.)* | `0.75x + 25` *(Tackling `0.60x`)* | **93.0%** | `14–50` **(36)** | `5–50` **(45)** | `1.45x - 27.45` (pivot `61.0`, `hi=100`, Avoid `>= -27`), symmetric with Attack |
+| **Speed** *(Pace, Acceleration)* | `0.90x + 10` | **1%–14%** | `7–50` **(43)** | `14–46` **(32)** | `0.74x + 16.9` (pivot `65.0`) + `8%` OTB / `8%` Anticipation mix |
+
+*Spans use representative formulas. `#21/#33` use `0.75x+25` (`14–50 → 7–50`); `#24` Tackling uses `0.60x+40` (`22–50 → 14–50`). The `62.0%` Technical and `93.0%` Mental dice-roll rates are category totals.*
 
 <details>
 <summary><strong>Full FM 1–20 curve output table &amp; match-engine pipeline diagram</strong></summary>
 
-| Rating (FM 1–20) | Technical (`0.60x+40`) | Vision & Composure (`0.70x+30`) | Mental (`0.75x+25`) | Pace & Accel (`0.90x+10`) |
+| Rating (FM 1–20) | Attack Tech (`0.60x+40`) | Vision & Composure (`0.70x+30`) | Defense Mental (`0.75x+25`) | Pace & Accel (`0.90x+10`) |
 |---:|:---:|:---:|:---:|:---:|
-| **FM 1** | `22` → **`3`** *(13)* | `17` → **`2`** *(10)* | `14` → **`2`** *(8)* | `7` → **`11`** *(9)* |
-| **FM 5** | `28` → **`13`** *(20)* | `24` → **`12`** *(18)* | `22` → **`13`** *(17)* | `16` → **`19`** *(18)* |
-| **FM 10** | `35` → **`25`** *(30)* | `33` → **`25`** *(29)* | `31` → **`25`** *(28)* | `28` → **`28`** *(28)* |
-| **FM 12** | `38` → **`30`** *(34)* | `36` → **`30`** *(33)* | `35` → **`30`** *(32)* | `32` → **`32`** *(32, anchor)* |
-| **FM 16** | `44` → **`40`** *(42)* | `43` → **`40`** *(42)* | `43` → **`40`** *(41)* | `41` → **`40`** *(40)* |
-| **FM 18** | `47` → **`45`** *(46)* | `47` → **`45`** *(46)* | `46` → **`45`** *(46)* | `46` → **`44`** *(45)* |
-| **FM 20** | `50` → **`50`** *(50, anchor)* | `50` → **`50`** *(50, anchor)* | `50` → **`50`** *(50, anchor)* | `50` → **`47`** *(49)* |
-| **Span (`20 − 1`)** | `28` → **`47`** *(37)* | `33` → **`48`** *(40)* | `36` → **`48`** *(42)* | `43` → **`36`** *(40)* |
+| **FM 1** | `22` → **`13`** | `17` → **`10`** | `14` → **`5`** | `7` → **`14`** |
+| **FM 5** | `28` → **`22`** | `24` → **`19`** | `22` → **`16`** | `16` → **`21`** |
+| **FM 10** | `35` → **`33`** | `33` → **`31`** | `31` → **`29`** | `28` → **`29`** |
+| **FM 12** | `38` → **`38`** *(pivot 60.5)* | `36` → **`36`** *(pivot 60.5)* | `35` → **`35`** *(pivot 61.0)* | `32` → **`32`** |
+| **FM 13** | `40` → **`40`** | `38` → **`38`** | `37` → **`38`** | `34` → **`34`** *(pivot 65.0)* |
+| **FM 16** | `44` → **`47`** | `43` → **`46`** | `43` → **`46`** | `41` → **`39`** |
+| **FM 18** | `47` → **`50`** | `47` → **`50`** *(raw 102 shield)* | `46` → **`50`** | `46` → **`43`** |
+| **FM 20** | `50` → **`50`** | `50` → **`50`** *(raw 116 shield)* | `50` → **`50`** | `50` → **`46`** |
+| **Span (`20 − 1`)** | `28` → **`37`** | `33` → **`40`** | `36` → **`45`** | `43` → **`32`** |
 
-*Format: `Vanilla → Balanced (Gentle 50%)`. `Gentle 50%` keeps all floors `>= -27` for external compatibility without role isolation.*
+*Format: `Vanilla → Realism (R19)`. All tuned AI-role Avoid slots keep `lo >= -27` (7 at `-27`, `#53` Pace at `1`; 0/89 Z3 Avoid wraps standalone); `#41 Flair` scales at `1.20x - 11.6` up to `hi=105` (fresh `38 → 39`), and Goalkeeper slots remain untouched.*
 
 ```mermaid
 flowchart LR
-    A["Player Attributes (FM 1-20)"] --> B["Attribute Mix + Dual-Anchor Remap (levers.cfg)"]
+    A["Player Attributes (FM 1-20)"] --> B["Attribute Mix + Curve Remap (levers.cfg)"]
     B --> C["Pre-Match Star Gate (Vanilla Check, Base Flair Floor + Traits)"]
     C --> D["FM 27.2.x Cap (<= 100)"] --> E["Category Compression"] --> F["Match Curves"]
     F --> G["In-Match Hero Mode (heroes.cfg) + Star Boost (levers.cfg)"]
@@ -171,14 +216,14 @@ flowchart LR
 Requires **BepInEx 6 (IL2CPP x64)** in `<FM27_GAME_DIR>`.
 
 1. **Desktop app (recommended)**: launch **`fm27-engine-tuner.exe`**, pick a preset or tune Attributes / Stars / Sandbox / Move Library, and click **Apply to FM27** (the dialog scans `BepInEx\plugins\` for conflicting hooks like `realfootball_native.dll`). Leave **Also apply game animation patches** unchecked for plugin-only deploy, or close FM27 and check it for opt-in `sianim` patches. Restart FM27 once on first install; later edits to `levers.cfg` or `heroes.cfg` hot-reload automatically.
-2. **Standalone ZIP**: extract **`FM27EngineTuner-v2.3.2-win64.zip`** into `<FM27_GAME_DIR>` (files land in `BepInEx\plugins\FM27EngineTuner\`). Exported ZIPs with animation patches also include `sianim_patches\apply_sianim_patches.ps1` (`-DryRun`) and `revert_sianim_patches.ps1`.
+2. **Standalone ZIP**: extract **`FM27EngineTuner-v2.3.3-win64.zip`** into `<FM27_GAME_DIR>` (files land in `BepInEx\plugins\FM27EngineTuner\`). Exported ZIPs with animation patches also include `sianim_patches\apply_sianim_patches.ps1` (`-DryRun`) and `revert_sianim_patches.ps1`.
 
 ### macOS on Apple Silicon (v2.3+)
 
 Requires **BepInEx 6 for macOS (IL2CPP, arm64)**. Select the folder **containing** `fm.app` (not `fm.app` itself).
 
 1. **Desktop app**: download `fm27-engine-tuner-macos-arm64`, run `chmod +x fm27-engine-tuner-macos-arm64 && ./fm27-engine-tuner-macos-arm64`, pick a preset, and click **Apply to FM27**. If Gatekeeper blocks launch, verify `SHA256SUMS-macos.txt` before running `xattr -dr com.apple.quarantine fm27-engine-tuner-macos-arm64`.
-2. **Manual ZIP**: extract `FM27EngineTuner-v2.3.2-macos-arm64.zip` into `<FM27_GAME_DIR>/FM27-BepInEx/` (or `<FM27_GAME_DIR>/` for direct BepInEx installs). Move Library and Sandbox read `fm.app` animations read-only; on-disk `sianim` patching and the optional in-game Hero Panel are Windows-only.
+2. **Manual ZIP**: extract `FM27EngineTuner-v2.3.3-macos-arm64.zip` into `<FM27_GAME_DIR>/FM27-BepInEx/` (or `<FM27_GAME_DIR>/` for direct BepInEx installs). Move Library and Sandbox read `fm.app` animations read-only; on-disk `sianim` patching and the optional in-game Hero Panel are Windows-only.
 
 ### Verifying `FM27EngineTuner.log`
 
@@ -213,8 +258,8 @@ After a match, open `FM27EngineTuner.log` in the plugin folder. Healthy runs log
 - **Clearing the replay cache**: normal deployments preserve it, and ZIP exports omit it. **Close all FM27 processes** before manually deleting `FM27EngineTuner.optc_cache.bin` and its `.bin.tmp` and `.bin.lock` companions from the plugin folder.
 - **Build from source**:
   - Tests (pure source, `ConfigOnly` GUI): `cargo test --workspace`
-  - **Windows x64** (Rust 1.89+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK or VS Roslyn fallback): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.2-win64.zip`, `dist/SHA256SUMS.txt`
-  - **macOS arm64** (Xcode + Metal toolchain, Rust 1.89+, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.2-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
+  - **Windows x64** (Rust 1.89+ MSVC, Windows SDK `rc.exe`, .NET 8 SDK or VS Roslyn fallback): `.\scripts\build-release.ps1` → `dist/fm27-engine-tuner.exe`, `dist/FM27EngineTuner-v2.3.3-win64.zip`, `dist/SHA256SUMS.txt`
+  - **macOS arm64** (Xcode + Metal toolchain, Rust 1.89+ with `rustup component add rust-src`, .NET 8 SDK, Python 3): `./scripts/build-release-macos.sh` → `dist/fm27-engine-tuner-macos-arm64`, `dist/FM27EngineTuner-v2.3.3-macos-arm64.zip`, `dist/SHA256SUMS-macos.txt`
 
 ## License & Disclaimer
 

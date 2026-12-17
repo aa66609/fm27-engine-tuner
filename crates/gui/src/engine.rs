@@ -720,9 +720,9 @@ pub const ENGINE_ATTRS: &[EngineAttrInfo] = &[
         role_tw: "敢做出意想不到的創造性動作", role_cn: "敢做出意想不到的创造性动作", role_en: "Willingness to attempt unexpected creative plays", role_ko: "예측 불가능한 창의적 플레이 시도 빈도", role_ja: "意表を突く創造的なプレーを仕掛ける発想力" },
     EngineAttrInfo { id: 42, curve: Some(8), tier: PrecompTier::Tech60, live: 6, det: 6, roll: 0, core: false, jt1_exempt: false,
         role_tw: "角球開出的落點品質", role_cn: "角球开出的落点品质", role_en: "Quality and accuracy of corner deliveries", role_ko: "코너킥 낙하지점의 정확도와 질", role_ja: "コーナーキックの質と精度" },
-    EngineAttrInfo { id: 43, curve: Some(6), tier: PrecompTier::Exempt, live: 97, det: 8, roll: 87, core: true, jt1_exempt: true,
+    EngineAttrInfo { id: 43, curve: Some(6), tier: PrecompTier::Exempt, live: 97, det: 8, roll: 87, core: false, jt1_exempt: true,
         role_tw: "配合戰術紀律並與隊友默契串聯", role_cn: "配合战术纪律并与队友默契串联", role_en: "Following tactical instructions and combining with teammates", role_ko: "전술 지시 이행과 동료와의 연계 협력", role_ja: "戦術規律を守り味方と連動する力" },
-    EngineAttrInfo { id: 44, curve: None, tier: PrecompTier::Exempt, live: 278, det: 5, roll: 271, core: true, jt1_exempt: true,
+    EngineAttrInfo { id: 44, curve: None, tier: PrecompTier::Exempt, live: 278, det: 5, roll: 271, core: false, jt1_exempt: true,
         role_tw: "願意跑、願意回追的程度", role_cn: "愿意跑、愿意回追的程度", role_en: "Willingness to press, track back, and cover ground", role_ko: "적극적인 압박과 수비 가담 의지", role_ja: "走り続け、献身的にプレス・帰陣する意識" },
     EngineAttrInfo { id: 45, curve: Some(0), tier: PrecompTier::Tech60, live: 26, det: 21, roll: 0, core: false, jt1_exempt: false,
         role_tw: "手拋界外球能擲多遠", role_cn: "手抛界外球能掷多远", role_en: "Maximum distance on long throw-ins", role_ko: "장거리 스로인 비거리 능력", role_ja: "ロングスローの飛距離" },
@@ -738,19 +738,19 @@ pub const ENGINE_ATTRS: &[EngineAttrInfo] = &[
         role_tw: "任意球直接射門或傳中的品質", role_cn: "任意球直接射门或传中的品质", role_en: "Quality of direct shots and deliveries from free kicks", role_ko: "직접 프리킥 슈팅 및 크로스 정확도", role_ja: "直接FK・間接FKのキック精度" },
     EngineAttrInfo { id: 51, curve: Some(1), tier: PrecompTier::Phys90, live: 35, det: 20, roll: 13, core: false, jt1_exempt: false,
         role_tw: "身體對抗時扛住對手的力量", role_cn: "身体对抗时扛住对手的力量", role_en: "Physical power to hold off challenges in duels", role_ko: "몸싸움 경합에서 상대를 버텨내는 힘", role_ja: "フィジカルコンタクトで当たり負けない強さ" },
-    EngineAttrInfo { id: 52, curve: Some(1), tier: PrecompTier::Phys90, live: 21, det: 19, roll: 0, core: true, jt1_exempt: false,
+    EngineAttrInfo { id: 52, curve: Some(1), tier: PrecompTier::Phys90, live: 21, det: 19, roll: 0, core: false, jt1_exempt: false,
         role_tw: "撐滿 90 分鐘的體能續航", role_cn: "撑满 90 分钟的体能续航", role_en: "Endurance to maintain output across 90 minutes", role_ko: "90분 내내 활동량을 유지하는 지구력", role_ja: "90分間パフォーマンスを維持する持久力" },
     EngineAttrInfo { id: 53, curve: Some(8), tier: PrecompTier::Phys90, live: 156, det: 145, roll: 1, core: true, jt1_exempt: false,
         role_tw: "全速衝刺時的極速", role_cn: "全速冲刺时的极速", role_en: "Maximum sprinting top speed across open turf", role_ko: "전력 질주 시의 최고 주력", role_ja: "全力疾走時のトップスピード" },
-    EngineAttrInfo { id: 54, curve: None, tier: PrecompTier::Phys90, live: 55, det: 53, roll: 0, core: true, jt1_exempt: false,
+    EngineAttrInfo { id: 54, curve: None, tier: PrecompTier::Phys90, live: 55, det: 53, roll: 0, core: false, jt1_exempt: false,
         role_tw: "起跳爭頂時能觸及的最高點", role_cn: "起跳争顶时能触及的最高点", role_en: "Peak height reached in aerial duels", role_ko: "공중볼 경합 시 점프로 닿는 최고 높이", role_ja: "ジャンプ時の最高到達点" },
     EngineAttrInfo { id: 55, curve: None, tier: PrecompTier::Mental75, live: 2, det: 0, roll: 0, core: false, jt1_exempt: false,
         role_tw: "在場上凝聚隊友、帶動全隊士氣（僅套用於場內即時讀取）", role_cn: "在场上凝聚队友、带动全队士气（仅作用于场内即时读取）", role_en: "On-pitch influence inspiring teammates (applies to in-match reads)", role_ko: "경기장에서 동료를 이끄는 리더십 (경기 중 실시간 판정에 적용)", role_ja: "ピッチ上でチームを牽引する統率力（試合中のリアルタイム判定に適用）" },
     EngineAttrInfo { id: 56, curve: None, tier: PrecompTier::Exempt, live: 15, det: 15, roll: 0, core: false, jt1_exempt: true,
         role_tw: "犯規與小動作的傾向", role_cn: "犯规与小动作的倾向", role_en: "Tendency to commit cynical fouls or bend rules", role_ko: "거친 반칙과 비신사적 플레이 성향", role_ja: "ファウルやラフプレーを起こす傾向" },
-    EngineAttrInfo { id: 57, curve: Some(8), tier: PrecompTier::Phys90, live: 54, det: 25, roll: 29, core: true, jt1_exempt: false,
+    EngineAttrInfo { id: 57, curve: Some(8), tier: PrecompTier::Phys90, live: 54, det: 25, roll: 29, core: false, jt1_exempt: false,
         role_tw: "受衝撞時維持重心不倒的能力", role_cn: "受冲撞时维持重心不倒的能力", role_en: "Staying upright under physical pressure", role_ko: "충돌이나 압박 속에서도 중심을 유지하는 능력", role_ja: "当たりを受けても体勢を崩さないバランス" },
-    EngineAttrInfo { id: 58, curve: None, tier: PrecompTier::Exempt, live: 21, det: 5, roll: 16, core: true, jt1_exempt: false,
+    EngineAttrInfo { id: 58, curve: None, tier: PrecompTier::Exempt, live: 21, det: 5, roll: 16, core: false, jt1_exempt: false,
         role_tw: "敢衝撞、敢在危險區域出腳", role_cn: "敢冲撞、敢在危险区域出脚", role_en: "Commitment to contested headers and 50/50 challenges", role_ko: "위험한 경합에 몸을 던지는 대담성", role_ja: "危険な競り合いにも怯まず飛び込む勇敢さ" },
     EngineAttrInfo { id: 59, curve: None, tier: PrecompTier::Exempt, live: 1, det: 0, roll: 0, core: false, jt1_exempt: false,
         role_tw: "每場比賽維持水準的穩定程度", role_cn: "每场比赛维持水准的稳定程度", role_en: "How reliably a player hits their normal level", role_ko: "매 경기 기복 없이 기량을 유지하는 꾸준함", role_ja: "試合ごとの出来の安定性" },
@@ -841,7 +841,7 @@ impl AttrFilter {
 
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            AttrFilter::Core => pick(lang, "核心 26", "核心 26", "Core 26", "핵심 26", "コア 26"),
+            AttrFilter::Core => pick(lang, "核心 20", "核心 20", "Core 20", "핵심 20", "コア 20"),
             AttrFilter::All => pick(lang, "全部 54", "全部 54", "All 54", "전체 54", "全54"),
             AttrFilter::Tech => pick(lang, "技術", "技术", "Tech", "기술", "技術"),
             AttrFilter::Mental => pick(lang, "精神", "精神", "Mental", "정신", "メンタル"),
@@ -869,6 +869,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn avoid_floors_match_direct_expansion_with_gui_tiers() {
+        let base = LeverConfig::realism();
+        let mut count = 0;
+        for attr in ENGINE_ATTRS.iter().filter(|a| crate::model::is_role_avoid_slot(a.id)) {
+            let id = attr.id;
+            let lo = attr.tier.safe_lo();
+            let mut direct = base.clone();
+            let mut via_vanilla = base.clone();
+            direct.set_gap_a(id, 4.0, lo, &base);
+            via_vanilla.set_gap_a(id, 1.0, lo, &base);
+            via_vanilla.set_gap_a(id, 4.0, lo, &base);
+            assert_eq!(via_vanilla, direct, "#{id}");
+            assert!(via_vanilla.channel(id).remap.unwrap().lo >= -27, "#{id}");
+            count += 1;
+        }
+        assert_eq!(count, 12);
+    }
+
+    #[test]
     fn all_54_engine_attrs_present_and_sums_match() {
         use std::collections::BTreeSet;
         assert_eq!(ENGINE_ATTRS.len(), 54);
@@ -881,18 +900,22 @@ mod tests {
                 core_ids.insert(a.id);
             }
         }
-        assert_eq!(core_ids.len(), 26);
+        assert_eq!(core_ids.len(), 20);
+        for lang in Lang::ALL {
+            assert!(AttrFilter::Core.label(lang).contains(&core_ids.len().to_string()));
+            assert!(AttrFilter::All.label(lang).contains(&ENGINE_ATTRS.len().to_string()));
+        }
 
-        // Verify `core` matches the exact union of Balanced target channels (22) + mix feeders (4).
-        let balanced = LeverConfig::balanced();
-        let mut balanced_ids = BTreeSet::new();
-        for (&ch_id, ch) in &balanced.channels {
-            balanced_ids.insert(ch_id);
+        // Verify `core` matches the exact union of Realism target channels (20) + mix feeders (all within those 20).
+        let realism = LeverConfig::realism();
+        let mut realism_ids = BTreeSet::new();
+        for (&ch_id, ch) in &realism.channels {
+            realism_ids.insert(ch_id);
             for m in &ch.mixes {
-                balanced_ids.insert(m.src);
+                realism_ids.insert(m.src);
             }
         }
-        assert_eq!(core_ids, balanced_ids);
+        assert_eq!(core_ids, realism_ids);
 
         // Verified FM 27.2.0 census totals across the 54 modifiable attributes (61 locked positions -> 3,584 total)
         let sum_54: u32 = ENGINE_ATTRS.iter().map(|a| a.live).sum();
@@ -942,7 +965,7 @@ mod tests {
         assert_eq!(eval_engine(54, 100), 20);
         assert_eq!(eval_engine(54, 127), 20);
 
-        // EngineTrace::engine_capped flags legacy >100 non-foot rules, never flags feet or 27.2.0 Balanced
+        // EngineTrace::engine_capped flags legacy >100 non-foot rules, never flags feet or 27.2.0 Realism tech slots
         let legacy = LeverConfig::parse("remap 38 2.25 -75.0 -55 127\nremap 39 1.5 -30.0 1 127\n");
         let t38_hi = trace_attr(&legacy, 38, 20);
         assert_eq!(t38_hi.mod_val, 127);
@@ -953,9 +976,9 @@ mod tests {
         assert!(!t39_hi.engine_capped);
         assert_eq!(t39_hi.m_out, 24);
 
-        let bal = LeverConfig::balanced();
-        assert!(!trace_attr(&bal, 38, 20).engine_capped);
-        assert_eq!(trace_attr(&bal, 38, 20).m_out, 50);
+        let realism = LeverConfig::realism();
+        assert!(!trace_attr(&realism, 38, 20).engine_capped);
+        assert_eq!(trace_attr(&realism, 38, 20).m_out, 50);
     }
 
     fn has_cjk(s: &str) -> bool {

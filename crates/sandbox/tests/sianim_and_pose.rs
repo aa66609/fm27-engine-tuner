@@ -323,7 +323,7 @@ fn hidden_patch_specs_match_readonly_pack_cat_and_expected_vanilla_sha256() {
     assert!(!engine.is_synthetic_fallback());
     let profile = player_preset_by_id("superstar", Lang::En).profile;
     let scenario = scenario_preset_by_id("1v1_front", Lang::En).scenario;
-    let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     levers.star_flair.mode = StarFlairMode::BeyondCap;
     let mut patch = SianimPatchConfig::default();
     patch.rare.fallback_cost_threshold = Some(9999.0);

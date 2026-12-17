@@ -105,7 +105,7 @@ fn synthetic_resolved_duel_runtime_is_finite_and_scrub_deterministic() {
     let eng = SandboxEngine::new_synthetic();
     let profile = player_preset_by_id("superstar", Lang::En).profile;
     let scenario = scenario_preset_by_id("1v2_box_edge", Lang::En).scenario;
-    let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     levers.star_flair.mode = StarFlairMode::BeyondCap;
     let duel = eng.find_divergent_duel(&DuelRequest {
         profile: &profile, scenario: &scenario, tuned_levers: &levers, tuned_hero: None,
@@ -292,7 +292,7 @@ fn live_readonly_resolved_duel_runtime_parity_across_all_ball_modes() {
     let sup = player_preset_by_id("superstar", Lang::En).profile;
     let avg = player_preset_by_id("avg", Lang::En).profile;
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-    let mut tun_levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut tun_levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     tun_levers.star_flair.mode = StarFlairMode::BeyondCap;
     let hero = HeroConfig { mode: HeroMode::On, ..HeroConfig::default() };
     let hero_target = SandboxHeroEvalTarget {
@@ -371,7 +371,7 @@ fn live_readonly_resolved_duel_runtime_parity_across_all_ball_modes() {
 
     let pkt_req = DuelRequest {
         profile: &avg, scenario: &scenario_preset_by_id("1v3_danger_pocket", Lang::En).scenario,
-        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
         hero_target: &SandboxHeroEvalTarget::default(), patch_cfg: &SianimPatchConfig::default(),
         is_watched_match: true, lang: Lang::En,
     };
@@ -392,7 +392,7 @@ fn live_readonly_resolved_duel_runtime_parity_across_all_ball_modes() {
 
     let chase_duel = eng.generate_duel(&DuelRequest {
         profile: &avg, scenario: &scenario_preset_by_id("1v1_rear_chase", Lang::En).scenario,
-        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
         hero_target: &SandboxHeroEvalTarget::default(), patch_cfg: &SianimPatchConfig::default(),
         is_watched_match: true, lang: Lang::En,
     }, 0x28);
@@ -428,7 +428,7 @@ fn live_sianim_r4_steal_and_primary_contact_regressions() {
     let eng = SandboxEngine::from_catalog(Some(&cat));
     let avg = player_preset_by_id("avg", Lang::En).profile;
     let sup = player_preset_by_id("superstar", Lang::En).profile;
-    let bal = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let bal = LeverConfig::from_preset(BuiltinPreset::Realism);
     let mut bcap = bal.clone();
     bcap.star_flair.mode = StarFlairMode::BeyondCap;
 

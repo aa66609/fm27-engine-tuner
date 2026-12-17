@@ -53,7 +53,7 @@ fn cm2_01_tackler_slot_and_gate_chain_divergence_invariant() {
     assert!(d92.divergent, "seed=92 must be divergent");
     assert_eq!(d92.gate_chain.first_divergent_gate, Some(1));
 
-    let balanced = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let balanced = LeverConfig::from_preset(BuiltinPreset::Realism);
     let d5142 = synth.generate_duel(&DuelRequest {
         profile: &low_p, scenario: &pocket, tuned_levers: &balanced, tuned_hero: None,
         hero_target: &no_hero, patch_cfg: &empty_patch, is_watched_match: true, lang: Lang::En,

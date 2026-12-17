@@ -479,7 +479,7 @@ mod tests {
 
     fn check_avg_balanced_one_side_dispossessed_parity(eng: &SandboxEngine) {
         let avg = player_preset_by_id("avg", Lang::En).profile;
-        let bal = LeverConfig::from_preset(BuiltinPreset::Balanced);
+        let bal = LeverConfig::from_preset(BuiltinPreset::Realism);
         let target = SandboxHeroEvalTarget::default();
         let patch = SianimPatchConfig::default();
 
@@ -524,7 +524,7 @@ mod tests {
         let req = DuelRequest {
             profile: &player_preset_by_id("avg", Lang::En).profile,
             scenario: &scenario_preset_by_id(scenario_id, Lang::En).scenario,
-            tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: Some(&hero),
+            tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: Some(&hero),
             hero_target: &target, patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
         };
         let tuned = player_preset_by_id("superstar", Lang::En).profile;

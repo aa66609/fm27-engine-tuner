@@ -118,7 +118,7 @@ fn d1_locked_native_hook_leaves_loader_untouched_while_hot_reloading_compatible_
     fs::write(&nat_path, &old_nat).unwrap();
     set_readonly(&nat_path, true);
 
-    let cfg = LeverConfig::balanced().serialize();
+    let cfg = LeverConfig::realism().serialize();
     let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
     set_readonly(&nat_path, false);
 
@@ -142,7 +142,7 @@ fn d2_locked_loader_leaves_native_hook_untouched_while_hot_reloading_compatible_
     fs::write(&nat_path, &old_nat).unwrap();
     set_readonly(&cs_path, true);
 
-    let cfg = LeverConfig::balanced().serialize();
+    let cfg = LeverConfig::realism().serialize();
     let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
     set_readonly(&cs_path, false);
 
@@ -165,7 +165,7 @@ fn d4_locked_incomplete_install_refuses_and_never_creates_missing_counterpart() 
     fs::write(&nat_path, &old_nat).unwrap();
     set_readonly(&nat_path, true);
 
-    let res = deploy_to_fm27_folder(&f.origin, &LeverConfig::balanced().serialize(), &f.game);
+    let res = deploy_to_fm27_folder(&f.origin, &LeverConfig::realism().serialize(), &f.game);
     set_readonly(&nat_path, false);
 
     assert!(res.is_err());
@@ -181,13 +181,13 @@ fn d5_incompatible_supplied_hook_refuses_before_modifying_either_dll() {
     fs::create_dir_all(&plugin).unwrap();
     let old_cs = b"OLD_LOADER";
     let old_nat = synthetic_pe(&["fm27_hook_start", "fm27_hook_players_remapped"]);
-    let old_cfg = LeverConfig::balanced().serialize();
+    let old_cfg = LeverConfig::realism().serialize();
     fs::write(plugin.join(FILE_CSHARP_DLL), old_cs).unwrap();
     fs::write(plugin.join(FILE_NATIVE_DLL), &old_nat).unwrap();
     fs::write(plugin.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
     fs::write(f.root.join("source").join(REL_NATIVE_DLL), synthetic_pe(&["fm27_hook_start"])).unwrap();
 
-    let mut cfg = LeverConfig::balanced();
+    let mut cfg = LeverConfig::realism();
     cfg.scope = MatchScope::WatchedOnly;
     cfg.star_flair.mode = StarFlairMode::VanillaCap;
     let out = deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game).unwrap();
@@ -211,7 +211,7 @@ fn c1_c2_invalid_existing_levers_blocks_deploy_before_touching_dlls() {
     fs::write(plugin.join(FILE_NATIVE_DLL), &old_nat).unwrap();
     fs::write(plugin.join(FILE_LEVERS_CFG), broken).unwrap();
 
-    let res = deploy_to_fm27_folder(&f.origin, &LeverConfig::balanced().serialize(), &f.game);
+    let res = deploy_to_fm27_folder(&f.origin, &LeverConfig::realism().serialize(), &f.game);
     assert!(res.is_err());
     assert_eq!(fs::read(plugin.join(FILE_CSHARP_DLL)).unwrap(), old_cs);
     assert_eq!(fs::read(plugin.join(FILE_NATIVE_DLL)).unwrap(), old_nat);
@@ -219,7 +219,7 @@ fn c1_c2_invalid_existing_levers_blocks_deploy_before_touching_dlls() {
 
     let bad_utf8 = &[0xff, 0xfe, 0x00, 0x80];
     fs::write(plugin.join(FILE_LEVERS_CFG), bad_utf8).unwrap();
-    let res2 = deploy_to_fm27_folder(&f.origin, &LeverConfig::balanced().serialize(), &f.game);
+    let res2 = deploy_to_fm27_folder(&f.origin, &LeverConfig::realism().serialize(), &f.game);
     assert!(res2.is_err());
     assert_eq!(fs::read(plugin.join(FILE_CSHARP_DLL)).unwrap(), old_cs);
     assert_eq!(fs::read(plugin.join(FILE_NATIVE_DLL)).unwrap(), old_nat);
@@ -232,7 +232,7 @@ fn c3_c5_valid_empty_bom_and_repaired_levers_allow_deploy() {
     let plugin = f.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
     fs::create_dir_all(&plugin).unwrap();
     let cfg_path = plugin.join(FILE_LEVERS_CFG);
-    let new_cfg = LeverConfig::balanced().serialize();
+    let new_cfg = LeverConfig::realism().serialize();
     for initial in ["", "   \r\n", "\u{feff}# comment only\n"] {
         fs::write(&cfg_path, initial).unwrap();
         let out = deploy_to_fm27_folder(&f.origin, &new_cfg, &f.game).unwrap();
@@ -255,7 +255,7 @@ fn c7_direct_exports_and_share_json_protect_invalid_levers_cfg() {
     let bad = "bogus_line 123\n";
     let cfg_path = f.root.join("LEVERS.CFG");
     fs::write(&cfg_path, bad).unwrap();
-    let valid_text = LeverConfig::balanced().serialize();
+    let valid_text = LeverConfig::realism().serialize();
 
     assert!(export_levers_to_path(&cfg_path, &valid_text).is_err());
     assert_eq!(fs::read_to_string(&cfg_path).unwrap(), bad);
@@ -295,7 +295,7 @@ fn c7_direct_exports_and_share_json_protect_invalid_levers_cfg() {
 fn d3_identical_locked_dlls_hot_reload_without_touching_timestamps() {
     use std::os::windows::fs::OpenOptionsExt;
     let f = TempFixture::new("d3");
-    let cfg1 = LeverConfig::balanced().serialize();
+    let cfg1 = LeverConfig::realism().serialize();
     deploy_to_fm27_folder(&f.origin, &cfg1, &f.game).unwrap();
     let cs_path = f.game.join(REL_CSHARP_DLL);
     let nat_path = f.game.join(REL_NATIVE_DLL);
@@ -319,11 +319,11 @@ fn d9_levers_rename_failure_leaves_existing_file_unchanged() {
     use std::os::windows::fs::OpenOptionsExt;
     let f = TempFixture::new("d9");
     let cfg_path = f.root.join("levers.cfg");
-    let orig = LeverConfig::balanced().serialize();
+    let orig = LeverConfig::realism().serialize();
     fs::write(&cfg_path, &orig).unwrap();
     let _lock = File::options().read(true).share_mode(3).open(&cfg_path).unwrap();
 
-    let next = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+    let next = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
     let res = export_levers_to_path(&cfg_path, &next);
     assert!(res.is_err());
     assert_eq!(fs::read_to_string(&cfg_path).unwrap(), orig);
@@ -338,13 +338,13 @@ fn d6_staging_failures_leave_all_destinations_untouched() {
         fs::create_dir_all(&plugin).unwrap();
         let old_nat = synthetic_pe(&["fm27_hook_start"]);
         let old_cs = b"OLD_LOADER";
-        let old_cfg = LeverConfig::balanced().serialize();
+        let old_cfg = LeverConfig::realism().serialize();
         fs::write(plugin.join(FILE_NATIVE_DLL), &old_nat).unwrap();
         fs::write(plugin.join(FILE_CSHARP_DLL), old_cs).unwrap();
         fs::write(plugin.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
         let new_nat = synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]);
         let new_cs = b"NEW_LOADER";
-        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
         let specs = [
             DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
             DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
@@ -382,13 +382,13 @@ fn d7_commit_failures_roll_back_replaced_and_newly_created_dlls() {
         fs::create_dir_all(&plugin).unwrap();
         let old_nat = synthetic_pe(&["fm27_hook_start"]);
         let old_cs = b"OLD_LOADER";
-        let old_cfg = LeverConfig::balanced().serialize();
+        let old_cfg = LeverConfig::realism().serialize();
         fs::write(plugin.join(FILE_NATIVE_DLL), &old_nat).unwrap();
         fs::write(plugin.join(FILE_CSHARP_DLL), old_cs).unwrap();
         fs::write(plugin.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
         let new_nat = synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]);
         let new_cs = b"NEW_LOADER";
-        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
         let specs = [
             DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
             DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
@@ -447,14 +447,14 @@ fn d8_rollback_failure_preserves_recovery_copy_and_reports_incomplete_recovery()
         DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
         DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
     ];
-    let g50_s = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+    let g50_s = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
     for lang in Lang::ALL {
         let f2 = TempFixture::new("d8_cross");
         let plugin2 = f2.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
         fs::create_dir_all(&plugin2).unwrap();
         fs::write(plugin2.join(FILE_NATIVE_DLL), &old_nat).unwrap();
         fs::write(plugin2.join(FILE_CSHARP_DLL), old_cs).unwrap();
-        fs::write(plugin2.join(FILE_LEVERS_CFG), LeverConfig::balanced().serialize()).unwrap();
+        fs::write(plugin2.join(FILE_LEVERS_CFG), LeverConfig::realism().serialize()).unwrap();
         let cfg_path = plugin2.join(FILE_LEVERS_CFG);
         let t2 = DeployTarget {
             dest_dir: &plugin2,
@@ -529,7 +529,7 @@ fn c4_c6_startup_warning_appends_and_lone_cr_and_snapshot_mismatch_are_rejected(
         fs::create_dir_all(&plugin).unwrap();
         let old_nat = synthetic_pe(&["fm27_hook_start"]);
         let old_cs = b"OLD_LOADER";
-        let old_cfg = LeverConfig::balanced().serialize();
+        let old_cfg = LeverConfig::realism().serialize();
         fs::write(plugin.join(FILE_NATIVE_DLL), &old_nat).unwrap();
         fs::write(plugin.join(FILE_CSHARP_DLL), old_cs).unwrap();
         let dest_cfg = plugin.join(FILE_LEVERS_CFG);
@@ -538,7 +538,7 @@ fn c4_c6_startup_warning_appends_and_lone_cr_and_snapshot_mismatch_are_rejected(
         }
         let new_nat = synthetic_pe(&["fm27_hook_start", "fm27_hook_players_skipped_scope"]);
         let new_cs = b"NEW_LOADER";
-        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+        let new_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
         let specs = [
             DllSpec { file_name: FILE_NATIVE_DLL, bytes: &new_nat, role: DllRole::NativeHook },
             DllSpec { file_name: FILE_CSHARP_DLL, bytes: new_cs, role: DllRole::RequiredLoader },
@@ -584,7 +584,7 @@ fn c4_c6_startup_warning_appends_and_lone_cr_and_snapshot_mismatch_are_rejected(
         ];
         for err in &errs {
             let sw = err.folder_switch_warning(lang);
-            assert!(!sw.contains("Balanced") && !sw.contains("預設方案") && !sw.contains("默认方案"), "{lang:?}: {sw}");
+            assert!(!sw.contains("Realism") && !sw.contains("預設方案") && !sw.contains("默认方案"), "{lang:?}: {sw}");
             for s in [err.startup_warning(lang), sw, err.refuse_overwrite_message(lang)] {
                 if matches!(lang, Lang::ZhCn) {
                     assert!(!s.contains('「') && !s.contains('」') && !s.contains("模组"), "{s}");
@@ -614,7 +614,7 @@ fn f1_windows_delete_sharing_dll_locks_trigger_skipped_locked_or_incomplete_refu
         let locked_path = if lock_loader { &cs_path } else { &nat_path };
         let _lock = File::options().read(true).share_mode(3).open(locked_path).unwrap();
 
-        let cfg = LeverConfig::balanced().serialize();
+        let cfg = LeverConfig::realism().serialize();
         let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
         assert!(out.skipped_locked_dlls);
         assert!(!out.wrote_dlls);
@@ -630,7 +630,7 @@ fn f1_windows_delete_sharing_dll_locks_trigger_skipped_locked_or_incomplete_refu
     let nat_path = plugin_inc.join(FILE_NATIVE_DLL);
     fs::write(&nat_path, &old_nat).unwrap();
     let _lock = File::options().read(true).share_mode(3).open(&nat_path).unwrap();
-    assert!(deploy_to_fm27_folder(&f_inc.origin, &LeverConfig::balanced().serialize(), &f_inc.game).is_err());
+    assert!(deploy_to_fm27_folder(&f_inc.origin, &LeverConfig::realism().serialize(), &f_inc.game).is_err());
     assert!(!plugin_inc.join(FILE_CSHARP_DLL).exists());
 }
 
@@ -657,7 +657,7 @@ fn c2_windows_read_denied_levers_is_not_treated_as_missing() {
     let plugin = f.game.join("BepInEx").join("plugins").join("FM27EngineTuner");
     fs::create_dir_all(&plugin).unwrap();
     let cfg_path = plugin.join(FILE_LEVERS_CFG);
-    let orig = LeverConfig::balanced().serialize();
+    let orig = LeverConfig::realism().serialize();
     fs::write(&cfg_path, &orig).unwrap();
     let _lock = File::options().read(true).share_mode(0).open(&cfg_path).unwrap();
 

@@ -1731,14 +1731,14 @@ dependencies = [
 
 [[package]]
 name = "fm27-engine-hook"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "fm27-tuner-core",
 ]
 
 [[package]]
 name = "fm27-engine-tuner"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "anyhow",
  "fm27-sandbox",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "fm27-sandbox"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "anyhow",
  "fm27-tuner-core",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "fm27-stage3d"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "fm27-tuner-core"
-version = "2.3.2"
+version = "2.3.3"
 
 [[package]]
 name = "fnv"

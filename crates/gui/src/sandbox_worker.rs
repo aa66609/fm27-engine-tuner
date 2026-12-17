@@ -845,7 +845,7 @@ mod tests {
     }
 
     fn generated_reel(desk: &SandboxDesk, eng: &SandboxEngine) -> ReelJobOutcome {
-        let tuned = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Balanced);
+        let tuned = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Realism);
         let patch = SianimPatchConfig::default();
         let req = DuelRequest {
             profile: &desk.player.profile, scenario: &desk.scenario.config, tuned_levers: &tuned,

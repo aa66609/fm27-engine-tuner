@@ -38,17 +38,17 @@ fn recipes() -> [(StageText, StageText, SandboxWhatIfOverrides); 6] {
     let recipe = |curve_preset, star_mode, hero_mode, hero_preset| SandboxWhatIfOverrides {
         curve_preset, star_mode, hero_mode, hero_preset, ..Default::default()
     };
-    let balanced = Some(BuiltinPreset::Balanced);
+    let realism = Some(BuiltinPreset::Realism);
     let (cap, beyond) = (Some(StarFlairMode::VanillaCap), Some(StarFlairMode::BeyondCap));
     let (off, on) = (Some(HeroMode::Off), Some(HeroMode::On));
     let overload = Some(HeroPresetKind::Overload);
     [
         (RecipeWorkbench, RcpDescFollow, Default::default()),
-        (RecipeBalanced, RcpDescBalanced, recipe(balanced, cap, off, None)),
+        (RecipeRealism, RcpDescRealism, recipe(realism, cap, off, None)),
         (RecipeBeyondCap, RcpDescBeyondCap, recipe(None, beyond, off, None)),
         (RecipeHeroShowman, RcpDescShowman, recipe(None, cap, on, Some(HeroPresetKind::Showman))),
         (RecipeHeroOverload, RcpDescOverload, recipe(None, beyond, on, overload)),
-        (RecipeHidden5098, RcpDescHidden5098, recipe(balanced, beyond, on, overload)),
+        (RecipeHidden5098, RcpDescHidden5098, recipe(realism, beyond, on, overload)),
     ]
 }
 

@@ -189,10 +189,32 @@ fn golden_player_rows() -> Vec<GoldenPlayerRow> {
     ]
 }
 
+/// Frozen historical curve fixture matching the archived JS Studio golden rows below.
+const LEGACY_JS_GOLDEN_CURVE_FIXTURE: &str = "\
+mix 15 15 0.8\nmix 15 38 0.15\nmix 15 25 0.05\nremap 15 1.65 -65.0 -60 100\n\
+mix 16 16 0.65\nmix 16 38 0.2\nmix 16 57 0.1\nmix 16 41 0.05\nremap 16 1.65 -65.0 -60 100\n\
+mix 17 17 0.7\nmix 17 67 0.15\nmix 17 38 0.1\nmix 17 32 0.05\nremap 17 1.65 -65.0 -60 100\n\
+remap 18 1.65 -65.0 -60 100\n\
+mix 19 19 0.75\nmix 19 38 0.15\nmix 19 17 0.1\nremap 19 1.65 -65.0 -60 100\n\
+mix 22 22 0.75\nmix 22 38 0.15\nmix 22 25 0.1\nremap 22 1.65 -65.0 -60 100\n\
+remap 24 1.65 -65.0 -60 100\n\
+mix 37 37 0.75\nmix 37 38 0.15\nmix 37 67 0.1\nremap 37 1.65 -65.0 -60 100\n\
+remap 38 1.65 -65.0 -60 100\n\
+mix 25 25 0.55\nmix 25 22 0.3\nmix 25 38 0.1\nmix 25 33 0.05\nremap 25 1.45 -45.0 -40 100\n\
+mix 67 67 0.85\nmix 67 33 0.1\nmix 67 38 0.05\nremap 67 1.45 -45.0 -40 100\n\
+remap 20 1.35 -35.0 -30 100\nremap 21 1.35 -35.0 -30 100\n\
+mix 32 32 0.55\nmix 32 35 0.15\nmix 32 20 0.15\nmix 32 24 0.1\nmix 32 33 0.05\nremap 32 1.35 -35.0 -30 100\n\
+remap 33 1.35 -35.0 -30 100\nremap 35 1.35 -35.0 -30 100\n\
+mix 68 68 0.75\nmix 68 35 0.15\nmix 68 20 0.1\nremap 68 1.35 -35.0 -30 100\n\
+mix 43 43 0.65\nmix 43 44 0.2\nmix 43 35 0.15\n\
+mix 52 52 0.75\nmix 52 44 0.25\n\
+remap 49 0.85 9.0 1 100\nremap 53 0.85 9.0 1 100\n\
+mix 54 54 0.75\nmix 54 18 0.15\nmix 54 58 0.1\nremap 54 1.0 0.0 1 100\n";
+
 #[test]
 fn resolve_player_state_matches_js_golden_across_presets_curves_star_and_hero() {
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-    let bal_levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let bal_levers = LeverConfig::parse_strict(LEGACY_JS_GOLDEN_CURVE_FIXTURE).unwrap();
     let mut vc_levers = van_levers.clone();
     vc_levers.star_flair.mode = StarFlairMode::VanillaCap;
     let mut bc_levers = van_levers.clone();
@@ -258,7 +280,7 @@ fn custom_lever_config_shifts_eff_attrs_respects_scope_and_triggers_divergence()
     let profile = player_preset_by_id("winger", Lang::En).profile;
     let scenario = scenario_preset_by_id("1v1_front", Lang::En).scenario;
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-    let bal_levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let bal_levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     let mut custom = van_levers.clone();
     custom.scope = MatchScope::WatchedOnly;
     {
@@ -352,7 +374,7 @@ fn rayon_10k_simulation_is_deterministic_finite_and_sums_cleanly() {
     let engine = SandboxEngine::new_synthetic();
     let profile = player_preset_by_id("fenomeno", Lang::En).profile;
     let scenario = scenario_preset_by_id("1v2_front_rear", Lang::En).scenario;
-    let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     levers.star_flair.mode = StarFlairMode::BeyondCap;
     let no_hero = SandboxHeroEvalTarget::default();
     let mut patch = SianimPatchConfig::default();

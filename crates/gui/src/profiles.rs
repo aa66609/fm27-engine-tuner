@@ -1104,8 +1104,8 @@ mod tests {
         let _ = fs::remove_file(&tmp);
 
         let mut list = Vec::new();
-        let mut cfg = LeverConfig::balanced();
-        cfg.set_gap_a(38, 2.8, -55, &LeverConfig::balanced());
+        let mut cfg = LeverConfig::realism();
+        cfg.set_gap_a(38, 2.8, -55, &LeverConfig::realism());
         let (p, updated) = upsert_profile(&mut list, "高控球技術流", "測試「引號」與\\斜線", &cfg);
         assert!(!updated);
         assert_eq!(list.len(), 1);
@@ -1126,8 +1126,8 @@ mod tests {
         let share = serialize_share_json(&loaded[0]);
         let parsed = parse_import_text(&share, "test.rfpreset.json", "fallback", "分享檔").unwrap();
         assert_eq!(parsed.suggested_name, "高控球技術流");
-        assert_eq!(parsed.channel_count, 22);
-        assert_eq!(parsed.rule_count, 63);
+        assert_eq!(parsed.channel_count, 20);
+        assert_eq!(parsed.rule_count, 57);
 
         let _ = fs::remove_file(&tmp);
     }
@@ -1167,7 +1167,7 @@ mod tests {
         fs::write(plugin_dir.join(crate::packager::FILE_NATIVE_DLL), b"MZ_NAT").unwrap();
 
         let tmp_zip = std::env::temp_dir().join("fm27_tuner_import_zip_test.zip");
-        let cfg_text = LeverConfig::balanced().serialize();
+        let cfg_text = LeverConfig::realism().serialize();
         let origin = if crate::packager::has_bundled_plugin() {
             ModAssetOrigin::Embedded
         } else {
@@ -1176,8 +1176,8 @@ mod tests {
         package_mod_zip(&origin, &cfg_text, &tmp_zip, None, fm27_tuner_core::Lang::En).unwrap();
 
         let imported = import_from_file(&tmp_zip).unwrap();
-        assert_eq!(imported.channel_count, 22);
-        assert_eq!(imported.rule_count, 63);
+        assert_eq!(imported.channel_count, 20);
+        assert_eq!(imported.rule_count, 57);
         assert!(imported.source_label.contains("壓縮包"));
         let _ = fs::remove_file(&tmp_zip);
         let _ = fs::remove_dir_all(&mock_root);
@@ -1194,8 +1194,8 @@ mod tests {
             zw.finish().unwrap();
         }
         let imported_other = import_from_file(&other_zip).unwrap();
-        assert_eq!(imported_other.channel_count, 22);
-        assert_eq!(imported_other.rule_count, 63);
+        assert_eq!(imported_other.channel_count, 20);
+        assert_eq!(imported_other.rule_count, 57);
         let _ = fs::remove_file(&other_zip);
     }
 
@@ -1225,7 +1225,7 @@ mod tests {
                 assert!(!has_cjk(line), "CJK leaked into {:?} json error: {line}", lang);
             }
             let mut list = Vec::new();
-            let (p, _) = upsert_profile_lang(&mut list, "", "", &LeverConfig::balanced(), lang);
+            let (p, _) = upsert_profile_lang(&mut list, "", "", &LeverConfig::realism(), lang);
             assert!(!has_cjk(&p.name), "CJK leaked into {:?} default profile name: {}", lang, p.name);
         }
     }
@@ -1241,7 +1241,7 @@ mod tests {
 
         // 1. UTF-8 BOM-prefixed profiles.json loads cleanly with no warning
         let mut list = Vec::new();
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         upsert_profile(&mut list, "BOM方案", "備註", &cfg);
         let bom_json = format!("\u{feff}{}", serialize_profiles_json(&list));
         fs::write(&path, bom_json.as_bytes()).unwrap();
@@ -1317,7 +1317,7 @@ mod tests {
         let path = dir.join("profiles.json");
 
         let mut initial = Vec::new();
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         upsert_profile(&mut initial, "Existing", "keep me", &cfg);
         save_profiles_to_path(&path, &initial).unwrap();
 

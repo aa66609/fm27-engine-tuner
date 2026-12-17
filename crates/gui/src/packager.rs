@@ -1139,7 +1139,7 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert!(has_bepinex_il2cpp(&game));
             let origin = ModAssetOrigin::External(game.join("source"));
-            let cfg = LeverConfig::balanced().serialize();
+            let cfg = LeverConfig::realism().serialize();
             let out = deploy_to_fm27_folder(&origin, &cfg, &game).unwrap();
             assert_eq!(out.plugin_dir, nested.join("plugins/FM27EngineTuner"));
             assert!(crate::app::installed_levers_path(&game).is_file());
@@ -1234,7 +1234,7 @@ mod tests {
         let mock_root = make_mock_mod_root("zip");
         let tmp_zip = std::env::temp_dir().join("fm27_tuner_unit_test.zip");
         let _ = fs::remove_file(&tmp_zip);
-        let cfg_text = LeverConfig::balanced().serialize();
+        let cfg_text = LeverConfig::realism().serialize();
 
         let origin = if has_bundled_plugin() {
             ModAssetOrigin::Embedded
@@ -1293,7 +1293,7 @@ mod tests {
         } else {
             ModAssetOrigin::External(mock_root.clone())
         };
-        let cfg1 = LeverConfig::balanced().serialize();
+        let cfg1 = LeverConfig::realism().serialize();
         let out1 = deploy_to_fm27_folder(&origin, &cfg1, &tmp_game).unwrap();
         assert!(out1.wrote_dlls);
         assert!(out1.plugin_installed);
@@ -1319,7 +1319,7 @@ mod tests {
         assert!(!out1.plugin_dir.join("levers.cfg.bak").exists());
         assert!(!out1.plugin_dir.join("levers.cfg.orig.bak").exists());
 
-        let cfg2 = LeverConfig::from_preset(crate::model::BuiltinPreset::Gentle50).serialize();
+        let cfg2 = LeverConfig::from_preset(crate::model::BuiltinPreset::VanillaPace).serialize();
         let out2 = deploy_to_fm27_folder(&origin, &cfg2, &tmp_game).unwrap();
         assert_eq!(
             fs::read_to_string(out2.plugin_dir.join(FILE_LEVERS_CFG)).unwrap(),
@@ -1358,7 +1358,7 @@ mod tests {
         fs::create_dir_all(&tmp_game).unwrap();
 
         let origin = ModAssetOrigin::External(empty_origin_dir.clone());
-        let cfg = LeverConfig::balanced().serialize();
+        let cfg = LeverConfig::realism().serialize();
 
         let out = deploy_to_fm27_folder(&origin, &cfg, &tmp_game).unwrap();
         assert!(!out.wrote_dlls);
@@ -1384,12 +1384,12 @@ mod tests {
         let game = tmp.join("game");
         let dest = game.join("BepInEx").join("plugins").join(PLUGIN_DIR_NAME);
         fs::create_dir_all(&dest).unwrap();
-        let old_cfg = LeverConfig::balanced().serialize();
+        let old_cfg = LeverConfig::realism().serialize();
         fs::write(dest.join(FILE_LEVERS_CFG), &old_cfg).unwrap();
         let old_hook = synthetic_pe(&V220_EXPORTS);
         fs::write(dest.join(FILE_NATIVE_DLL), &old_hook).unwrap();
 
-        let mut star = LeverConfig::balanced();
+        let mut star = LeverConfig::realism();
         star.star_flair.mode = crate::model::StarFlairMode::VanillaCap;
         let star_text = star.serialize();
         let cfg_path = dest.join(FILE_LEVERS_CFG);
@@ -1413,7 +1413,7 @@ mod tests {
         assert_eq!(out.hook_missing_features, vec![HookFeature::StarFlair]);
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), old_cfg);
 
-        let mut tier_only = LeverConfig::balanced();
+        let mut tier_only = LeverConfig::realism();
         tier_only.star_flair.t1.min_ca = 141;
         assert!(!tier_only.star_flair.is_enabled());
         let tier_text = tier_only.serialize();
@@ -1443,7 +1443,7 @@ mod tests {
             required_hook_features("star_flair_mode off   # comment\nscope watched_only\n"),
             vec![HookFeature::MatchScope, HookFeature::StarFlair]
         );
-        assert!(required_hook_features(&LeverConfig::balanced().serialize()).is_empty());
+        assert!(required_hook_features(&LeverConfig::realism().serialize()).is_empty());
     }
 
     #[test]
@@ -1520,7 +1520,7 @@ mod tests {
         fs::set_permissions(&existing_hook, perms).unwrap();
 
         let origin = ModAssetOrigin::External(mock_root.clone());
-        let cfg1 = LeverConfig::balanced().serialize();
+        let cfg1 = LeverConfig::realism().serialize();
         let out = deploy_to_fm27_folder(&origin, &cfg1, &tmp_game).unwrap();
         assert!(out.skipped_locked_dlls, "expected skipped_locked_dlls = true");
         assert!(!out.wrote_dlls, "wrote_dlls must be false when a DLL was skipped");
@@ -1617,8 +1617,8 @@ mod tests {
             );
             let loaded = LeverConfig::parse_strict(&original).expect("valid star_flair levers.cfg");
 
-            let mut cfg = loaded.with_preset_rules(BuiltinPreset::Gentle50);
-            let baseline = LeverConfig::from_preset(BuiltinPreset::Gentle50);
+            let mut cfg = loaded.with_preset_rules(BuiltinPreset::VanillaPace);
+            let baseline = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
             cfg.set_gap_a(41, 1.3, 1, &baseline);
             cfg.scope = MatchScope::WatchedOnly;
 
@@ -1663,12 +1663,12 @@ mod tests {
         let existing_cs = dest_plugin.join(FILE_CSHARP_DLL);
         let existing_hook = dest_plugin.join(FILE_NATIVE_DLL);
         let existing_cfg = dest_plugin.join(FILE_LEVERS_CFG);
-        let old_cfg = LeverConfig::balanced().serialize();
+        let old_cfg = LeverConfig::realism().serialize();
         fs::write(&existing_cs, b"MZ_OLD_CSHARP").unwrap();
         fs::write(&existing_hook, synthetic_pe(&["fm27_hook_start", "fm27_hook_players_remapped"])).unwrap();
         fs::write(&existing_cfg, &old_cfg).unwrap();
 
-        let mut watched_cfg = LeverConfig::balanced();
+        let mut watched_cfg = LeverConfig::realism();
         watched_cfg.scope = crate::model::MatchScope::WatchedOnly;
         let watched_text = watched_cfg.serialize();
 
@@ -1725,7 +1725,7 @@ mod tests {
         let mock_root = make_mock_mod_root("zip_sianim");
         let tmp_zip = std::env::temp_dir().join("fm27_tuner_sianim_zip_test.zip");
         let _ = fs::remove_file(&tmp_zip);
-        let cfg_text = LeverConfig::balanced().serialize();
+        let cfg_text = LeverConfig::realism().serialize();
         let origin = ModAssetOrigin::External(mock_root.clone());
 
         let empty_patch = fm27_sandbox::patch::SianimPatchConfig::default();
@@ -1760,7 +1760,7 @@ mod tests {
         fs::write(tmp_game.join("fm.exe"), b"").unwrap();
         fs::write(anim_dir.join("pack.cat"), b"FAKE_PACK_NOT_2720").unwrap();
         let origin = ModAssetOrigin::External(mock_root.clone());
-        let cfg = LeverConfig::balanced().serialize();
+        let cfg = LeverConfig::realism().serialize();
 
         let out_none = deploy_to_fm27_folder_with_sianim(&origin, &cfg, &tmp_game, None, Lang::En).unwrap();
         assert!(out_none.sianim_applied.is_none());

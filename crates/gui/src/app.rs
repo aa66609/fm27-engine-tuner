@@ -3,7 +3,7 @@ use crate::curve_canvas::{EngineCurveData, render_engine_curve};
 use crate::deploy_text::{self, DeployText};
 use crate::engine::{
     AttrFilter, GlossaryTab, MatchStatePreview, attr_category_filter_matches, axis_max,
-    curve_compact, engine_attr, eval_engine_in_state, feel_effective_raw, format_pipeline_raw_cell,
+    curve_compact, engine_attr, feel_effective_raw, format_pipeline_raw_cell,
     gap_slider_range, glossary_short_label, heat_log_max, is_outfield_oop_exempt, is_speed_attr,
     oop_multiplier, temp_mod_for_attr, trace_attr_in_state,
 };
@@ -21,7 +21,7 @@ use crate::i18n::{
 use crate::model::{
     BuiltinPreset, Cap127Tier, ENGINE_MAX_RAW, KNOWN_ATTRS, LeverConfig, MatchScope, MixEntry,
     OptionCOptimizeReport, RemapRule, attr_category, attr_matches_query, cap127_tier, is_foot_attr,
-    pivot_fm_for_bounds, pivot_raw_for_bounds, round3, supports_headroom_127,
+    round3, supports_headroom_127,
 };
 use crate::packager::{
     Fm27DetectSource, Fm27InstallInfo, ModSourceStatus, deploy_to_fm27_folder_with_sianim,
@@ -284,8 +284,7 @@ fn resolve_config_identity(
     profiles: &[SavedProfile],
 ) -> (Option<BuiltinPreset>, Option<String>, Option<String>) {
     let presets = [
-        BuiltinPreset::Balanced,
-        BuiltinPreset::Gentle50,
+        BuiltinPreset::Realism,
         BuiltinPreset::VanillaPace,
         BuiltinPreset::VanillaOff,
     ];
@@ -310,6 +309,46 @@ fn resolve_config_identity(
     (None, None, None)
 }
 
+fn adopt_disk_cfg_on_initial_attach(
+    state: &mut UndoSnapshot,
+    balanced_baseline: &LeverConfig,
+    profiles: &[SavedProfile],
+    first_attach: bool,
+    history_clean: bool,
+    disk_cfg: &LeverConfig,
+) -> bool {
+    if !first_attach
+        || !history_clean
+        || state.active_preset != Some(BuiltinPreset::Realism)
+        || state.active_profile_id.is_some()
+        || state.config != *balanced_baseline
+    {
+        return false;
+    }
+    let (preset, prof_id, prof_name) = resolve_config_identity(disk_cfg, profiles);
+    state.config = disk_cfg.clone();
+    state.baseline_config = preset
+        .map(LeverConfig::from_preset)
+        .unwrap_or_else(|| disk_cfg.clone());
+    state.active_preset = preset;
+    state.baseline_preset = preset;
+    state.active_profile_id = prof_id;
+    state.active_profile_name = prof_name;
+    true
+}
+
+fn sync_deploy_modal_scope(
+    modal: &mut Option<OpenModal>,
+    prev_scope: MatchScope,
+    current_scope: MatchScope,
+) {
+    if let Some(OpenModal::DeployConfirm(pending_scope)) = modal
+        && *pending_scope == prev_scope
+    {
+        *pending_scope = current_scope;
+    }
+}
+
 fn resolve_undo_profile_baseline(
     mut snap: UndoSnapshot,
     live_profiles: &[SavedProfile],
@@ -325,7 +364,7 @@ fn resolve_undo_profile_baseline(
             snap.active_profile_id = None;
             snap.active_profile_name = None;
             snap.active_preset = None;
-            snap.baseline_preset = Some(BuiltinPreset::Balanced);
+            snap.baseline_preset = Some(BuiltinPreset::Realism);
             snap.baseline_config = balanced.clone();
         }
     }
@@ -681,7 +720,7 @@ impl TunerApp {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
 
-        let balanced_baseline = LeverConfig::balanced();
+        let balanced_baseline = LeverConfig::realism();
         let fm27_info = discover_fm27_install();
         let profiles_path = default_profiles_path();
         let prof_load = load_profiles_detailed(&profiles_path, startup_lang);
@@ -693,8 +732,8 @@ impl TunerApp {
         let mut config = balanced_baseline.clone();
         let mut saved_config = config.clone();
         let mut baseline_config = config.clone();
-        let mut active_preset = Some(BuiltinPreset::Balanced);
-        let mut baseline_preset = Some(BuiltinPreset::Balanced);
+        let mut active_preset = Some(BuiltinPreset::Realism);
+        let mut baseline_preset = Some(BuiltinPreset::Realism);
         let mut active_profile_id = None;
         let mut active_profile_name = None;
         let mut has_deployed_or_exported = false;
@@ -1391,14 +1430,8 @@ impl TunerApp {
         cx.notify();
     }
 
-    fn active_pivot(&self, id: i32) -> (i32, f64) {
-        let (a, hi) = self
-            .config
-            .channel(id)
-            .remap
-            .map(|r| (r.a, r.hi))
-            .unwrap_or((1.0, ENGINE_MAX_RAW));
-        (pivot_fm_for_bounds(id, a, hi), pivot_raw_for_bounds(id, a, hi))
+    pub(crate) fn active_pivot(&self, id: i32) -> (i32, f64) {
+        self.config.channel_pivot(id)
     }
 
     pub(crate) fn action_apply_option_c_recommended(&mut self, cx: &mut Context<Self>) {
@@ -1556,9 +1589,9 @@ impl TunerApp {
                 if self.active_profile_id.as_deref() == Some(id) {
                     self.active_profile_id = None;
                     self.active_profile_name = None;
-                    self.baseline_config = LeverConfig::balanced();
+                    self.baseline_config = LeverConfig::realism();
                     self.active_preset = None;
-                    self.baseline_preset = Some(BuiltinPreset::Balanced);
+                    self.baseline_preset = Some(BuiltinPreset::Realism);
                 }
                 let msg = match self.lang {
                     Lang::ZhTw => format!("已刪除方案「{removed_name}」，工作台目前的數值保持不變"),
@@ -1981,6 +2014,22 @@ impl TunerApp {
         let cfg_path = installed_levers_path(game_dir);
         match crate::levers_file::read_existing_levers(&cfg_path, self.lang) {
             Ok(crate::levers_file::ExistingLevers::Valid { config: disk_cfg, .. }) => {
+                let first_attach = self.fm27_info.is_none();
+                let history_clean = self.undo_stack.is_empty()
+                    && self.redo_stack.is_empty()
+                    && self.ws.star.draft_errors(&self.config.star_flair).is_empty();
+                let mut cur = self.snapshot_undo();
+                if adopt_disk_cfg_on_initial_attach(
+                    &mut cur,
+                    &self.balanced_baseline,
+                    &self.profiles,
+                    first_attach,
+                    history_clean,
+                    &disk_cfg,
+                ) {
+                    self.apply_snapshot_fields(cur);
+                    self.ws.star.clear_drafts();
+                }
                 self.saved_config = disk_cfg;
                 self.has_deployed_or_exported = true;
             }
@@ -2003,6 +2052,7 @@ impl TunerApp {
 
     pub(crate) fn action_browse_fm27_folder(&mut self, cx: &mut Context<Self>) {
         self.commit_active_edit_buffer();
+        submit_drafts(self, None);
         self.pick_fm27_folder(cx);
     }
 
@@ -2054,7 +2104,9 @@ impl TunerApp {
             return;
         }
         let info = inspect_fm27_dir(&norm, Fm27DetectSource::Manual);
+        let prev_scope = self.config.scope;
         self.sync_deployed_cfg(&info.path, true, cx);
+        sync_deploy_modal_scope(&mut self.modal, prev_scope, self.config.scope);
         self.fm27_info = Some(info);
         self.reload_heroes(cx);
         self.ws.anim.deploy.opt_in = false;
@@ -2106,6 +2158,7 @@ impl TunerApp {
         if self.ws.anim.deploy.revert_busy { return; }
         let Some((deploy_cfg, rep)) = checked_output(self, Some(pending_scope), cx) else { return };
         if self.fm27_info.is_none() {
+            let prev_scope = self.config.scope;
             self.pick_fm27_folder(cx);
             if self.fm27_info.is_some() {
                 if let Some(job) = self.ws.hero.sync_and_reload() {
@@ -2113,7 +2166,12 @@ impl TunerApp {
                 }
                 self.ws.hero.refresh_deploy(self.lang);
                 self.prepare_deploy_sianim(cx);
-                self.modal = Some(OpenModal::DeployConfirm(pending_scope));
+                let next_scope = if pending_scope == prev_scope {
+                    self.config.scope
+                } else {
+                    pending_scope
+                };
+                self.modal = Some(OpenModal::DeployConfirm(next_scope));
                 cx.notify();
             }
             return;
@@ -2250,8 +2308,7 @@ impl TunerApp {
             .map(sanitize_filename)
             .or_else(|| {
                 self.active_preset.map(|p| match p {
-                    BuiltinPreset::Balanced => "balanced".to_string(),
-                    BuiltinPreset::Gentle50 => "gentle50".to_string(),
+                    BuiltinPreset::Realism => "realism".to_string(),
                     BuiltinPreset::VanillaPace => "vanilla-pace".to_string(),
                     BuiltinPreset::VanillaOff => "vanilla-off".to_string(),
                 })
@@ -2980,8 +3037,7 @@ impl TunerApp {
                             .gap(u(2.))
                             .children(
                                 [
-                                    BuiltinPreset::Balanced,
-                                    BuiltinPreset::Gentle50,
+                                    BuiltinPreset::Realism,
                                     BuiltinPreset::VanillaPace,
                                     BuiltinPreset::VanillaOff,
                                 ]
@@ -3420,9 +3476,8 @@ impl TunerApp {
                 format!("{}点の{who}{name}は原版で{}、変更後は{}になります{d_txt}", self.probe_fm, t.v_out, t.m_out)
             }
         };
-        let (pivot_fm, pivot_raw) = self.active_pivot(id);
-        let pivot_raw_i = pivot_raw.round() as i32;
-        if self.probe_fm == pivot_fm && t.mod_val == pivot_raw_i {
+        let (pivot_fm, _) = self.active_pivot(id);
+        if self.probe_fm == pivot_fm && (t.mod_val - self.probe_fm * 5).abs() <= 1 {
             if pivot_fm == 20 {
                 cap.push_str(self.t(
                     " 20 分錨點，世界級球星固定在上限，向下拉開差距。",
@@ -3432,13 +3487,13 @@ impl TunerApp {
                     " 20点アンカーのため最高値は上限に固定され、下位との差が広がります。",
                 ));
             } else {
-                cap.push_str(self.t(
-                    " 12 分錨點，一般球員永遠不動。",
-                    " 12 分锚点，普通球员永远不动。",
-                    " 12-Point Anchor: average players stay unchanged.",
-                    " 12점 기준점: 평균 선수는 변하지 않습니다.",
-                    " 12点アンカーのため標準選手は固定です。",
-                ));
+                cap.push_str(&match self.lang {
+                    Lang::ZhTw => format!(" {pivot_fm} 分錨點，此區段球員維持原位。"),
+                    Lang::ZhCn => format!(" {pivot_fm} 分锚点，该区间的球员保持原值。"),
+                    Lang::En => format!(" {pivot_fm}-Point Anchor: ratings near {pivot_fm} stay anchored."),
+                    Lang::Ko => format!(" {pivot_fm}점 기준점: 이 구간의 능력치는 그대로 유지됩니다."),
+                    Lang::Ja => format!(" {pivot_fm}点アンカーのため、この付近の能力値は変わりません。"),
+                });
             }
         }
         if t.mod_val < 0 {
@@ -3451,17 +3506,18 @@ impl TunerApp {
                 Lang::Ja => format!(" 変更値 {mv} がMod負値領域に入り原版の底上げを相殺します。"),
             });
         }
+        let shield_hi = remap.map(|r| r.hi).unwrap_or(127).max(t.mod_val);
         if t.engine_capped || (id == 41 && t.mod_val > ENGINE_MAX_RAW) {
-            cap.push_str(&pipe_cap_caption(id, t.mod_val, self.lang));
+            cap.push_str(&pipe_cap_caption(id, t.mod_val, shield_hi, self.lang));
         } else if !state.is_fresh() && t.mod_val > ENGINE_MAX_RAW && cap127_tier(id) == Cap127Tier::HeadroomRecommended {
             let mv = fmt_minus_int(t.mod_val);
             let adj = fmt_minus_int(t.mod_val + m_tmod);
             cap.push_str(&match self.lang {
-                Lang::ZhTw => format!(" 127 護盾吸收了場上扣分（{mv} → {adj}），保住了頂級球星的表現水準。"),
-                Lang::ZhCn => format!(" 127 护盾抵消了场上扣分（{mv} → {adj}），保住了高分水准。"),
-                Lang::En => format!(" 127 Shield absorbed the match penalty ({mv} → {adj}), preserving high-end output."),
-                Lang::Ko => format!(" 127 완충 구간이 경기 페널티를 흡수했습니다({mv} → {adj})."),
-                Lang::Ja => format!(" 127 緩衝枠が試合中の減点を吸収しました（{mv} → {adj}）。"),
+                Lang::ZhTw => format!(" {shield_hi} 護盾吸收了場上扣分（{mv} → {adj}），保住了頂級球星的表現水準。"),
+                Lang::ZhCn => format!(" {shield_hi} 护盾抵消了场上扣分（{mv} → {adj}），保住了高分水准。"),
+                Lang::En => format!(" {shield_hi} Shield absorbed the match penalty ({mv} → {adj}), preserving high-end output."),
+                Lang::Ko => format!(" {shield_hi} 완충 구간이 경기 페널티를 흡수했습니다({mv} → {adj})."),
+                Lang::Ja => format!(" {shield_hi} 緩衝枠が試合中の減点を吸収しました（{mv} → {adj}）。"),
             });
         }
         if let Some(is_hi) = t.clamped
@@ -3903,8 +3959,7 @@ impl TunerApp {
     fn render_comparator_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let id = self.selected_id;
         let mode = self.compare_mode;
-        let (pivot_fm, pivot_raw) = self.active_pivot(id);
-        let pivot_raw_i = pivot_raw.round() as i32;
+        let (pivot_fm, _) = self.active_pivot(id);
 
         let body = if mode == CompareMode::Curve {
             let mut v_pts = [0i32; 20];
@@ -3943,7 +3998,7 @@ impl TunerApp {
                 20.0
             };
             let anchor_val = if engine_mode {
-                eval_engine_in_state(id, pivot_raw_i, self.match_state) as f64
+                trace_attr_in_state(&self.config, id, pivot_fm, self.match_state).v_out as f64
             } else {
                 pivot_fm as f64
             };
@@ -4311,13 +4366,14 @@ impl TunerApp {
             .map(|r| !r.is_approx_eq(&RemapRule::default()))
             .unwrap_or(false);
         let (pivot_fm, pivot_raw) = self.active_pivot(id);
-        let pivot_raw_i = pivot_raw.round() as i32;
         let anchor_raw = self.config.eval_channel_curve(id, pivot_raw);
         let anchor_fm = anchor_raw as f64 / 5.0;
-        let anchor_tip_lbl = if pivot_fm == 20 {
-            self.t("20 分錨點", "20 分锚点", "20-Point Anchor", "20점 기준점", "20点アンカー")
-        } else {
-            self.t("12 分錨點", "12 分锚点", "12-Point Anchor", "12점 기준점", "12点アンカー")
+        let anchor_tip_lbl = match self.lang {
+            Lang::ZhTw => format!("{pivot_fm} 分錨點"),
+            Lang::ZhCn => format!("{pivot_fm} 分锚点"),
+            Lang::En => format!("{pivot_fm}-Point Anchor"),
+            Lang::Ko => format!("{pivot_fm}점 기준점"),
+            Lang::Ja => format!("{pivot_fm}点アンカー"),
         };
         let ch_capped_top = id != 41
             && (self.config.is_engine_capped_fm(id, 20.0)
@@ -4325,7 +4381,7 @@ impl TunerApp {
         let headroom_supported = supports_headroom_127(id);
         let cur_hi = ch_rule.remap.map(|r| r.hi).unwrap_or(ENGINE_MAX_RAW);
         let cap_100_active = cur_hi <= ENGINE_MAX_RAW;
-        let cap_127_active = cur_hi == 127;
+        let cap_127_active = cur_hi > ENGINE_MAX_RAW;
         let fm20_raw = self.config.eval_channel_curve(id, 100.0);
         let guard_note =
             attr_controls_guard_note(id, ch_rule.remap, fm20_raw, ch_capped_top, self.lang);
@@ -4419,7 +4475,7 @@ impl TunerApp {
                         false,
                         cx,
                     ))
-                    .child(if anchor_raw == pivot_raw_i {
+                    .child(if (anchor_raw as f64 - pivot_raw).abs() <= 0.6 {
                         if pivot_fm == 20 {
                             self.t(
                                 "的頂級球星固定在上限。",
@@ -4479,7 +4535,7 @@ impl TunerApp {
                     .when((balanced_a - 1.0).abs() > 0.005, |d| {
                         d.child(self.render_snap_btn(
                             "snap-balanced",
-                            self.t("均衡預設", "均衡预设", "Balanced", "권장값", "推奨値"),
+                            self.t("寫實預設", "写实预设", "Realism", "리얼리즘", "リアル"),
                             balanced_a,
                             cx,
                         ))
@@ -4492,14 +4548,21 @@ impl TunerApp {
                     )),
             )
             .when(headroom_supported, |box_d| {
-                let cap127_lbl = if id == 41 {
+                let cap127_lbl = if (101..127).contains(&cur_hi) {
+                    let label = if id == 41 {
+                        self.t("上限", "上限", "Cap", "상한", "上限")
+                    } else {
+                        self.t("護盾", "护盾", "Shield", "완충", "緩衝")
+                    };
+                    format!("{label} {cur_hi} → 127")
+                } else if id == 41 {
                     self.t(
                         "上限 127 · 滿血突破",
                         "上限 127 · 满血突破",
                         "Cap 127 · Fresh Boost",
                         "상한 127 · 돌파",
                         "上限 127 · 万全突破",
-                    )
+                    ).to_string()
                 } else {
                     self.t(
                         "上限 127 · 護盾",
@@ -4507,7 +4570,7 @@ impl TunerApp {
                         "Cap 127 · Shield",
                         "상한 127 · 완충",
                         "上限 127 · 緩衝枠",
-                    )
+                    ).to_string()
                 };
                 let cap127_ink = if id == 41 { tok::PRIMARY } else { tok::NERF_INK };
                 box_d.child(
@@ -4567,6 +4630,9 @@ impl TunerApp {
                                 .cursor(CursorStyle::PointingHand)
                                 .when(cap_127_active, |d| {
                                     d.bg(c(tok::SURFACE))
+                                        .when((101..127).contains(&cur_hi), |d| {
+                                            d.border_1().border_color(c(cap127_ink))
+                                        })
                                         .text_color(c(cap127_ink))
                                         .font_weight(FontWeight::SEMIBOLD)
                                 })
@@ -5670,6 +5736,83 @@ mod tests {
         assert_eq!(em.buffer, "a⚽Xb");
     }
 
+    fn initial_realism_snapshot(base: &LeverConfig) -> UndoSnapshot {
+        UndoSnapshot {
+            config: base.clone(),
+            baseline_config: base.clone(),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
+            active_profile_id: None,
+            active_profile_name: None,
+        }
+    }
+
+    #[test]
+    fn initial_clean_attach_adopts_custom_disk_rules_and_scope() {
+        let base = LeverConfig::realism();
+        let mut state = initial_realism_snapshot(&base);
+        let disk = LeverConfig::parse_strict("scope watched_only\nremap 38 1.5 -50 -27 100\n").unwrap();
+        assert!(adopt_disk_cfg_on_initial_attach(&mut state, &base, &[], true, true, &disk));
+        assert_eq!(state.config.scope, MatchScope::WatchedOnly);
+        assert_eq!(state.config, disk);
+        assert_eq!(state.baseline_config, disk);
+        assert_eq!(state.active_preset, None);
+        assert_eq!(state.baseline_preset, None);
+        assert!(state.active_profile_id.is_none() && state.active_profile_name.is_none());
+    }
+
+    #[test]
+    fn deploy_modal_scope_follows_initial_attach_unless_manually_changed() {
+        let base = LeverConfig::realism();
+        for (pending, disk_scope, expected) in [
+            (MatchScope::All, MatchScope::WatchedOnly, MatchScope::WatchedOnly),
+            (MatchScope::WatchedOnly, MatchScope::All, MatchScope::WatchedOnly),
+            (MatchScope::All, MatchScope::All, MatchScope::All),
+        ] {
+            let mut state = initial_realism_snapshot(&base);
+            let mut modal = Some(OpenModal::DeployConfirm(pending));
+            let prev_scope = state.config.scope;
+            assert_eq!(prev_scope, MatchScope::All);
+            let mut disk = base.clone();
+            disk.scope = disk_scope;
+            assert!(adopt_disk_cfg_on_initial_attach(&mut state, &base, &[], true, true, &disk));
+            sync_deploy_modal_scope(&mut modal, prev_scope, state.config.scope);
+            assert_eq!(modal, Some(OpenModal::DeployConfirm(expected)));
+        }
+    }
+
+    #[test]
+    fn deploy_modal_scope_leaves_other_modals_and_none_unchanged() {
+        for original in [None, Some(OpenModal::Profiles), Some(OpenModal::HeroDiscard(Some(42)))] {
+            let mut modal = original;
+            sync_deploy_modal_scope(&mut modal, MatchScope::All, MatchScope::WatchedOnly);
+            assert_eq!(modal, original);
+        }
+    }
+
+    #[test]
+    fn folder_switch_or_prior_edits_keep_workbench_config() {
+        let base = LeverConfig::realism();
+        let disk = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        for (first_attach, history_clean, edited) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let mut state = initial_realism_snapshot(&base);
+            if edited {
+                state.config.set_gap_a(38, 1.6, -27, &base);
+            }
+            let before = state.config.clone();
+            assert!(!adopt_disk_cfg_on_initial_attach(
+                &mut state, &base, &[], first_attach, history_clean, &disk,
+            ));
+            assert_eq!(state.config, before);
+            assert_eq!(state.baseline_config, base);
+            assert_eq!(state.active_preset, Some(BuiltinPreset::Realism));
+        }
+    }
+
     #[test]
     fn resolve_config_identity_and_undo_profile_baseline_tracking() {
         let empty_disk = LeverConfig::parse_strict("").unwrap();
@@ -5677,13 +5820,13 @@ mod tests {
         assert_eq!(p_empty, Some(BuiltinPreset::VanillaOff));
         assert!(pid_e.is_none() && pname_e.is_none());
 
-        let g50 = LeverConfig::from_preset(BuiltinPreset::Gentle50);
-        let (preset, pid, pname) = resolve_config_identity(&g50, &[]);
-        assert_eq!(preset, Some(BuiltinPreset::Gentle50));
+        let vp = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
+        let (preset, pid, pname) = resolve_config_identity(&vp, &[]);
+        assert_eq!(preset, Some(BuiltinPreset::VanillaPace));
         assert!(pid.is_none() && pname.is_none());
 
-        let mut v1 = LeverConfig::balanced();
-        v1.set_gap_a(22, 2.75, -30, &LeverConfig::balanced());
+        let mut v1 = LeverConfig::realism();
+        v1.set_gap_a(22, 2.75, -30, &LeverConfig::realism());
         let saved_v1 = SavedProfile {
             id: "p-1".to_string(),
             name: "CustomPass".to_string(),
@@ -5697,7 +5840,7 @@ mod tests {
         assert_eq!(pname2.as_deref(), Some("CustomPass"));
 
         let mut v2 = v1.clone();
-        v2.set_gap_a(22, 3.0, -30, &LeverConfig::balanced());
+        v2.set_gap_a(22, 3.0, -30, &LeverConfig::realism());
         let saved_v2 = SavedProfile {
             cfg_text: v2.serialize(),
             ..saved_v1.clone()
@@ -5710,17 +5853,17 @@ mod tests {
             active_profile_id: Some("p-1".to_string()),
             active_profile_name: Some("CustomPass".to_string()),
         };
-        let resolved_upd = resolve_undo_profile_baseline(snap.clone(), &[saved_v2], &LeverConfig::balanced());
+        let resolved_upd = resolve_undo_profile_baseline(snap.clone(), &[saved_v2], &LeverConfig::realism());
         assert_eq!(resolved_upd.active_profile_id.as_deref(), Some("p-1"));
         assert!(
             resolved_upd.config.modified_channel_count(&resolved_upd.baseline_config) > 0,
             "undo after profile update must keep diff against updated saved profile"
         );
 
-        let resolved_del = resolve_undo_profile_baseline(snap, &[], &LeverConfig::balanced());
+        let resolved_del = resolve_undo_profile_baseline(snap, &[], &LeverConfig::realism());
         assert!(resolved_del.active_profile_id.is_none());
         assert!(resolved_del.active_profile_name.is_none());
-        assert_eq!(resolved_del.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(resolved_del.baseline_preset, Some(BuiltinPreset::Realism));
 
         let mut editing = Some(EditState::new(EditTarget::ImportSaveName, "AlphaEdited".to_string()));
         let mut import_save_name = "Alpha".to_string();
@@ -5746,11 +5889,11 @@ mod tests {
         let tier_only =
             LeverConfig::parse_strict("star_flair_tier 2 150 7000 and 80 79 86 62 PMtt\n").unwrap();
         assert!(mod_is_off(&tier_only));
-        assert!(!mod_is_off(&LeverConfig::balanced()));
+        assert!(!mod_is_off(&LeverConfig::realism()));
 
-        let mut bal_star = LeverConfig::balanced();
+        let mut bal_star = LeverConfig::realism();
         bal_star.star_flair.mode = crate::model::StarFlairMode::BeyondCap;
-        assert_eq!(resolve_config_identity(&bal_star, &[]).0, Some(BuiltinPreset::Balanced));
+        assert_eq!(resolve_config_identity(&bal_star, &[]).0, Some(BuiltinPreset::Realism));
         assert_eq!(resolve_config_identity(&star_only, &[]).0, None);
         let scope_only = LeverConfig::parse_strict("scope watched_only\n").unwrap();
         assert_eq!(resolve_config_identity(&scope_only, &[]).0, Some(BuiltinPreset::VanillaOff));
@@ -5767,13 +5910,13 @@ mod tests {
 
     #[test]
     fn resolve_config_identity_handles_match_scope_presets_profiles_and_dirty_state() {
-        let mut bal_watched = LeverConfig::balanced();
+        let mut bal_watched = LeverConfig::realism();
         bal_watched.scope = MatchScope::WatchedOnly;
         let (p1, pid1, _) = resolve_config_identity(&bal_watched, &[]);
-        assert_eq!(p1, Some(BuiltinPreset::Balanced));
+        assert_eq!(p1, Some(BuiltinPreset::Realism));
         assert!(pid1.is_none());
 
-        let bal_all = LeverConfig::balanced();
+        let bal_all = LeverConfig::realism();
         assert!(bal_watched.has_same_rules(&bal_all));
         assert!(!bal_watched.has_same_config(&bal_all));
 
@@ -5790,11 +5933,11 @@ mod tests {
         assert_eq!(pname2.as_deref(), Some("WatchedBal"));
 
         let (p3, pid3, _) = resolve_config_identity(&bal_all, &[saved_bal_watched]);
-        assert_eq!(p3, Some(BuiltinPreset::Balanced));
+        assert_eq!(p3, Some(BuiltinPreset::Realism));
         assert!(pid3.is_none());
 
-        let mut custom_all = LeverConfig::balanced();
-        custom_all.set_gap_a(22, 2.75, -30, &LeverConfig::balanced());
+        let mut custom_all = LeverConfig::realism();
+        custom_all.set_gap_a(22, 2.75, -30, &LeverConfig::realism());
         let mut custom_watched = custom_all.clone();
         custom_watched.scope = MatchScope::WatchedOnly;
         let saved_cw = SavedProfile {
@@ -5869,8 +6012,10 @@ mod tests {
 
     #[test]
     fn headroom_toggle_allows_upgrading_and_downgrading_intermediate_imported_caps() {
-        assert!(!TunerApp::headroom_toggle_should_noop(110, true));
-        assert!(!TunerApp::headroom_toggle_should_noop(110, false));
+        for hi in [105, 110, 116] {
+            assert!(!TunerApp::headroom_toggle_should_noop(hi, true));
+            assert!(!TunerApp::headroom_toggle_should_noop(hi, false));
+        }
         assert!(TunerApp::headroom_toggle_should_noop(127, true));
         assert!(!TunerApp::headroom_toggle_should_noop(127, false));
         assert!(!TunerApp::headroom_toggle_should_noop(100, true));
@@ -5944,19 +6089,27 @@ mod tests {
         assert!(undo_stack.is_empty());
         assert_eq!(off_state.active_preset, Some(BuiltinPreset::VanillaOff));
 
-        let bal = LeverConfig::balanced();
+        let bal = LeverConfig::realism();
         let mut state = UndoSnapshot {
             config: bal.clone(),
             baseline_config: bal.clone(),
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
+        assert!(state.config.preview_option_c_optimization().is_empty());
+        assert!(apply_option_c_with_undo(&mut state, &mut undo_stack, &mut redo_stack).is_empty());
+        assert!(undo_stack.is_empty());
+        assert_eq!(state.config, bal);
+        assert_eq!(state.active_preset, Some(BuiltinPreset::Realism));
+
+        state.config.ensure_channel(41).remap = Some(RemapRule { hi: 110, ..Default::default() });
+        state.active_preset = None;
+        let before_repair = state.config.clone();
         let preview = state.config.preview_option_c_optimization();
-        assert_eq!(preview.upgraded_to_127, 10);
-        assert_eq!(preview.capped_to_100, 0);
-        assert_eq!(preview.normalized_mixes, 0);
+        assert_eq!(preview.upgraded_to_127, 1);
+        assert_eq!(preview.total(), 1);
 
         let applied = apply_option_c_with_undo(&mut state, &mut undo_stack, &mut redo_stack);
         assert_eq!(applied, preview);
@@ -5969,18 +6122,18 @@ mod tests {
         assert_eq!(undo_stack.len(), 1);
 
         let restored = undo_stack.pop().unwrap();
-        assert!(restored.config.has_same_config(&bal));
-        assert_eq!(restored.active_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(restored.config, before_repair);
+        assert!(restored.active_preset.is_none());
     }
 
     #[test]
     fn external_import_auto_optimizes_with_two_step_undo_and_preserves_mixes() {
-        let before_cfg = LeverConfig::balanced();
+        let before_cfg = LeverConfig::realism();
         let mut state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6007,7 +6160,8 @@ remap 41 1.0 0.0 1 110
             "LegacyExternal",
         );
 
-        assert!(report.upgraded_to_127 >= 10, "{report:?}");
+        assert_eq!(report.upgraded_to_127, 1, "{report:?}");
+        assert_eq!(state.config.channel(44).remap, None);
         assert_eq!(report.capped_to_100, 2, "{report:?}");
         assert_eq!(report.normalized_mixes, 1, "{report:?}");
         assert!(state.config.preview_option_c_optimization().is_empty());
@@ -6034,18 +6188,18 @@ remap 41 1.0 0.0 1 110
 
         let undo_2 = undo_stack.pop().unwrap();
         assert!(undo_2.config.has_same_config(&before_cfg));
-        assert_eq!(undo_2.active_preset, Some(BuiltinPreset::Balanced));
-        assert_eq!(undo_2.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(undo_2.active_preset, Some(BuiltinPreset::Realism));
+        assert_eq!(undo_2.baseline_preset, Some(BuiltinPreset::Realism));
     }
 
     #[test]
     fn external_import_apply_and_save_ctrl_z_preserves_saved_profile_linkage_and_diff_count() {
-        let before_cfg = LeverConfig::balanced();
+        let before_cfg = LeverConfig::realism();
         let mut state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6102,8 +6256,8 @@ remap 41 1.0 0.0 1 110
         state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
 
         assert!(state.config.has_same_config(&before_cfg));
-        assert_eq!(state.active_preset, Some(BuiltinPreset::Balanced));
-        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(state.active_preset, Some(BuiltinPreset::Realism));
+        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Realism));
         assert!(state.active_profile_id.is_none());
         assert!(state.active_profile_name.is_none());
 
@@ -6125,8 +6279,8 @@ remap 41 1.0 0.0 1 110
         let mut aligned_state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6149,26 +6303,26 @@ remap 41 1.0 0.0 1 110
         );
         assert_eq!(aligned_state.active_profile_id.as_deref(), Some(saved.id.as_str()));
         assert!(aligned_undo[0].active_profile_id.is_none());
-        assert_eq!(aligned_undo[0].active_preset, Some(BuiltinPreset::Balanced));
-        assert_eq!(aligned_undo[0].baseline_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(aligned_undo[0].active_preset, Some(BuiltinPreset::Realism));
+        assert_eq!(aligned_undo[0].baseline_preset, Some(BuiltinPreset::Realism));
     }
 
     #[test]
     fn external_import_already_aligned_or_vanilla_off_pushes_single_undo() {
-        let before_cfg = LeverConfig::balanced();
-        let mut aligned = LeverConfig::balanced();
-        let _ = aligned.apply_option_c_recommended();
-        assert!(aligned.preview_option_c_optimization().is_empty());
+        let before_cfg = LeverConfig::realism();
+        let r19 = LeverConfig::parse_strict(crate::model::DEFAULT_REALISM_CFG).unwrap();
+        assert!(r19.preview_option_c_optimization().is_empty());
 
         for (label, imported) in [
-            ("AlreadyAligned", aligned),
+            ("Realism", LeverConfig::realism()),
+            ("realism_v232_r19_full_detail_safe.cfg", r19),
             ("VanillaOff", LeverConfig::from_preset(BuiltinPreset::VanillaOff)),
         ] {
             let mut state = UndoSnapshot {
                 config: before_cfg.clone(),
                 baseline_config: before_cfg.clone(),
-                active_preset: Some(BuiltinPreset::Balanced),
-                baseline_preset: Some(BuiltinPreset::Balanced),
+                active_preset: Some(BuiltinPreset::Realism),
+                baseline_preset: Some(BuiltinPreset::Realism),
                 active_profile_id: None,
                 active_profile_name: None,
             };
@@ -6184,16 +6338,21 @@ remap 41 1.0 0.0 1 110
             );
             assert!(rep.is_empty(), "{label}: {rep:?}");
             assert_eq!(undo_stack.len(), 1, "{label} should push only 1 undo step");
-            assert!(state.config.has_same_config(&imported));
+            assert_eq!(state.config, imported);
+            if label != "VanillaOff" {
+                assert_eq!(state.config.active_channel_count(), 20);
+                assert_eq!(state.config.active_rule_count(), 57);
+                assert!(state.config.has_same_rules(&before_cfg));
+            }
             let restored = undo_stack.pop().unwrap();
             assert!(restored.config.has_same_config(&before_cfg));
-            assert_eq!(restored.active_preset, Some(BuiltinPreset::Balanced));
+            assert_eq!(restored.active_preset, Some(BuiltinPreset::Realism));
         }
     }
 
     #[test]
     fn apply_saved_profile_auto_optimizes_legacy_warning_profile_with_two_step_undo() {
-        let mut raw_saved = LeverConfig::balanced();
+        let mut raw_saved = LeverConfig::realism();
         for flat_id in [15, 16, 17, 18, 19, 22, 24, 37, 38] {
             raw_saved.ensure_channel(flat_id).remap = Some(RemapRule {
                 a: 2.25,
@@ -6202,11 +6361,11 @@ remap 41 1.0 0.0 1 110
                 hi: 127,
             });
         }
-        raw_saved.ensure_channel(15).mixes[0].weight = 0.801;
-        raw_saved.ensure_channel(25).mixes[0].weight = 0.551;
-        assert_eq!(raw_saved.active_channel_count(), 22);
+        raw_saved.ensure_channel(15).mixes[0].weight = 0.851;
+        raw_saved.ensure_channel(25).mixes[0].weight = 0.701;
+        assert_eq!(raw_saved.active_channel_count(), 20);
         let raw_mix_count: usize = raw_saved.channels.values().map(|c| c.mixes.len()).sum();
-        assert!(raw_mix_count >= 41, "expected 41+ mixes, got {raw_mix_count}");
+        assert_eq!(raw_mix_count, 37, "expected 37 mixes, got {raw_mix_count}");
         assert_eq!(raw_saved.validate_lang(Lang::ZhTw).warnings.len(), 9);
         assert_eq!(raw_saved.non_unit_mix_channels().len(), 2);
 
@@ -6214,12 +6373,12 @@ remap 41 1.0 0.0 1 110
         let (saved, _) =
             upsert_profile_lang(&mut profiles, "AirMetro", "legacy", &raw_saved, Lang::ZhTw);
 
-        let before_cfg = LeverConfig::balanced();
+        let before_cfg = LeverConfig::realism();
         let mut state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6240,7 +6399,7 @@ remap 41 1.0 0.0 1 110
         assert!(opt_report.total() > 0, "{opt_report:?}");
         assert_eq!(opt_report.capped_to_100, 9, "{opt_report:?}");
         assert_eq!(opt_report.normalized_mixes, 2, "{opt_report:?}");
-        assert_eq!(opt_report.upgraded_to_127, 10, "{opt_report:?}");
+        assert_eq!(opt_report.upgraded_to_127, 0, "{opt_report:?}");
         assert!(state.config.validate_lang(Lang::ZhTw).warnings.is_empty());
         assert!(state.config.non_unit_mix_channels().is_empty());
         assert!(state.config.preview_option_c_optimization().is_empty());
@@ -6274,28 +6433,28 @@ remap 41 1.0 0.0 1 110
         redo_stack.push(state.clone());
         state = resolve_undo_profile_baseline(prev2, &profiles, &before_cfg);
         assert!(state.config.has_same_config(&before_cfg));
-        assert_eq!(state.active_preset, Some(BuiltinPreset::Balanced));
-        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Balanced));
+        assert_eq!(state.active_preset, Some(BuiltinPreset::Realism));
+        assert_eq!(state.baseline_preset, Some(BuiltinPreset::Realism));
         assert!(state.active_profile_id.is_none());
         assert!(state.active_profile_name.is_none());
     }
 
     #[test]
     fn apply_saved_profile_preserves_clean_custom_profile_without_forced_127() {
-        let mut custom = LeverConfig::balanced();
+        let mut custom = LeverConfig::realism();
         let _ = custom.apply_option_c_recommended();
         assert!(custom.set_headroom_127(25, false));
         assert_eq!(custom.channel(25).remap.unwrap().hi, 100);
         assert!(custom.validate_lang(Lang::En).warnings.is_empty());
         assert!(custom.non_unit_mix_channels().is_empty());
-        assert_eq!(custom.preview_option_c_optimization().upgraded_to_127, 1);
+        assert!(custom.preview_option_c_optimization().is_empty());
 
-        let before_cfg = LeverConfig::from_preset(BuiltinPreset::Gentle50);
+        let before_cfg = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
         let mut state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg.clone(),
-            active_preset: Some(BuiltinPreset::Gentle50),
-            baseline_preset: Some(BuiltinPreset::Gentle50),
+            active_preset: Some(BuiltinPreset::VanillaPace),
+            baseline_preset: Some(BuiltinPreset::VanillaPace),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6322,7 +6481,7 @@ remap 41 1.0 0.0 1 110
 
         let restored = undo_stack.pop().unwrap();
         assert!(restored.config.has_same_config(&before_cfg));
-        assert_eq!(restored.active_preset, Some(BuiltinPreset::Gentle50));
+        assert_eq!(restored.active_preset, Some(BuiltinPreset::VanillaPace));
 
         let mut custom_pmro = custom.clone();
         custom_pmro.star_flair.mode = crate::model::StarFlairMode::VanillaCap;
@@ -6350,12 +6509,12 @@ remap 41 1.0 0.0 1 110
             "mix 41 41 0.0\nremap 38 2.25 -75.0 -55 127\n",
         )
         .unwrap();
-        let before_cfg = LeverConfig::balanced();
+        let before_cfg = LeverConfig::realism();
         let mut state = UndoSnapshot {
             config: before_cfg.clone(),
             baseline_config: before_cfg,
-            active_preset: Some(BuiltinPreset::Balanced),
-            baseline_preset: Some(BuiltinPreset::Balanced),
+            active_preset: Some(BuiltinPreset::Realism),
+            baseline_preset: Some(BuiltinPreset::Realism),
             active_profile_id: None,
             active_profile_name: None,
         };
@@ -6375,6 +6534,18 @@ remap 41 1.0 0.0 1 110
         assert_eq!(state.config.channel(38).remap.unwrap().hi, 100);
         assert_eq!(undo_stack.len(), 2);
         assert!(!state.config.validate_lang(Lang::En).warnings.is_empty());
+    }
+
+    #[test]
+    fn comparator_realism_integer_anchors_match_fresh_engine_rows() {
+        let cfg = LeverConfig::realism();
+        for (id, fm, expected) in [(41, 12, 28), (38, 12, 38), (53, 13, 34)] {
+            let (pivot_fm, _) = cfg.channel_pivot(id);
+            assert_eq!(pivot_fm, fm, "#{id}");
+            let tr = trace_attr_in_state(&cfg, id, pivot_fm, MatchStatePreview::fresh());
+            assert_eq!(tr.v_out, expected, "#{id}");
+            assert_eq!(tr.v_out, tr.m_out, "#{id}");
+        }
     }
 
     #[test]

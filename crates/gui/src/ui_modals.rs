@@ -507,7 +507,7 @@ impl TunerApp {
                                         "pf-paste-box",
                                         EditTarget::ImportPaste,
                                         &paste_buf,
-                                        "mix 38 38 0.82\nremap 38 1.65 -65 -60 100",
+                                        "mix 15 15 0.85\nmix 15 38 0.10\nmix 15 25 0.05\nremap 15 1.55 -33.275 -40 100",
                                         cx,
                                     ))
                                     .child(
@@ -2848,15 +2848,14 @@ mod tests {
         assert!(!zm_warnings.is_empty(), "zero-mix 0.000 must emit validation warning");
         assert!(!should_show_option_c_aligned_chip(&zero_mix, zm_preview, true));
 
-        // 4. Unoptimized active config (Balanced before Option C) -> banner shows, aligned chip hides
-        let balanced = LeverConfig::balanced();
-        let bal_preview = balanced.preview_option_c_optimization();
-        assert!(!bal_preview.is_empty());
-        assert!(!should_show_option_c_aligned_chip(&balanced, bal_preview, false));
+        // 4. Ineffective headroom needs repair, so the aligned chip stays hidden.
+        let legacy = LeverConfig::parse_strict("remap 41 1.0 0.0 1 110\n").unwrap();
+        let preview = legacy.preview_option_c_optimization();
+        assert_eq!(preview.upgraded_to_127, 1);
+        assert!(!should_show_option_c_aligned_chip(&legacy, preview, false));
 
-        // 5. Aligned active config (Balanced after apply_option_c_recommended) -> aligned chip shows
-        let mut aligned = LeverConfig::balanced();
-        let _ = aligned.apply_option_c_recommended();
+        // 5. Realism is aligned before the first optimization pass.
+        let aligned = LeverConfig::realism();
         assert!(aligned.active_channel_count() > 0);
         let aligned_preview = aligned.preview_option_c_optimization();
         assert!(aligned_preview.is_empty());

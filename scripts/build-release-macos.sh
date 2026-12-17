@@ -152,9 +152,9 @@ import pathlib, re, sys, zipfile
 
 stage = pathlib.Path(sys.argv[1])
 source = pathlib.Path('crates/core/src/presets.rs').read_text(encoding='utf-8')
-match = re.search(r'pub\s+const\s+DEFAULT_BALANCED_CFG\s*:\s*&str\s*=\s*r#"(.*?)"#;', source, re.S)
+match = re.search(r'pub\s+const\s+DEFAULT_REALISM_CFG\s*:\s*&str\s*=\s*r#"(.*?)"#;', source, re.S)
 if not match or not all(re.search(rf'^{key}\s+', match[1], re.M) for key in ('mix', 'remap')):
-    raise SystemExit('Missing or malformed DEFAULT_BALANCED_CFG')
+    raise SystemExit('Missing or malformed DEFAULT_REALISM_CFG')
 (stage / 'levers.cfg').write_text(match[1].rstrip('\n') + '\n', encoding='utf-8')
 with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_DEFLATED) as archive:
     for name in [*sys.argv[3:], 'levers.cfg']:

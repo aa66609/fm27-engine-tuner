@@ -249,7 +249,7 @@ mod tests {
             f.install(heroes.serialize().as_bytes());
             DeployHeroes::read(Some(&f.heroes), None, Lang::En).not_limited(cfg)
         };
-        let mut cfg = LeverConfig::balanced();
+        let mut cfg = LeverConfig::realism();
         let mut heroes = HeroConfig::parse_strict("hero_mode off\nhero_player 41 steady").unwrap();
         assert_eq!(scope(&cfg, &heroes), None);
         heroes.mode = HeroMode::Observe;

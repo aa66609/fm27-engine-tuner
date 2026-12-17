@@ -271,24 +271,12 @@ pub fn render_engine_curve(data: EngineCurveData) -> impl IntoElement {
                 3.0 * s,
                 ca(tok::PRIMARY_ANN_A),
             );
-            let anc_lbl = if anc_fm == 20 {
-                pick(
-                    data.lang,
-                    "20 分錨點",
-                    "20 分锚点",
-                    "Anchor 20",
-                    "20 기준",
-                    "20基準",
-                )
-            } else {
-                pick(
-                    data.lang,
-                    "12 分錨點",
-                    "12 分锚点",
-                    "Anchor 12",
-                    "12 기준",
-                    "12基準",
-                )
+            let anc_lbl = match data.lang {
+                Lang::ZhTw => format!("{anc_fm} 分錨點"),
+                Lang::ZhCn => format!("{anc_fm} 分锚点"),
+                Lang::En => format!("Anchor {anc_fm}"),
+                Lang::Ko => format!("{anc_fm} 기준"),
+                Lang::Ja => format!("{anc_fm}基準"),
             };
             let anc_right_align = anc_fm >= 18;
             let anc_x = if anc_right_align {
@@ -299,7 +287,7 @@ pub fn render_engine_curve(data: EngineCurveData) -> impl IntoElement {
             paint_label(
                 window,
                 cx,
-                anc_lbl,
+                &anc_lbl,
                 point(px(anc_x), px(top)),
                 LabelStyle {
                     font_size: font_sz,

@@ -20,7 +20,7 @@
 
 .PARAMETER Version
     Release version string (with or without leading 'v'). Defaults to the version in
-    crates/gui/Cargo.toml (fallback: 2.3.2).
+    crates/gui/Cargo.toml (fallback: 2.3.3).
 
 .PARAMETER Fm27Dir
     Optional FM27 installation directory containing `BepInEx\core\` and `dotnet\` assemblies.
@@ -127,6 +127,7 @@ function Assert-VersionsMatch {
         [System.IO.Path]::Combine($RepoRoot, "crates", "core", "Cargo.toml"),
         [System.IO.Path]::Combine($RepoRoot, "crates", "native-hook", "Cargo.toml"),
         [System.IO.Path]::Combine($RepoRoot, "crates", "sandbox", "Cargo.toml"),
+        [System.IO.Path]::Combine($RepoRoot, "crates", "stage3d", "Cargo.toml"),
         [System.IO.Path]::Combine($RepoRoot, "crates", "gui", "Cargo.toml")
     )
     foreach ($toml in $cargoFiles) {
@@ -298,7 +299,7 @@ function Find-Fm27BepInExDir {
     return $null
 }
 
-function Get-CoreBalancedLeversCfg {
+function Get-CoreRealismLeversCfg {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot
     )
@@ -309,14 +310,14 @@ function Get-CoreBalancedLeversCfg {
     $src = [System.IO.File]::ReadAllText($presetsRs, [System.Text.Encoding]::UTF8)
     $match = [System.Text.RegularExpressions.Regex]::Match(
         $src,
-        'pub\s+const\s+DEFAULT_BALANCED_CFG\s*:\s*&str\s*=\s*r#"(?<cfg>[\s\S]*?)"#;'
+        'pub\s+const\s+DEFAULT_REALISM_CFG\s*:\s*&str\s*=\s*r#"(?<cfg>[\s\S]*?)"#;'
     )
     if (-not $match.Success) {
-        throw "Could not extract DEFAULT_BALANCED_CFG from $presetsRs"
+        throw "Could not extract DEFAULT_REALISM_CFG from $presetsRs"
     }
     $cfg = $match.Groups["cfg"].Value -replace "`r`n", "`n"
     if ([string]::IsNullOrWhiteSpace($cfg) -or ($cfg -notmatch '(?m)^mix\s+') -or ($cfg -notmatch '(?m)^remap\s+')) {
-        throw "Extracted DEFAULT_BALANCED_CFG from $presetsRs appears empty or malformed."
+        throw "Extracted DEFAULT_REALISM_CFG from $presetsRs appears empty or malformed."
     }
     if (-not $cfg.EndsWith("`n")) {
         $cfg += "`n"
@@ -337,9 +338,9 @@ if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
     $TargetRoot = [System.IO.Path]::Combine($RepoRoot, "target")
 }
 
-# Resolve default version from crates/gui/Cargo.toml (fallback: 2.3.2)
+# Resolve default version from crates/gui/Cargo.toml (fallback: 2.3.3)
 if (-not $VersionExplicit) {
-    $Version = "2.3.2"
+    $Version = "2.3.3"
     $guiCargo = [System.IO.Path]::Combine($RepoRoot, "crates", "gui", "Cargo.toml")
     $rootCargo = [System.IO.Path]::Combine($RepoRoot, "Cargo.toml")
     foreach ($toml in @($guiCargo, $rootCargo)) {
@@ -497,10 +498,10 @@ try {
         Assert-NoPrivatePathLeak -Path $StagedPanelDll -Label "staged FM27EngineTuner.Panel.dll" -ExtraNeedles $ExtraPrivacyNeedles
     }
 
-    # Extract canonical Balanced levers.cfg verbatim from crates/core/src/presets.rs (UTF-8 without BOM, LF)
+    # Extract canonical Realism levers.cfg verbatim from crates/core/src/presets.rs (UTF-8 without BOM, LF)
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $StagedLeversCfg = [System.IO.Path]::Combine($StageDir, "levers.cfg")
-    $LeversContent = Get-CoreBalancedLeversCfg -RepoRoot $RepoRoot
+    $LeversContent = Get-CoreRealismLeversCfg -RepoRoot $RepoRoot
     [System.IO.File]::WriteAllText($StagedLeversCfg, $LeversContent, $Utf8NoBom)
 
     $ReadmePath = [System.IO.Path]::Combine($RepoRoot, "README.md")

@@ -50,15 +50,15 @@ pub fn profile_applied_toast(
 
 pub fn profile_metadata(lang: Lang, ch_n: usize, r_n: usize, base_diffs: usize) -> String {
     match lang {
-        Lang::ZhTw => format!("{ch_n} 通道 · {r_n} 規則 · 與均衡預設差 {base_diffs} 項"),
-        Lang::ZhCn => format!("{ch_n} 通道 · {r_n} 规则 · 与均衡预设差 {base_diffs} 项"),
+        Lang::ZhTw => format!("{ch_n} 通道 · {r_n} 規則 · 與寫實預設差 {base_diffs} 項"),
+        Lang::ZhCn => format!("{ch_n} 通道 · {r_n} 规则 · 与写实预设差 {base_diffs} 项"),
         Lang::En => format!(
-            "{ch_n} ch · {r_n} {} · {base_diffs} {} vs Balanced",
+            "{ch_n} ch · {r_n} {} · {base_diffs} {} vs Realism",
             if r_n == 1 { "rule" } else { "rules" },
             if base_diffs == 1 { "diff" } else { "diffs" }
         ),
-        Lang::Ko => format!("{ch_n} 채널 · {r_n} 규칙 · 밸런스 대비 {base_diffs}개 차이"),
-        Lang::Ja => format!("{ch_n}ch · {r_n}ルール · バランスと{base_diffs}件差"),
+        Lang::Ko => format!("{ch_n} 채널 · {r_n} 규칙 · 리얼리즘 대비 {base_diffs}개 차이"),
+        Lang::Ja => format!("{ch_n}ch · {r_n}ルール · リアルと{base_diffs}件差"),
     }
 }
 
@@ -177,18 +177,18 @@ mod tests {
         assert_eq!(
             Lang::ALL.map(|lang| profile_metadata(lang, 2, 7, 4)),
             [
-                "2 通道 · 7 規則 · 與均衡預設差 4 項",
-                "2 通道 · 7 规则 · 与均衡预设差 4 项",
-                "2 ch · 7 rules · 4 diffs vs Balanced",
-                "2 채널 · 7 규칙 · 밸런스 대비 4개 차이",
-                "2ch · 7ルール · バランスと4件差",
+                "2 通道 · 7 規則 · 與寫實預設差 4 項",
+                "2 通道 · 7 规则 · 与写实预设差 4 项",
+                "2 ch · 7 rules · 4 diffs vs Realism",
+                "2 채널 · 7 규칙 · 리얼리즘 대비 4개 차이",
+                "2ch · 7ルール · リアルと4件差",
             ]
         );
         assert_eq!(en_channels_rules(0, 0), "0 channels, 0 rules");
         assert_eq!(en_channels_rules(1, 1), "1 channel, 1 rule");
         assert_eq!(en_channels_rules(1, 2), "1 channel, 2 rules");
         assert_eq!(en_channels_rules(2, 1), "2 channels, 1 rule");
-        assert_eq!(profile_metadata(Lang::En, 1, 1, 1), "1 ch · 1 rule · 1 diff vs Balanced");
+        assert_eq!(profile_metadata(Lang::En, 1, 1, 1), "1 ch · 1 rule · 1 diff vs Realism");
     }
 
     #[test]

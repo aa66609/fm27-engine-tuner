@@ -104,11 +104,8 @@ pub fn category_name(cat: AttrCategory, lang: Lang) -> &'static str {
 
 pub fn preset_label(p: BuiltinPreset, lang: Lang) -> &'static str {
     match p {
-        BuiltinPreset::Balanced => {
-            pick(lang, "均衡實戰", "均衡实战", "Balanced", "밸런스", "バランス")
-        }
-        BuiltinPreset::Gentle50 => {
-            pick(lang, "溫和 50%", "温和 50%", "Gentle 50%", "완화 50%", "控えめ 50%")
+        BuiltinPreset::Realism => {
+            pick(lang, "寫實", "写实", "Realism", "리얼리즘", "リアル")
         }
         BuiltinPreset::VanillaPace => {
             pick(lang, "還原雙速", "还原双速", "Vanilla pace", "스피드 원복", "走力バニラ")
@@ -121,21 +118,13 @@ pub fn preset_label(p: BuiltinPreset, lang: Lang) -> &'static str {
 
 pub fn preset_desc(p: BuiltinPreset, lang: Lang) -> &'static str {
     match p {
-        BuiltinPreset::Balanced => pick(
+        BuiltinPreset::Realism => pick(
             lang,
-            "針對 FM 27.2.0 引擎上限 100 校準的原創均衡方案，抵銷預壓縮且高段不平頂，讓技術與精神重新成為主角。",
-            "针对 FM 27.2.0 引擎上限 100 校准的原创均衡方案，抵消预压缩且高段不平顶，让技术与精神重新成为主角。",
-            "Balanced tuning calibrated for FM 27.2.0's 100 engine cap, undoing Stage-1 compression cleanly without flat-topping elite ratings.",
-            "FM 27.2.0의 원값 100 상한에 맞춰 조정된 기본 밸런스 프리셋입니다. 고평가 평탄화 없이 기술·정신 능력치를 되살립니다.",
-            "FM 27.2.0 の内部値 100 上限に合わせて調整された標準バランス設定です。高評価の頭打ちを防ぎつつ技術・メンタルを活かします。",
-        ),
-        BuiltinPreset::Gentle50 => pick(
-            lang,
-            "所有差距只放大一半，比賽手感更接近原版。",
-            "所有差距只放大一半，比赛手感更接近原版。",
-            "Half as strong as Balanced, keeping match feel closer to vanilla.",
-            "밸런스 대비 격차 배율을 절반으로 낮춰 바닐라에 더 가까운 손맛을 유지합니다.",
-            "バランスの半分の効き目に抑え、バニラに近い落ち着いた試合感にします。",
+            "以五萬場真實俱樂部實測校準的寫實預設：攻防對稱展開、保留門將原貌，顯著拉開技術與精神實力差且不讓進球失控。",
+            "以五万场真实俱乐部实测校准的写实预设：攻防对称展开、保留门将原貌，显著拉开技术与精神实力差且不让进球失控。",
+            "Realism preset calibrated across 50k+ real-club matches: symmetric attack/defense curves, untouched goalkeepers, sharper technical/mental separation, and realistic scoring.",
+            "5만 경기 이상의 실제 클럽 시뮬레이션으로 교정된 리얼리즘 프리셋입니다. 공수 대칭 곡선과 순정 골키퍼를 유지하면서 기술·정신 격차를 뚜렷하게 살립니다.",
+            "5万試合超の実クラブ検証で調整したリアル設定。攻守対称カーブとバニラGKを維持しつつ、技術・メンタルの実力差を明確に引き出します。",
         ),
         BuiltinPreset::VanillaPace => pick(
             lang,
@@ -169,11 +158,11 @@ pub fn tier_labels(lang: Lang) -> [(f64, &'static str); 4] {
 #[allow(dead_code)]
 pub fn curve_legend(lang: Lang) -> (&'static str, &'static str, &'static str) {
     match lang {
-        Lang::ZhTw => ("━ 目前設定", "━ 均衡預設", "┄ 原版 FM27"),
-        Lang::ZhCn => ("━ 当前设置", "━ 均衡预设", "┄ 原版 FM27"),
-        Lang::En => ("━ Current", "━ Balanced", "┄ Vanilla FM27"),
-        Lang::Ko => ("━ 현재 설정", "━ 밸런스 기본", "┄ 바닐라 FM27"),
-        Lang::Ja => ("━ 現在の設定", "━ バランス標準", "┄ バニラ FM27"),
+        Lang::ZhTw => ("━ 目前設定", "━ 寫實預設", "┄ 原版 FM27"),
+        Lang::ZhCn => ("━ 当前设置", "━ 写实预设", "┄ 原版 FM27"),
+        Lang::En => ("━ Current", "━ Realism", "┄ Vanilla FM27"),
+        Lang::Ko => ("━ 현재 설정", "━ 리얼리즘 기본", "┄ 바닐라 FM27"),
+        Lang::Ja => ("━ 現在の設定", "━ リアル標準", "┄ バニラ FM27"),
     }
 }
 
@@ -197,19 +186,19 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
         32 => (
             pick(
                 lang,
-                "防守好手靠讀懂比賽，不只靠速度追人",
-                "防守好手靠读懂比赛，不只靠速度追人",
-                "Great defenders read the game instead of chasing it",
-                "좋은 수비수는 발보다 경기 흐름을 먼저 읽습니다",
-                "優れたDFは足ではなく試合の流れを先に読みます",
+                "高球商球員搶先半步讀懂比賽",
+                "高球商球员抢先半步读懂比赛",
+                "Smart players read the play half a step earlier",
+                "축구 지능이 높은 선수가 경기 흐름을 반 박자 먼저 읽습니다",
+                "サッカーIQの高い選手が半歩先に展開を読みます",
             ),
             pick(
                 lang,
-                "決定球員多快讀懂比賽走勢。模組讓盯人、防守站位與搶斷一起幫助預判，防守好手不再只靠速度追人。",
-                "决定球员多快读懂比赛走势。本 Mod 让盯人、防守站位与抢断共同辅助预判，防守好手不再只靠速度追人。",
-                "Controls how quickly a player reads play. Marking, Positioning and Tackling now feed it, so defenders win on brains.",
-                "경기 흐름을 얼마나 빨리 읽는지 결정합니다. 일대일 마크·수비 위치 선정·태클이 예측력을 보조해 지능형 수비수가 빛을 발합니다.",
-                "展開を読む速さを左右します。マーキング・ポジショニング・タックルが予測力を補い、スピード頼みでない知的な守備が活きます。",
+                "決定球員多快讀懂比賽走勢。寫實預設改由決斷與鎮定輔助預判（不分位置），同時攻防兩端都能憑球商先人一步。",
+                "决定球员多快读懂比赛走势。写实预设改由决断与镇定辅助预判（不分位置），攻防两端都能凭球商先人一步。",
+                "Controls how quickly a player reads play. Position-neutral Decisions and Composure feed it so smart attackers and defenders alike react first.",
+                "경기 흐름을 얼마나 빨리 읽는지 결정합니다. 포지션 중립인 판단력과 침착성이 예측력을 보조해 공수 모두 지능형 선수가 먼저 반응합니다.",
+                "展開を読む速さを左右します。ポジション中立の判断力と冷静さが予測力を補い、攻守両面で読みの良い選手が先に動けます。",
             ),
         ),
         // Vision
@@ -243,11 +232,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "融入技術、平衡與才華，讓腳下細膩的球員過人更有威脅，不再被體能型邊鋒完全取代。",
-                "融入技术、平衡与才华，让脚下细腻的球员过人更有威胁，不再被体能型边锋完全取代。",
-                "Technique, Balance and Flair now power Dribbling, so skillful players beat their man instead of losing out to athletic wingers.",
-                "개인기·균형 감각·천재성이 드리블을 뒷받침해, 피지컬형 윙어에게 밀리지 않고 기술로 수비를 제칩니다.",
-                "テクニック・バランス・直観力がドリブルを支え、身体能力重視のウィンガーに埋もれず技術で相手を剥がせます。",
+                "融入技術與才華，讓腳下細膩的球員過人更有威脅，不再被體能型邊鋒完全取代。",
+                "融入技术与才华，让脚下细腻的球员过人更有威胁，不再被体能型边锋完全取代。",
+                "Technique and Flair now power Dribbling, so skillful players beat their man instead of losing out to athletic wingers.",
+                "개인기와 천재성이 드리블을 뒷받침해, 피지컬형 윙어에게 밀리지 않고 기술로 수비를 제칩니다.",
+                "テクニックと直観力がドリブルを支え、身体能力重視のウィンガーに埋もれず技術で相手を剥がせます。",
             ),
         ),
         // Finishing
@@ -319,30 +308,30 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "結合防守站位、盯人與決斷，讓防守穩健的後衛全場更少失位漏人。",
-                "结合防守站位、盯人与决断，让防守稳健的后卫全场更少失位漏人。",
-                "Blends in Positioning, Marking and Decisions, so dependable defenders lose their runner less often across the full match.",
-                "수비 위치 선정·일대일 마크·판단력을 함께 반영해, 믿음직한 수비수가 90분 내내 마크를 놓치는 실수를 줄입니다.",
-                "ポジショニング・マーキング・判断力を反映し、堅実なDFが試合終盤まで相手を見失いにくくなります。",
+                "結合決斷與鎮定（不分位置），讓高球商球員在進攻與防守全場更少恍神失誤。",
+                "结合决断与镇定（不分位置），让高球商球员在进攻与防守全场更少走神失误。",
+                "Blends position-neutral Decisions and Composure so composed, intelligent players switch off far less across 90 minutes.",
+                "포지션 중립인 판단력과 침착성을 함께 반영해, 영리하고 침착한 선수가 90분 내내 집중력을 덜 잃습니다.",
+                "ポジション中立の判断力と冷静さを反映し、知的な選手が試合終盤まで集中を切らしにくくなります。",
             ),
         ),
-        // Jumping Reach
-        54 => (
+        // Realism leaves these six former Balanced channels untouched.
+        43 | 44 | 52 | 54 | 57 | 58 => (
             pick(
                 lang,
-                "爭頂不只看彈跳，頭球技術也算數",
-                "争顶不只看弹跳，头球技术也算数",
-                "Aerial duels reward heading, not just leaping",
-                "공중볼 경합에 점프뿐 아니라 헤더 기술도 반영됩니다",
-                "空中戦は高さだけでなくヘディング技術も活きます",
+                "預設維持 FM27 原版數值",
+                "默认保留 FM27 原版数值",
+                "Vanilla FM27 value by default",
+                "기본값은 FM27 원판과 동일",
+                "初期設定では FM27 の元の値を維持",
             ),
             pick(
                 lang,
-                "融入頭球與勇敢，讓爭頂不只看身高彈跳，頭球技術好的球員也能贏下高空球。",
-                "融入头球与勇敢，让争顶不只看身高弹跳，头球技术好的球员也能赢下高空球。",
-                "Blends in Heading and Bravery, so winning in the air is about more than spring, and good headers win more duels.",
-                "헤더와 대담성을 함께 반영해, 단순히 키와 점프만이 아니라 헤더 기술과 투지가 좋은 선수도 공중볼을 따냅니다.",
-                "ヘディングと度胸を反映し、ジャンプ力だけでなくヘディングの上手い選手も空中戦を制します。",
+                "寫實不調整此項屬性。可依需求自訂差距倍率，或融合其他相關屬性。",
+                "写实不调整这项属性。可按需自定义差距倍率，或融合其他相关属性。",
+                "Realism leaves this attribute unchanged. You can adjust its multiplier or blend in related attributes.",
+                "리얼리즘은 이 능력치를 변경하지 않습니다. 필요에 따라 격차 배율을 조정하거나 관련 능력치를 섞을 수 있습니다.",
+                "「リアル」ではこの能力を変更しません。必要に応じて倍率を調整したり、関連する能力を配合したりできます。",
             ),
         ),
         // Composure
@@ -357,49 +346,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "壓力下保持冷靜的差距更明顯，同時輔助射門（15%）與停球（10%）通道。",
-                "压力下保持冷静的差距更明显，同时辅助射门（15%）与停球（10%）通道。",
-                "Widens the gap in calmness under pressure while feeding Finishing (15%) and First Touch (10%).",
-                "압박 상황에서 침착함을 유지하는 능력의 차이를 키우며, 골 결정력(15%)과 퍼스트 터치(10%)를 보조합니다.",
-                "重圧下で落ち着いてプレーできる差を大きく広げ、決定力（15%）とファーストタッチ（10%）も補助します。",
-            ),
-        ),
-        // Teamwork
-        43 => (
-            pick(
-                lang,
-                "懂配合的球員戰術執行更穩",
-                "懂配合的球员战术执行更稳",
-                "Team players carry out tactics more consistently",
-                "이타적인 선수들이 전술을 더 안정적으로 수행합니다",
-                "連携意識の高い選手ほど戦術を安定して遂行します",
-            ),
-            pick(
-                lang,
-                "融入工作投入與防守站位，讓懂得配合的球員執行戰術更穩定。此屬性預設不放大差距。",
-                "融入工作投入与防守站位，让懂得配合的球员执行战术更稳定。此属性默认不放大差距。",
-                "Blends in Work Rate and Positioning so cooperative players follow the plan more consistently. Gap stays vanilla by default.",
-                "활동량과 수비 위치 선정을 반영해 팀플레이가 좋은 선수가 전술을 꾸준히 따릅니다. 기본 설정에서는 격차를 키우지 않습니다.",
-                "運動量とポジショニングを取り入れ、戦術遂行の安定感を高めます。初期設定では格差倍率はバニラ同等です。",
-            ),
-        ),
-        // Stamina
-        52 => (
-            pick(
-                lang,
-                "肯跑的球員撐得更久",
-                "肯跑的球员撑得更久",
-                "Hard runners last longer",
-                "성실히 뛰는 선수가 경기 끝까지 더 잘 버팁니다",
-                "運動量の豊富な選手が終盤まで粘り強く走れます",
-            ),
-            pick(
-                lang,
-                "融入工作投入，肯跑的球員體能表現更接近高耐力球員。此屬性預設不放大差距。",
-                "融入工作投入，肯跑的球员体能表现更接近高耐力球员。此属性默认不放大差距。",
-                "Blends in Work Rate, so relentless runners hold up closer to high-stamina players. Gap stays vanilla by default.",
-                "활동량을 반영해 꾸준히 헌신하는 선수가 후반까지 체력을 더 잘 유지합니다. 기본 설정에서는 격차를 키우지 않습니다.",
-                "運動量を反映し、献身的に走る選手が終盤までスタミナを保ちやすくなります。初期設定では格差倍率はバニラ同等です。",
+                "壓力下保持冷靜的差距更明顯，同時輔助射門（10%）、停球（10%）、預判（5%）與集中（5%）。",
+                "压力下保持冷静的差距更明显，同时辅助射门（10%）、停球（10%）、预判（5%）与集中（5%）。",
+                "Widens the gap in calmness under pressure while feeding Finishing (10%), First Touch (10%), Anticipation (5%), and Concentration (5%).",
+                "압박 상황에서 침착함을 유지하는 능력의 차이를 키우며, 골 결정력(10%)·퍼스트 터치(10%)·예측력(5%)·집중력(5%)을 보조합니다.",
+                "重圧下で落ち着いてプレーできる差を広げ、決定力（10%）・ファーストタッチ（10%）・予測力（5%）・集中力（5%）を補助します。",
             ),
         ),
         // Crossing
@@ -452,11 +403,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "拉開頭球技術差距，並占彈跳爭頂通道 15% 的比重。",
-                "拉开头球技术差距，并占弹跳争顶通道 15% 的比重。",
-                "Widens the heading gap and contributes 15% to the Jumping Reach channel for aerial duels.",
-                "헤더 정확도와 위력의 격차를 넓히며, 공중볼 경합을 담당하는 점프 거리 채널의 15%를 차지합니다.",
-                "ヘディングの質の上下差を広げ、空中戦を左右するジャンプ力チャンネルの 15% を担います。",
+                "拉開頭球技術差距，讓真正擅長爭頂攻門的球員脫穎而出。",
+                "拉开头球技术差距，让真正擅长争顶攻门的球员脱颖而出。",
+                "Widens the heading gap so genuinely skilled aerial finishers stand out.",
+                "헤더 정확도와 위력의 격차를 넓혀 진정한 공중볼 전문가가 돋보입니다.",
+                "ヘディングの質の上下差を広げ、空中戦に長けた選手が際立ちます。",
             ),
         ),
         // Long Shots
@@ -490,11 +441,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "拉開盯人能力差距，並幫助預判與集中，懂得貼身防守的後衛更難被甩開。",
-                "拉开盯人能力差距，并辅助预判与集中，懂得贴身防守的后卫更难被甩开。",
-                "Widens the marking gap and feeds Anticipation and Concentration, so defenders who stay tight are harder to lose.",
-                "일대일 마크 격차를 키우고 예측력·집중력도 보조해, 밀착 수비에 능한 수비수가 훨씬 단단해집니다.",
-                "マーキングの差を広げつつ予測力と集中力にも寄与し、密着守備に長けたDFが簡単には外されなくなります。",
+                "拉開盯人能力差距，與進攻端對稱展開，懂得貼身防守的後衛更難被甩開。",
+                "拉开盯人能力差距，与进攻端对称展开，懂得贴身防守的后卫更难被甩开。",
+                "Widens the marking gap symmetrically with attacking stats so defenders who stay tight are genuinely harder to shake off.",
+                "일대일 마크 격차를 공격 능력치와 대칭으로 넓혀, 밀착 수비에 능한 수비수가 확실히 단단해집니다.",
+                "マーキングの差を攻撃能力と対称に広げ、密着守備に長けたDFが簡単には外されなくなります。",
             ),
         ),
         // Passing
@@ -528,11 +479,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "搶斷好手更常乾淨斷球，弱項球員出腳更容易落空，同時幫助預判。",
-                "抢断好手更常干净断球，弱项球员出脚更容易落空，同时辅助预判。",
-                "Strong tacklers win the ball cleanly more often and weak ones miss more challenges. It also feeds Anticipation.",
-                "태클이 좋은 선수는 깔끔한 볼 탈취가 늘고, 약한 선수는 헛다리가 늘어납니다. 예측력에도 일부 반영됩니다.",
-                "タックルの名手は確実にボールを奪い、苦手な選手は外しやすくなります。予測力も一部補助します。",
+                "搶斷好手更常乾淨斷球，弱項球員出腳更容易落空，與進攻端對稱拉開防守品質。",
+                "抢断好手更常干净断球，弱项球员出脚更容易落空，与进攻端对称拉开防守质量。",
+                "Strong tacklers win the ball cleanly more often and weak ones miss more challenges, balancing attacking gains.",
+                "태클이 좋은 선수는 깔끔한 볼 탈취가 늘고 약한 선수는 헛다리가 늘어 공격 강화와 균형을 이룹니다.",
+                "タックルの名手は確実にボールを奪い苦手な選手は外しやすくなり、攻撃強化と好バランスを保ちます。",
             ),
         ),
         // Technique
@@ -552,25 +503,6 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
                 "Widens the technique gap and feeds Dribbling, Finishing, Vision and more, so gifted players benefit across the board.",
                 "개인기 격차를 키우고 드리블·골 결정력·시야 등 여러 채널에 골고루 반영되어 기술형 선수가 전방위로 빛납니다.",
                 "テクニックの差を広げ、ドリブル・決定力・視野など複数チャンネルに波及するため、技巧派が幅広く活躍します。",
-            ),
-        ),
-        // Bravery
-        58 => (
-            pick(
-                lang,
-                "原版不變，只當彈跳爭頂的來源",
-                "原版不变，仅作为弹跳争顶的来源",
-                "Unchanged on its own, feeds aerial duels",
-                "자체 수치는 바닐라 유지, 점프 거리 채널을 보조",
-                "単体はバニラ維持、ジャンプ力の補助元",
-            ),
-            pick(
-                lang,
-                "本身數值與原版相同，預設以 10% 的比重幫助彈跳爭頂。",
-                "本身数值与原版相同，默认以 10% 的比重辅助弹跳争顶。",
-                "Its own value matches vanilla. By default it contributes 10% to the Jumping Reach channel.",
-                "대담성 자체는 순정과 동일하며, 기본 설정에서 점프 거리 채널에 10% 비중으로 기여합니다.",
-                "度胸自体はバニラと同一で、初期設定ではジャンプ力チャンネルへ 10% 寄与します。",
             ),
         ),
         // Decisions
@@ -596,19 +528,19 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
         41 => (
             pick(
                 lang,
-                "原版不變，只當盤帶的來源",
-                "原版不变，仅作为盘带的来源",
-                "Unchanged on its own, feeds Dribbling",
-                "자체 수치는 바닐라 유지, 드리블 채널을 보조",
-                "単体はバニラ維持、ドリブルの補助元",
+                "創意球星更有靈氣，並小幅輔助盤帶",
+                "创意球星更有灵气，并小幅辅助盘带",
+                "Creative stars show more flair and lightly feed Dribbling",
+                "창의적인 스타의 번뜩임이 살아나며 드리블도 소폭 보조",
+                "創造的な選手の閃きが際立ち、ドリブルも軽く補助",
             ),
             pick(
                 lang,
-                "本身數值與原版相同，預設以 5% 的比重幫助盤帶。",
-                "本身数值与原版相同，默认以 5% 的比重辅助盘带。",
-                "Its own value matches vanilla. By default it contributes 5% to Dribbling.",
-                "천재성 자체는 순정과 동일하며, 기본 설정에서 드리블 채널에 5% 비중으로 기여합니다.",
-                "直観力自体はバニラと同一で、初期設定ではドリブルへ 5% 寄与します。",
+                "以 1.2 倍溫和拉開才華差距並安全微破百至 105（遠低於引擎 120 危險線），同時以 5% 輔助盤帶。",
+                "以 1.2 倍温和拉开才华差距并安全微破百至 105（远低于引擎 120 危险线），同时以 5% 辅助盘带。",
+                "Gently widens Flair at 1.2× up to a safe 105 ceiling (well below the 120 engine limit) while feeding 5% into Dribbling.",
+                "1.2배로 천재성 격차를 완만히 넓혀 안전한 105 상한(엔진 한계 120 미만)까지 확장하고, 드리블 채널에 5% 기여합니다.",
+                "1.2倍で直観力の差を穏やかに広げ安全な上限105（エンジン上限120未満）まで伸ばしつつ、ドリブルへ 5% 寄与します。",
             ),
         ),
         // Off The Ball
@@ -642,49 +574,11 @@ pub fn attr_copy(id: i32, lang: Lang) -> (&'static str, &'static str) {
             ),
             pick(
                 lang,
-                "站位好的後衛更早封住傳球路線，也是預判、集中與團隊合作的重要來源。",
-                "站位好的后卫更早封住传球路线，也是预判、集中与团队合作的重要来源。",
-                "Well-positioned defenders shut passing lanes earlier and feed Anticipation, Concentration and Teamwork.",
-                "좋은 자리 선점으로 상대 패스 경로를 미리 차단하며, 예측력·집중력·팀워크 채널을 보조합니다.",
-                "的確な位置取りでパスコースを早めに消し、予測力・集中力・チームワークを支える重要な要素でもあります。",
-            ),
-        ),
-        // Work Rate
-        44 => (
-            pick(
-                lang,
-                "原版不變，支援耐力與團隊合作",
-                "原版不变，支持耐力与团队合作",
-                "Unchanged on its own, feeds Stamina & Teamwork",
-                "자체 수치는 바닐라 유지, 지구력·팀워크 보조",
-                "単体はバニラ維持、スタミナ・チームワークの補助元",
-            ),
-            pick(
-                lang,
-                "本身數值與原版相同，預設以 25% 幫助耐力、20% 幫助團隊合作。",
-                "本身数值与原版相同，默认以 25% 辅助耐力、20% 辅助团队合作。",
-                "Its own value matches vanilla. By default it contributes 25% to Stamina and 20% to Teamwork.",
-                "활동량 자체는 순정과 동일하며, 기본 설정에서 지구력 25%·팀워크 20% 비중으로 기여합니다.",
-                "運動量自体はバニラと同一で、初期設定ではスタミナへ 25%、チームワークへ 20% 寄与します。",
-            ),
-        ),
-        // Balance
-        57 => (
-            pick(
-                lang,
-                "原版不變，只當盤帶的來源",
-                "原版不变，仅作为盘带的来源",
-                "Unchanged on its own, feeds Dribbling",
-                "자체 수치는 바닐라 유지, 드리블 채널을 보조",
-                "単体はバニラ維持、ドリブルの補助元",
-            ),
-            pick(
-                lang,
-                "本身數值與原版相同，預設以 10% 的比重幫助盤帶。",
-                "本身数值与原版相同，默认以 10% 的比重辅助盘带。",
-                "Its own value matches vanilla. By default it contributes 10% to Dribbling.",
-                "균형 감각 자체는 순정과 동일하며, 기본 설정에서 드리블 채널에 10% 비중으로 기여합니다.",
-                "バランス自体はバニラと同一で、初期設定ではドリブルへ 10% 寄与します。",
+                "站位好的後衛更早封住傳球路線，並維持安全下限 -27 以免影響 AI 角色評分。",
+                "站位好的后卫更早封住传球路线，并维持安全下限 -27 以免影响 AI 角色评分。",
+                "Well-positioned defenders shut passing lanes earlier while keeping a safe -27 floor for AI role scoring.",
+                "좋은 자리 선점으로 상대 패스 경로를 미리 차단하며, AI 역할 점수를 보호하도록 하한을 -27로 유지합니다.",
+                "的確な位置取りでパスコースを早めに消し、AIロール評価を守るため下限を -27 に保ちます。",
             ),
         ),
         // Custom attribute slot (15..=68)
@@ -1526,7 +1420,7 @@ pub fn attr_cap_badges(id: i32, remap: Option<RemapRule>, lang: Lang) -> Vec<Att
 }
 
 /// Verified 5-language pipeline caption when a channel outputs `mod_val > 100`.
-pub fn pipe_cap_caption(id: i32, mod_val: i32, lang: Lang) -> String {
+pub fn pipe_cap_caption(id: i32, mod_val: i32, shield_hi: i32, lang: Lang) -> String {
     let mv = fmt_minus_int(mod_val);
     match cap127_tier(id) {
         Cap127Tier::FreshSafeOver100 => {
@@ -1552,19 +1446,19 @@ pub fn pipe_cap_caption(id: i32, mod_val: i32, lang: Lang) -> String {
         Cap127Tier::HeadroomRecommended => {
             if id == 44 {
                 match lang {
-                    Lang::ZhTw => format!(" 調整後數值 {mv} 超過 100：滿血時會截斷在 100，多出的 101–127 可當成護盾，吸收客串（−2×）與士氣、緊張等臨場扣分。"),
-                    Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100：满血时会截断至 100，101–127 区间用来抵消客串（−2×）与士气、紧张等临场扣分。"),
-                    Lang::En => format!(" Modded value {mv} exceeds 100: capped at 100 when fresh, while 101–127 buffers out-of-position (−2×) and in-match morale or nerves penalties."),
-                    Lang::Ko => format!(" 모드 원값 {mv}(100 초과): 최상 컨디션에서는 100으로 제한되며, 101–127 구간이 비주포지션(−2×) 및 사기·긴장 감점을 완충합니다."),
-                    Lang::Ja => format!(" 変更後の値 {mv} は 100 超：万全時は 100 で頭打ちになりますが、101–127 の余裕分が適性外（−2×）や士気・緊張などのペナルティを吸収します。"),
+                    Lang::ZhTw => format!(" 調整後數值 {mv} 超過 100：滿血時會截斷在 100，多出的 101–{shield_hi} 可當成護盾，吸收客串（−2×）與士氣、緊張等臨場扣分。"),
+                    Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100：满血时会截断至 100，101–{shield_hi} 区间用来抵消客串（−2×）与士气、紧张等临场扣分。"),
+                    Lang::En => format!(" Modded value {mv} exceeds 100: capped at 100 when fresh, while 101–{shield_hi} buffers out-of-position (−2×) and in-match morale or nerves penalties."),
+                    Lang::Ko => format!(" 모드 원값 {mv}(100 초과): 최상 컨디션에서는 100으로 제한되며, 101–{shield_hi} 구간이 비주포지션(−2×) 및 사기·긴장 감점을 완충합니다."),
+                    Lang::Ja => format!(" 変更後の値 {mv} は 100 超：万全時は 100 で頭打ちになりますが、101–{shield_hi} の余裕分が適性外（−2×）や士気・緊張などのペナルティを吸収します。"),
                 }
             } else {
                 match lang {
-                    Lang::ZhTw => format!(" 調整後數值 {mv} 超過 100：滿血時會截斷在 100，多出的 101–127 可當成護盾，吸收比賽後段疲勞與客串（−2×／−3×）扣分。"),
-                    Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100：满血时会截断至 100，101–127 区间用来抵消重度疲劳与客串（−2×／−3×）的扣分。"),
-                    Lang::En => format!(" Modded value {mv} exceeds 100: capped at 100 when fresh, while 101–127 buffers fatigue and out-of-position (−2×/−3×) penalties."),
-                    Lang::Ko => format!(" 모드 원값 {mv}(100 초과): 최상 컨디션에서는 100으로 제한되며, 101–127 구간이 피로와 비주포지션(−2×/−3×) 페널티를 완충합니다."),
-                    Lang::Ja => format!(" 変更後の値 {mv} は 100 超：万全時は 100 で頭打ちになりますが、101–127 の余裕分が疲労や適性外（−2×／−3×）のペナルティを吸収します。"),
+                    Lang::ZhTw => format!(" 調整後數值 {mv} 超過 100：滿血時會截斷在 100，多出的 101–{shield_hi} 可當成護盾，吸收比賽後段疲勞與客串（−2×／−3×）扣分。"),
+                    Lang::ZhCn => format!(" Mod 输出 {mv} 超过 100：满血时会截断至 100，101–{shield_hi} 区间用来抵消重度疲劳与客串（−2×／−3×）的扣分。"),
+                    Lang::En => format!(" Modded value {mv} exceeds 100: capped at 100 when fresh, while 101–{shield_hi} buffers fatigue and out-of-position (−2×/−3×) penalties."),
+                    Lang::Ko => format!(" 모드 원값 {mv}(100 초과): 최상 컨디션에서는 100으로 제한되며, 101–{shield_hi} 구간이 피로와 비주포지션(−2×/−3×) 페널티를 완충합니다."),
+                    Lang::Ja => format!(" 変更後の値 {mv} は 100 超：万全時は 100 で頭打ちになりますが、101–{shield_hi} の余裕分が疲労や適性外（−2×／−3×）のペナルティを吸収します。"),
                 }
             }
         }
@@ -1592,11 +1486,11 @@ pub fn headroom_127_toggle_toast(id: i32, enable: bool, fm20_raw: i32, lang: Lan
     let nm = attr_name(id, lang);
     if !enable {
         return match lang {
-            Lang::ZhTw => format!("{nm} 已切回標準上限 100（20 分錨點）"),
-            Lang::ZhCn => format!("{nm} 已切回标准上限 100（20 分锚点）"),
-            Lang::En => format!("{nm}: switched to standard Cap 100 (Anchor 20)"),
-            Lang::Ko => format!("{nm}: 표준 상한 100으로 전환 (20점 기준)"),
-            Lang::Ja => format!("{nm}：標準の上限 100 に戻しました（20点基準）"),
+            Lang::ZhTw => format!("{nm} 已切回標準上限 100"),
+            Lang::ZhCn => format!("{nm} 已切回标准上限 100"),
+            Lang::En => format!("{nm}: switched to standard Cap 100"),
+            Lang::Ko => format!("{nm}: 표준 상한 100으로 전환"),
+            Lang::Ja => format!("{nm}：標準の上限 100 に戻しました"),
         };
     }
     if cap127_tier(id) == Cap127Tier::FreshSafeOver100 {
@@ -1946,22 +1840,22 @@ pub fn attr_controls_guard_note(
                 }
             } else {
                 match lang {
-                    Lang::ZhTw => format!("目前沿用匯入上限 {hi}：20 分輸出 {fm20_raw}，均衡自由度下滿血為 38→{eff}（+{pct:.1}%）；可點上方「上限 127」拉滿，或切回「上限 100」。"),
-                    Lang::ZhCn => format!("当前为导入上限 {hi}：20 分输出 {fm20_raw}，均衡自由度（10）下满血提升 38→{eff}（+{pct:.1}%）；可点击上方“上限 127”扩至 127，或切回“上限 100”。"),
-                    Lang::En => format!("Imported cap {hi} active: FM 20 reaches {fm20_raw} (balanced Creative Freedom 38→{eff}, +{pct:.1}%). Click Cap 127 above for full lift, or Cap 100 for standard."),
-                    Lang::Ko => format!("가져온 상한 {hi} 적용 중: FM 20 출력 {fm20_raw}(기본 자유도 10 기준 38→{eff}, +{pct:.1}%). 위 '상한 127'로 확장하거나 '상한 100'으로 전환할 수 있습니다."),
-                    Lang::Ja => format!("読み込み時の上限 {hi} を適用中：FM 20 出力 {fm20_raw}（戦術の創造性 10 の万全時 38→{eff}・+{pct:.1}%）。上の「上限 127」で 127 まで広げるか、「上限 100」に戻せます。"),
+                    Lang::ZhTw => format!("目前上限 {hi}：20 分輸出 {fm20_raw}，均衡自由度下滿血為 38→{eff}（+{pct:.1}%）；可點上方「上限 127」拉滿，或切回「上限 100」。"),
+                    Lang::ZhCn => format!("当前上限 {hi}：20 分输出 {fm20_raw}，均衡自由度（10）下满血提升 38→{eff}（+{pct:.1}%）；可点击上方“上限 127”扩至 127，或切回“上限 100”。"),
+                    Lang::En => format!("Cap {hi} active: FM 20 reaches {fm20_raw} (balanced Creative Freedom 38→{eff}, +{pct:.1}%). Click Cap 127 above for full lift, or Cap 100 for standard."),
+                    Lang::Ko => format!("상한 {hi} 적용 중: FM 20 출력 {fm20_raw}(기본 자유도 10 기준 38→{eff}, +{pct:.1}%). 위 '상한 127'로 확장하거나 '상한 100'으로 전환할 수 있습니다."),
+                    Lang::Ja => format!("上限 {hi} を適用中：FM 20 出力 {fm20_raw}（戦術の創造性 10 の万全時 38→{eff}・+{pct:.1}%）。上の「上限 127」で 127 まで広げるか、「上限 100」に戻せます。"),
                 }
             };
             return Some((AttrBadgeTone::FreshGreen, msg));
         }
         let msg = if hi < 104 {
             match lang {
-                Lang::ZhTw => format!("目前匯入上限 {hi} 低於 104（FM 20 僅輸出 {fm20_raw}，均衡自由度為 38→{eff}）；請點上方「上限 127」並調高「差距倍率」讓 FM 20 達 104 以上，滿血才會有實際突破。"),
-                Lang::ZhCn => format!("当前导入上限 {hi} 低于 104（FM 20 仅输出 {fm20_raw}，均衡自由度 10 下为 38→{eff}）；请先点击上方“上限 127”并调高“差距倍率”让 FM 20 达到 104 以上，才会有满血提升。"),
-                Lang::En => format!("Imported cap {hi} is below 104 (FM 20 reaches {fm20_raw}, balanced Creative Freedom 38→{eff}). Click Cap 127 above and raise Gap Multiplier so FM 20 reaches 104+ for a fresh lift."),
-                Lang::Ko => format!("가져온 상한 {hi}가 104 미만입니다(FM 20 출력 {fm20_raw}, 기본 자유도 10 기준 38→{eff}). 상시 상승 효과를 보려면 위 '상한 127'을 켜고 FM 20 출력이 104 이상이 되도록 격차 배율을 높이세요."),
-                Lang::Ja => format!("読み込み時の上限 {hi} は 104 未満です（FM 20 出力 {fm20_raw}、創造性 10 で 38→{eff}）。万全時に効果を高めるには上の「上限 127」を選び、FM 20 が 104 以上になるよう実力差倍率を上げてください。"),
+                Lang::ZhTw => format!("目前上限 {hi} 低於 104（FM 20 僅輸出 {fm20_raw}，均衡自由度為 38→{eff}）；請點上方「上限 127」並調高「差距倍率」讓 FM 20 達 104 以上，滿血才會有實際突破。"),
+                Lang::ZhCn => format!("当前上限 {hi} 低于 104（FM 20 仅输出 {fm20_raw}，均衡自由度 10 下为 38→{eff}）；请先点击上方“上限 127”并调高“差距倍率”让 FM 20 达到 104 以上，才会有满血提升。"),
+                Lang::En => format!("Cap {hi} is below 104 (FM 20 reaches {fm20_raw}, balanced Creative Freedom 38→{eff}). Click Cap 127 above and raise Gap Multiplier so FM 20 reaches 104+ for a fresh lift."),
+                Lang::Ko => format!("현재 상한 {hi}가 104 미만입니다(FM 20 출력 {fm20_raw}, 기본 자유도 10 기준 38→{eff}). 상시 상승 효과를 보려면 위 '상한 127'을 켜고 FM 20 출력이 104 이상이 되도록 격차 배율을 높이세요."),
+                Lang::Ja => format!("現在の上限 {hi} は 104 未満です（FM 20 出力 {fm20_raw}、創造性 10 で 38→{eff}）。万全時に効果を高めるには上の「上限 127」を選び、FM 20 が 104 以上になるよう実力差倍率を上げてください。"),
             }
         } else {
             match lang {
@@ -1988,11 +1882,11 @@ pub fn attr_controls_guard_note(
                 .to_string()
             } else {
                 match lang {
-                    Lang::ZhTw => format!("目前沿用匯入護盾上限 {hi}（12 分錨點，101–{hi} 可吸收客串與臨場狀態扣分）；可點上方「上限 127」開滿護盾，或切回「上限 100」。"),
-                    Lang::ZhCn => format!("当前为导入护盾上限 {hi}（12 分锚点，101–{hi} 用来抵消客串与临场状态扣分）；可点击上方“上限 127”扩至完整 101–127 护盾，或切回“上限 100”。"),
-                    Lang::En => format!("Imported shield cap {hi} active (Anchor 12; 101–{hi} buffers out-of-position and morale/nerves drops). Click Cap 127 above for full protection, or Cap 100 for standard."),
-                    Lang::Ko => format!("가져온 완충 상한 {hi} 적용 중(12점 기준 · 101–{hi} 구간 비주포지션·상황 감점 완충): 위 '상한 127'로 101–127 전체 완충을 켜거나 '상한 100'으로 전환할 수 있습니다."),
-                    Lang::Ja => format!("読み込み時の緩衝上限 {hi} を適用中（12点基準・101–{hi} で適性外と状況補正を緩衝）：上の「上限 127」で 101–127 全体を使うか、「上限 100」に戻せます。"),
+                    Lang::ZhTw => format!("目前護盾上限 {hi}（101–{hi} 可吸收客串與臨場狀態扣分）；可點上方「上限 127」開滿護盾，或切回「上限 100」。"),
+                    Lang::ZhCn => format!("当前护盾上限 {hi}（101–{hi} 用来抵消客串与临场状态扣分）；可点击上方“上限 127”扩至完整 101–127 护盾，或切回“上限 100”。"),
+                    Lang::En => format!("Shield cap {hi} active (101–{hi} buffers out-of-position and morale/nerves drops). Click Cap 127 above for full protection, or Cap 100 for standard."),
+                    Lang::Ko => format!("완충 상한 {hi} 적용 중(101–{hi} 구간 비주포지션·상황 감점 완충): 위 '상한 127'로 101–127 전체 완충을 켜거나 '상한 100'으로 전환할 수 있습니다."),
+                    Lang::Ja => format!("緩衝上限 {hi} を適用中（101–{hi} で適性外と状況補正を緩衝）：上の「上限 127」で 101–127 全体を使うか、「上限 100」に戻せます。"),
                 }
             }
         } else if hi == 127 {
@@ -2007,11 +1901,11 @@ pub fn attr_controls_guard_note(
             .to_string()
         } else {
             match lang {
-                Lang::ZhTw => format!("目前沿用匯入護盾上限 {hi}（12 分錨點，101–{hi} 可吸收疲勞與客串扣分）；可點上方「上限 127」開滿護盾，或切回「上限 100」。"),
-                Lang::ZhCn => format!("当前为导入护盾上限 {hi}（12 分锚点，101–{hi} 用来抵消重度疲劳与客串扣分）；可点击上方“上限 127”扩至完整 101–127 护盾，或切回“上限 100”。"),
-                Lang::En => format!("Imported shield cap {hi} active (Anchor 12; 101–{hi} buffers fatigue and out-of-position drops). Click Cap 127 above for full protection, or Cap 100 for standard."),
-                Lang::Ko => format!("가져온 완충 상한 {hi} 적용 중(12점 기준 · 101–{hi} 구간 완충): 위 '상한 127'로 101–127 전체 완충을 켜거나 '상한 100'으로 전환할 수 있습니다."),
-                Lang::Ja => format!("読み込み時の緩衝上限 {hi} を適用中（12点基準・101–{hi} で疲労と適性外を緩衝）：上の「上限 127」で 101–127 全体を使うか、「上限 100」に戻せます。"),
+                Lang::ZhTw => format!("目前護盾上限 {hi}（101–{hi} 可吸收疲勞與客串扣分）；可點上方「上限 127」開滿護盾，或切回「上限 100」。"),
+                Lang::ZhCn => format!("当前护盾上限 {hi}（101–{hi} 用来抵消重度疲劳与客串扣分）；可点击上方“上限 127”扩至完整 101–127 护盾，或切回“上限 100”。"),
+                Lang::En => format!("Shield cap {hi} active (101–{hi} buffers fatigue and out-of-position drops). Click Cap 127 above for full protection, or Cap 100 for standard."),
+                Lang::Ko => format!("완충 상한 {hi} 적용 중(101–{hi} 구간 완충): 위 '상한 127'로 101–127 전체 완충을 켜거나 '상한 100'으로 전환할 수 있습니다."),
+                Lang::Ja => format!("緩衝上限 {hi} を適用中（101–{hi} で疲労と適性外を緩衝）：上の「上限 127」で 101–127 全体を使うか、「上限 100」に戻せます。"),
             }
         };
         return Some((AttrBadgeTone::HeadroomBlueActive, msg));
@@ -2330,8 +2224,7 @@ mod tests {
                 }
             }
             for p in [
-                BuiltinPreset::Balanced,
-                BuiltinPreset::Gentle50,
+                BuiltinPreset::Realism,
                 BuiltinPreset::VanillaPace,
                 BuiltinPreset::VanillaOff,
             ] {
@@ -2497,7 +2390,7 @@ mod tests {
         for sc in SCENARIOS {
             add("scenario".into(), sc.title(lang));
         }
-        for p in [BuiltinPreset::Balanced, BuiltinPreset::Gentle50, BuiltinPreset::VanillaPace, BuiltinPreset::VanillaOff] {
+        for p in [BuiltinPreset::Realism, BuiltinPreset::VanillaPace, BuiltinPreset::VanillaOff] {
             add(format!("{p:?} label"), preset_label(p, lang));
             add(format!("{p:?} desc"), preset_desc(p, lang));
         }
@@ -2647,8 +2540,8 @@ mod tests {
             let fatigue_terms = ["fatigue", "疲勞", "疲劳", "피로", "疲労"];
             let r127 = Some(RemapRule { a: 1.675, b: -40.5, lo: -27, hi: 127 });
             let r110 = Some(RemapRule { a: 1.675, b: -40.5, lo: -27, hi: 110 });
-            let cap44 = pipe_cap_caption(44, 120, lang);
-            let cap25 = pipe_cap_caption(25, 120, lang);
+            let cap44 = pipe_cap_caption(44, 120, 127, lang);
+            let cap25 = pipe_cap_caption(25, 120, 127, lang);
             let toast44 = headroom_127_toggle_toast(44, true, 127, lang);
             let toast25 = headroom_127_toggle_toast(25, true, 127, lang);
             let (_, guard44_127) =
@@ -2720,7 +2613,7 @@ mod tests {
                     }
                 }
                 for mv in [101, 103, 104, 127] {
-                    strings.push(pipe_cap_caption(id, mv, lang));
+                    strings.push(pipe_cap_caption(id, mv, 127, lang));
                 }
                 for enable in [true, false] {
                     for fm20_raw in [80, 100, 101, 103, 104, 127] {
@@ -2756,10 +2649,15 @@ mod tests {
     fn flair_guard_note_reflects_actual_fm20_curve_output_across_cap_roundtrip_and_flat_imports() {
         use fm27_tuner_core::LeverConfig;
 
-        // 1. Built-in 3-click roundtrip: Balanced -> Cap 127 -> Cap 100 -> Cap 127
-        let mut cfg = LeverConfig::balanced();
-        let fm20_bal = cfg.eval_channel_curve(41, 100.0);
-        assert_eq!(fm20_bal, 100);
+        // 1. Built-in 3-click roundtrip starting from VanillaOff: Vanilla -> Cap 127 -> Cap 100 -> Cap 127
+        let mut cfg = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        let fm20_off = cfg.eval_channel_curve(41, 100.0);
+        assert_eq!(fm20_off, 100);
+
+        // Realism default #41 reaches 105 -> CF=10 eff 39 (+2.6% fresh boost)
+        let realism_cfg = LeverConfig::realism();
+        let fm20_realism = realism_cfg.eval_channel_curve(41, 100.0);
+        assert_eq!(fm20_realism, 105);
 
         assert!(cfg.set_headroom_127(41, true));
         let fm20_first = cfg.eval_channel_curve(41, 100.0);
@@ -2771,7 +2669,10 @@ mod tests {
 
         assert!(cfg.set_headroom_127(41, true));
         let fm20_roundtrip = cfg.eval_channel_curve(41, 100.0);
-        assert_eq!(fm20_roundtrip, 113);
+        assert_eq!(fm20_roundtrip, 127);
+        let custom = LeverConfig::parse_strict("remap 41 1.337 -20.22 -27 127\n").unwrap();
+        let fm20_custom = custom.eval_channel_curve(41, 100.0);
+        assert_eq!(fm20_custom, 113);
 
         // 2. Imported flat curve with hi = 110 (FM 20 remains 100 -> CF=10 eff 38)
         let flat_cfg = LeverConfig::parse_strict("remap 41 1 0 1 110\n").unwrap();
@@ -2779,21 +2680,26 @@ mod tests {
         assert_eq!(fm20_flat, 100);
 
         for lang in Lang::ALL {
-            // Default Balanced pill is neutral capability badge, never static 38->44
-            let (bal_boosted, bal_pill) = flair_match_state_pill(fm20_bal, lang);
-            assert!(!bal_boosted, "{lang:?} Balanced #41 must not highlight fresh boost");
-            assert!(!bal_pill.contains("38→44"), "{lang:?} Balanced pill leaked 38→44: {bal_pill}");
+            // Neutral VanillaOff pill never leaks static 38->44
+            let (off_boosted, off_pill) = flair_match_state_pill(fm20_off, lang);
+            assert!(!off_boosted, "{lang:?} VanillaOff #41 must not highlight fresh boost");
+            assert!(!off_pill.contains("38→44"), "{lang:?} VanillaOff pill leaked 38→44: {off_pill}");
+
+            // Realism #41 reaches 105 -> 38->39 (+2.6%)
+            let (real_boosted, real_pill) = flair_match_state_pill(fm20_realism, lang);
+            assert!(real_boosted);
+            assert!(real_pill.contains("38→39") && !real_pill.contains("38→44"), "{lang:?}: {real_pill}");
 
             // First Cap 127 reaches 127 -> 38->44 (+15.8%)
             let (first_boosted, first_pill) = flair_match_state_pill(fm20_first, lang);
             assert!(first_boosted);
             assert!(first_pill.contains("38→44") && first_pill.contains("15.8%"), "{lang:?}: {first_pill}");
 
-            // Roundtrip Cap 127 -> Cap 100 -> Cap 127 reaches 113 -> 38->41 (+7.9%), NEVER 38->44
+            // The 127 -> 100 -> 127 roundtrip preserves the original boost.
             let (rt_boosted, rt_pill) = flair_match_state_pill(fm20_roundtrip, lang);
             assert!(rt_boosted);
             assert!(
-                rt_pill.contains("38→41") && rt_pill.contains("7.9%") && !rt_pill.contains("38→44"),
+                rt_pill.contains("38→44") && rt_pill.contains("15.8%"),
                 "{lang:?} roundtrip pill: {rt_pill}"
             );
             let (rt_tone, rt_note) =
@@ -2801,9 +2707,18 @@ mod tests {
                     .expect("roundtrip #41 guard note");
             assert_eq!(rt_tone, AttrBadgeTone::FreshGreen);
             assert!(
-                rt_note.contains("38→41") && rt_note.contains("7.9%") && !rt_note.contains("38→44"),
+                rt_note.contains("38→44") && rt_note.contains("15.8%"),
                 "{lang:?} roundtrip note: {rt_note}"
             );
+            let (boosted, custom_pill) = flair_match_state_pill(fm20_custom, lang);
+            assert!(boosted);
+            let (tone, custom_note) = attr_controls_guard_note(
+                41, custom.channel(41).remap, fm20_custom, false, lang,
+            ).unwrap();
+            assert_eq!(tone, AttrBadgeTone::FreshGreen);
+            for s in [&custom_pill, &custom_note] {
+                assert!(s.contains("38→41") && s.contains("7.9%") && !s.contains("38→44"), "{lang:?}: {s}");
+            }
 
             // Flat import `remap 41 1 0 1 110` -> FM 20 = 100 (38->38), NEVER 38->40 or 38->44
             let (flat_boosted, flat_pill) = flair_match_state_pill(fm20_flat, lang);
@@ -2823,7 +2738,7 @@ mod tests {
             );
 
             // Hygiene check on all generated strings
-            for s in [&bal_pill, &first_pill, &rt_pill, &rt_note, &flat_pill, &flat_note] {
+            for s in [&off_pill, &real_pill, &first_pill, &rt_pill, &rt_note, &custom_pill, &custom_note, &flat_pill, &flat_note] {
                 assert!(!s.contains("0x"), "{lang:?} hex leaked: {s}");
                 if matches!(lang, Lang::En | Lang::Ko) {
                     assert!(!has_cjk_or_fullwidth(s), "{lang:?} CJK/fullwidth leaked: {s}");
@@ -2847,24 +2762,24 @@ mod tests {
     fn flair_pipe_caption_and_headroom_toast_gate_fresh_boost_on_cf10_eff_above_38() {
         use fm27_tuner_core::LeverConfig;
 
-        // Exact R4-M1 repro: Balanced -> #41 Gap 1.03x -> enable Cap 127 -> `remap 41 1.03 -1.8 1 127` (FM 20 = 101, eff = 38)
-        let mut cfg = LeverConfig::balanced();
-        cfg.set_gap_a(41, 1.03, 1, &LeverConfig::balanced());
+        // VanillaOff -> #41 Gap 1.03x -> enable Cap 127: FM 20 = 101, eff = 38.
+        let mut cfg = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        cfg.set_gap_a(41, 1.03, 1, &LeverConfig::realism());
         assert!(cfg.set_headroom_127(41, true));
         let fm20_103x = cfg.eval_channel_curve(41, 100.0);
         assert_eq!(fm20_103x, 101);
         assert_eq!(eval_flair_inline_cf10(fm20_103x), (75, 38));
 
-        // Active fresh boost: Balanced -> enable Cap 127 (`a = 1.675`, FM 20 = 127, eff = 44)
-        let mut boosted_cfg = LeverConfig::balanced();
+        // Active fresh boost: VanillaOff -> enable Cap 127 (`a = 1.675`, FM 20 = 127, eff = 44)
+        let mut boosted_cfg = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
         assert!(boosted_cfg.set_headroom_127(41, true));
         let fm20_1675x = boosted_cfg.eval_channel_curve(41, 100.0);
         assert_eq!(fm20_1675x, 127);
         assert_eq!(eval_flair_inline_cf10(fm20_1675x), (88, 44));
 
         for lang in Lang::ALL {
-            let cap_boost_104 = pipe_cap_caption(41, 104, lang);
-            let cap_boost_127 = pipe_cap_caption(41, 127, lang);
+            let cap_boost_104 = pipe_cap_caption(41, 104, 127, lang);
+            let cap_boost_127 = pipe_cap_caption(41, 127, 127, lang);
             let toast_boost_104 = headroom_127_toggle_toast(41, true, 104, lang);
             let toast_boost_127 = headroom_127_toggle_toast(41, true, fm20_1675x, lang);
             let toast_shield = headroom_127_toggle_toast(25, true, 101, lang);
@@ -2872,10 +2787,11 @@ mod tests {
 
             assert_ne!(toast_boost_127, toast_shield, "{lang:?} Flair boost toast matched shield toast");
             assert_ne!(toast_boost_127, toast_off, "{lang:?} Flair boost toast matched disable toast");
+            assert!(toast_off.contains("100") && !toast_off.contains("20"), "{lang:?}: {toast_off}");
 
             // Every over-100 raw in 101..=103 yields CF=10 eff 38 (no boost): pipe_cap_caption must be neutral
             for mv in [101, 102, 103] {
-                let cap_no_boost = pipe_cap_caption(41, mv, lang);
+                let cap_no_boost = pipe_cap_caption(41, mv, 127, lang);
                 assert_ne!(cap_no_boost, cap_boost_104, "{lang:?} mv={mv}");
                 assert_ne!(cap_no_boost, cap_boost_127, "{lang:?} mv={mv}");
                 assert!(
@@ -2901,7 +2817,7 @@ mod tests {
 
             if lang == Lang::En {
                 assert!(cap_boost_104.contains("real fresh boost"));
-                assert!(!pipe_cap_caption(41, 101, lang).contains("real fresh boost"));
+                assert!(!pipe_cap_caption(41, 101, 127, lang).contains("real fresh boost"));
                 assert!(toast_boost_104.contains("Fresh 127 boost enabled"));
                 assert!(!headroom_127_toggle_toast(41, true, fm20_103x, lang).contains("Fresh 127 boost enabled"));
             }
@@ -2947,6 +2863,27 @@ mod tests {
         ];
 
         for lang in Lang::ALL {
+            let realism = fm27_tuner_core::LeverConfig::realism();
+            for (id, hi) in [(25, 116), (41, 105)] {
+                let rule = realism.channel(id).remap;
+                assert_eq!(rule.unwrap().hi, hi);
+                let raw = realism.eval_channel_curve(id, 100.0);
+                let (_, note) = attr_controls_guard_note(id, rule, raw, true, lang).unwrap();
+                assert!(note.contains(&hi.to_string()), "{lang:?} #{id}: {note}");
+                for bad in ["Imported", "匯入", "导入", "가져온", "読み込み", "Anchor 12", "12 分錨點", "12 分锚点", "12점 기준", "12点基準"] {
+                    assert!(!note.contains(bad), "{lang:?} #{id}: {note}");
+                }
+                check_hygiene(lang, "realism_guard", &note);
+            }
+            let shield = pipe_cap_caption(25, 110, 116, lang);
+            assert!(shield.contains("101–116") && !shield.contains("127"), "{lang:?}: {shield}");
+            check_hygiene(lang, "realism_shield", &shield);
+            for id in [43, 44, 52, 54, 57, 58] {
+                let (title, desc) = attr_copy(id, lang);
+                assert!(title.contains("FM27") && !desc.contains('%'));
+                check_hygiene(lang, "vanilla_title", title);
+                check_hygiene(lang, "vanilla_desc", desc);
+            }
             check_hygiene(lang, "opt_c_btn", option_c_apply_button_label(lang));
             check_hygiene(lang, "opt_c_aligned", option_c_aligned_chip_label(lang));
 

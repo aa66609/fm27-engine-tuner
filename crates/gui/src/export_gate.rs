@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn output_commits_valid_cells_and_blocks_until_the_remaining_error_is_fixed() {
-        let mut cfg = LeverConfig::balanced();
+        let mut cfg = LeverConfig::realism();
         cfg.scope = MatchScope::WatchedOnly;
         let mut desk = StarDesk::default();
         let ca = CellRef { tier: CellTier::Two, field: StarField::MinCa };
@@ -167,7 +167,7 @@ mod tests {
         let mut desk = StarDesk::default();
         let cell = CellRef { tier: CellTier::Two, field: StarField::MinCa };
         desk.edit_draft(cell, "210");
-        assert!(export_report(&LeverConfig::balanced(), &desk, Lang::En).has_errors());
+        assert!(export_report(&LeverConfig::realism(), &desk, Lang::En).has_errors());
         let loaded = LeverConfig::parse_strict("star_flair_mode vanilla_cap").unwrap();
         desk.clear_drafts();
         assert_eq!(desk.draft_text(cell), None);
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn invalid_draft_precedes_core_errors_and_keeps_warnings_in_five_languages() {
-        let mut cfg = LeverConfig::balanced();
+        let mut cfg = LeverConfig::realism();
         cfg.star_flair.mode = StarFlairMode::VanillaCap;
         cfg.star_flair.t1.ppm_mask = PPM_BIT_PMRO;
         cfg.star_flair.t3.min_ca = 201;
@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_single_invalid_draft_blocks_a_valid_config_until_corrected() {
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         let cell = CellRef {
             tier: CellTier::Two,
             field: StarField::MinCa,

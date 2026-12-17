@@ -33,7 +33,7 @@ pub use hero_mode::{
     MAX_SAFE_HERO_RAW_FLAIR, RECOMMENDED_HERO_PLAYERS, ResolvedHeroSpec,
 };
 pub use lang::Lang;
-pub use presets::{BuiltinPreset, DEFAULT_BALANCED_CFG};
+pub use presets::{BuiltinPreset, DEFAULT_REALISM_CFG};
 pub use preview::{
     HeroPreview, HeroPreviewMode, HeroSkip, HeroZonePreview, PreMatchStarPreview, LiveFlairPreview, LiveFlairSkip,
     PlayerPreview, PreviewInput, PreviewMatchKind, PreviewRejected, RemapPreview, SlotPreview,
@@ -78,6 +78,15 @@ impl Default for RemapRule {
 }
 
 impl RemapRule {
+    /// Unclamped fixed point of the linear rule, if well-defined on FM 1..=20.
+    pub fn effective_pivot_raw(&self) -> Option<f64> {
+        if (self.a - 1.0).abs() <= 1e-4 {
+            return None;
+        }
+        let p = self.b / (1.0 - self.a);
+        (p.is_finite() && (5.0..=100.0).contains(&p)).then_some(p)
+    }
+
     pub fn is_approx_eq(&self, other: &Self) -> bool {
         (self.a - other.a).abs() < 1e-3
             && (self.b - other.b).abs() < 2e-2
@@ -226,7 +235,7 @@ impl ValidationReport {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OptionCOptimizeReport {
-    /// Eligible safe-over-100 channels (`#41 Flair` + 9 Headroom shields) enabled or upgraded to `hi = 127`.
+    /// Invalid or ineffective over-100 rules repaired to `hi = 127`.
     pub upgraded_to_127: usize,
     /// Non-127 channels adapted back to safe FM 27.2.0 bounds (`hi <= 100`, `#39/#40` in `[1, 100]`, `#59/#62` `lo >= 0`).
     pub capped_to_100: usize,
@@ -245,41 +254,16 @@ impl OptionCOptimizeReport {
 }
 
 impl LeverConfig {
-    /// Returns the 100% original `Balanced` preset.
-    pub fn balanced() -> Self {
-        Self::parse(DEFAULT_BALANCED_CFG)
+    /// Returns the official calibrated `Realism` preset (`R19`).
+    pub fn realism() -> Self {
+        Self::parse(DEFAULT_REALISM_CFG)
     }
 
     pub fn from_preset(preset: BuiltinPreset) -> Self {
         match preset {
-            BuiltinPreset::Balanced => Self::balanced(),
-            BuiltinPreset::Gentle50 => {
-                let mut cfg = Self::balanced();
-                cfg.apply_macro_scales(0.5, 0.5, 0.5);
-                for (&id, ch) in &mut cfg.channels {
-                    if let Some(ref mut r) = ch.remap {
-                        r.lo = r.lo.max(-27);
-                    }
-                    if !ch.mixes.is_empty() {
-                        let mut other_sum = 0.0;
-                        for m in &mut ch.mixes {
-                            if m.src != id {
-                                m.weight = round3(m.weight * 0.5);
-                                other_sum += m.weight;
-                            }
-                        }
-                        for m in &mut ch.mixes {
-                            if m.src == id {
-                                m.weight = round3((1.0 - other_sum).max(0.0));
-                            }
-                        }
-                    }
-                }
-                cfg.header_note = "FM27 Engine Tuner — Gentle 50%".to_string();
-                cfg
-            }
+            BuiltinPreset::Realism => Self::realism(),
             BuiltinPreset::VanillaPace => {
-                let mut cfg = Self::balanced();
+                let mut cfg = Self::realism();
                 if let Some(ch) = cfg.channels.get_mut(&49) {
                     ch.mixes.clear();
                     ch.remap = Some(RemapRule::default());
@@ -410,8 +394,8 @@ impl LeverConfig {
         self.channels.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn reset_channel_to_balanced(&mut self, id: i32) {
-        let base = Self::balanced();
+    pub fn reset_channel_to_realism(&mut self, id: i32) {
+        let base = Self::realism();
         if let Some(ch) = base.channels.get(&id) {
             if !self.order.contains(&id) {
                 self.order.push(id);
@@ -423,7 +407,7 @@ impl LeverConfig {
         }
     }
 
-    /// Applies global 3-axis scaling factors relative to the `Balanced` baseline:
+    /// Applies global 3-axis scaling factors relative to the `Realism` baseline:
     /// - `tech_scale`: scales `(a - 1.0)` for Technical attributes with `a > 1.0`
     /// - `mental_scale`: scales `(a - 1.0)` for Mental attributes with `a > 1.0`
     /// - `speed_nerf_scale`: scales `(1.0 - a)` for attributes with `a < 1.0` (Pace & Acceleration)
@@ -433,7 +417,7 @@ impl LeverConfig {
         mental_scale: f64,
         speed_nerf_scale: f64,
     ) {
-        let base_cfg = Self::balanced();
+        let base_cfg = Self::realism();
         for (&id, base) in &base_cfg.channels {
             let Some(ref r) = base.remap else {
                 continue;
@@ -451,7 +435,17 @@ impl LeverConfig {
                     .as_ref()
                     .map(|cur| (cur.lo, cur.hi))
                     .unwrap_or((r.lo, r.hi));
-                let new_b = round2(pivot_raw_for_bounds(id, new_a, hi) * (1.0 - new_a));
+                let use_anchor12 = hi == 127 && r.hi != 127;
+                let pivot = if use_anchor12 {
+                    pivot_raw_for_bounds(id, new_a, hi)
+                } else {
+                    r.b / (1.0 - r.a)
+                };
+                let new_b = if use_anchor12 {
+                    round2(pivot * (1.0 - new_a))
+                } else {
+                    round3(pivot * (1.0 - new_a))
+                };
                 ch.remap = Some(RemapRule {
                     a: new_a,
                     b: new_b,
@@ -466,7 +460,8 @@ impl LeverConfig {
                     .as_ref()
                     .map(|cur| (cur.lo, cur.hi))
                     .unwrap_or((r.lo, r.hi));
-                let new_b = round2(pivot_raw_for_bounds(id, new_a, hi) * (1.0 - new_a));
+                let pivot = r.b / (1.0 - r.a);
+                let new_b = round3(pivot * (1.0 - new_a));
                 ch.remap = Some(RemapRule {
                     a: new_a,
                     b: new_b,
@@ -1146,7 +1141,7 @@ impl LeverConfig {
     /// Adjusts total non-self linked share (`0.0..=0.85`) proportionally while keeping total = 1.0.
     pub fn set_help_share(&mut self, id: i32, new_share: f64) {
         let target = new_share.clamp(0.0, 0.85);
-        let baseline = Self::balanced();
+        let baseline = Self::realism();
         let ch = self.ensure_channel(id);
         if ch.mixes.is_empty() {
             if let Some(base) = baseline.channels.get(&id) {
@@ -1376,51 +1371,70 @@ impl LeverConfig {
             + usize::from(self.star_flair.is_enabled())
     }
 
-    /// Updates a channel's gap multiplier `a` around its bounds-aware FM 27.2.0 pivot
-    /// (`FM 20 / raw 100` for expanding non-foot rules with `hi <= 100`; `FM 12 / raw 60` for
-    /// expanding rules with `hi > 100`, compressing rules `a <= 1.0`, or foot slots `#39/#40`),
-    /// defaulting `hi` to `100` for all attributes (including `#39/#40`).
-    ///
-    /// When `supports_headroom_127(id)` already has `hi > 100`, its `hi` headroom is preserved
-    /// even when `a` crosses `baseline`'s slope or `1.0`. Otherwise, snapping `a` back to
-    /// `baseline` restores `(b, lo, hi)` from `baseline` and snapping to `1.0` resets to
-    /// `(0.0, 1, 100)` so legacy imported `hi = 127` / stale `lo` clear cleanly.
-    /// When a non-foot compressing channel (`lo >= 0`) is expanded above `1.0` and
-    /// `safe_lo < 0`, `lo` widens to `safe_lo` to avoid flat-bottoming FM 1..5.
+    /// Display and raw anchors. Unset or `1.0×` channels default to the FM 12 midpoint anchor.
+    pub fn channel_pivot(&self, id: i32) -> (i32, f64) {
+        let Some(r) = self.channels.get(&id).and_then(|c| c.remap) else {
+            return (12, PIVOT_RAW);
+        };
+        if let Some(p) = r.effective_pivot_raw() {
+            return ((p / 5.0).round().clamp(1.0, 20.0) as i32, p);
+        }
+        (pivot_fm_for_bounds(id, r.a, r.hi), pivot_raw_for_bounds(id, r.a, r.hi))
+    }
+
+    /// Scale about the calibrated interior pivot, falling back to the bounds-aware anchor.
+    /// Respect explicit cap choices across baseline and vanilla snaps; full 127 uses FM 12.
+    /// Restore negative baseline floors on expansion and limit new Avoid floors to -27.
     pub fn set_gap_a(&mut self, id: i32, new_a: f64, safe_lo: i32, baseline: &LeverConfig) {
         let a = round3(new_a);
         let base_r = baseline.channels.get(&id).and_then(|c| c.remap);
         let cur_r = self.channels.get(&id).and_then(|c| c.remap);
-        let default_hi = ENGINE_MAX_RAW;
-        let preserve_headroom_hi = supports_headroom_127(id)
-            .then(|| cur_r.map(|r| r.hi).filter(|&hi| hi > ENGINE_MAX_RAW))
-            .flatten();
-
-        let (b, lo, hi) = if let Some(hi_127) = preserve_headroom_hi {
-            if (a - 1.0).abs() < 1e-6 {
-                (0.0, 1, hi_127)
-            } else {
-                let pivot = pivot_raw_for_bounds(id, a, hi_127);
-                let b = round2(pivot * (1.0 - a));
-                let mut lo = cur_r.or(base_r).map(|r| r.lo).unwrap_or(safe_lo);
-                if !is_foot_attr(id) && a > 1.0 && lo >= 0 && safe_lo < 0 {
-                    lo = safe_lo;
-                }
-                (b, lo, hi_127)
+        let preserve_headroom_hi = cur_r.map(|r| r.hi)
+            .filter(|&hi| supports_headroom_127(id) && hi > ENGINE_MAX_RAW);
+        let interior_pivot = |rule: Option<RemapRule>| {
+            rule.and_then(|r| r.effective_pivot_raw()).filter(|&p| p < PIVOT_TOP_RAW - 1e-4)
+        };
+        let same_base_pivot = |r: RemapRule| {
+            let Some(cur) = cur_r.filter(|c| (c.a - 1.0).abs() > 1e-4) else {
+                return true;
+            };
+            match interior_pivot(Some(r)) {
+                Some(bp) => (cur.b - bp * (1.0 - cur.a)).abs() <= 2e-3,
+                None => (cur.a < 1.0 && a > 1.0) || interior_pivot(Some(cur)).is_none(),
             }
-        } else if let Some(r) = base_r.filter(|r| (r.a - a).abs() < 1e-6) {
+        };
+        let target_neg_lo = base_r.map(|r| r.lo).filter(|&lo| lo < 0).unwrap_or_else(|| {
+            if is_role_avoid_slot(id) { safe_lo.max(-27) } else { safe_lo }
+        });
+        let (b, lo, hi) = if let Some(r) = base_r.filter(|r| {
+            // Keep baseline recovery for unsupported, overextended FM 12 headroom (e.g. #22).
+            let reset_unsupported_cap = !supports_headroom_127(id)
+                && r.hi == ENGINE_MAX_RAW
+                && cur_r.is_some_and(|c| {
+                    c.hi == 127 && c.a > MAX_FM12_HEADROOM_A
+                        && (c.b - PIVOT_RAW * (1.0 - c.a)).abs() <= 2e-3
+                });
+            (r.a - a).abs() < 1e-6
+                && (!supports_headroom_127(id) || cur_r.is_none_or(|c| c.hi == r.hi))
+                && (same_base_pivot(*r) || reset_unsupported_cap)
+        }) {
             (r.b, r.lo, r.hi)
         } else if (a - 1.0).abs() < 1e-6 {
-            (0.0, 1, default_hi)
+            (0.0, 1, preserve_headroom_hi.unwrap_or(ENGINE_MAX_RAW))
         } else {
-            let (mut lo, hi) = cur_r
-                .or(base_r)
-                .map(|r| (r.lo, r.hi))
-                .unwrap_or((safe_lo, default_hi));
-            let pivot = pivot_raw_for_bounds(id, a, hi);
-            let b = round2(pivot * (1.0 - a));
-            if !is_foot_attr(id) && a > 1.0 && lo >= 0 && safe_lo < 0 {
-                lo = safe_lo;
+            let (mut lo, hi) = cur_r.or(base_r).map(|r| (r.lo, r.hi))
+                .unwrap_or((target_neg_lo, ENGINE_MAX_RAW));
+            let pivot = match preserve_headroom_hi {
+                Some(127..) => None,
+                _ => interior_pivot(base_r.filter(|r| same_base_pivot(*r)))
+                    .or_else(|| interior_pivot(cur_r.filter(|r| r.a > 1.0 || a < 1.0))),
+            };
+            let b = match pivot {
+                Some(p) => round3(p * (1.0 - a)),
+                None => round2(pivot_raw_for_bounds(id, a, hi) * (1.0 - a)),
+            };
+            if !is_foot_attr(id) && a > 1.0 && lo >= 0 && target_neg_lo < 0 {
+                lo = target_neg_lo;
             }
             (b, lo, hi)
         };
@@ -1475,14 +1489,11 @@ impl LeverConfig {
             if r.hi <= ENGINE_MAX_RAW {
                 return false;
             }
-            let mut updated = RemapRule {
-                a: r.a,
-                b: r.b,
+            ch.remap = Some(RemapRule {
                 lo: r.lo.min(ENGINE_MAX_RAW),
                 hi: ENGINE_MAX_RAW,
-            };
-            reanchor_to_upper_cap(&mut updated);
-            ch.remap = Some(updated);
+                ..r
+            });
             true
         }
     }
@@ -1638,9 +1649,8 @@ impl LeverConfig {
     /// - Adapts all 44 non-127 slots (`AvoidOver100` + `FlatTopLowBenefit`) violating FM 27.2.0
     ///   bounds back to clean monotonic `hi <= 100` / `[1, 100]` / `lo >= 0` while preserving
     ///   all mixes, `scope`, and `star_flair`.
-    /// - Enables or upgrades all 10 safe-over-100 slots (`#41 Flair` + 9 `HeadroomRecommended`
-    ///   shields) to `hi = 127` with effective FM 20 output (`> 103` / `eff > 38` for `#41`,
-    ///   `> 100` for Headroom), leaving already-valid `hi = 127` curves and negative floors intact.
+    /// - Repairs only existing over-100 headroom that exceeds 127 or is ineffective at FM 20.
+    ///   Absent rules, standard caps and effective calibrated headroom remain unchanged.
     ///
     /// Strictly idempotent: a second consecutive call always returns an empty report (`total() == 0`).
     pub fn apply_option_c_recommended(&mut self) -> OptionCOptimizeReport {
@@ -1654,7 +1664,7 @@ impl LeverConfig {
         // 2. Adapt non-127 slots to FM 27.2.0 safe bounds (preserves mixes, scope, star_flair).
         let capped_to_100 = self.apply_2720_cap_recommendations();
 
-        // 3. Enable/upgrade all 10 eligible safe-over-100 slots (#41 Flair + 9 Headroom shields).
+        // 3. Repair only explicitly enabled, invalid headroom.
         let mut upgraded_to_127 = 0usize;
         for id in MIN_ATTR_ID..=MAX_ATTR_ID {
             if !supports_headroom_127(id) {
@@ -1666,42 +1676,32 @@ impl LeverConfig {
             {
                 continue;
             }
-            let prev_remap = self.channels.get(&id).and_then(|c| c.remap);
-            match prev_remap {
-                None => {
-                    if self.set_headroom_127(id, true) {
-                        upgraded_to_127 += 1;
-                    }
-                }
-                Some(r) => {
-                    if r.hi == 127
-                        && headroom_127_is_effective(id, self.eval_channel_curve(id, 100.0))
-                    {
-                        continue;
-                    }
-                    if r.hi != 127 {
-                        let _ = self.set_headroom_127(id, true);
-                    } else if r.a > 1.0 {
-                        let a_new = round3(r.a.min(MAX_FM12_HEADROOM_A));
-                        let b_new = round2(PIVOT_RAW * (1.0 - a_new));
-                        self.ensure_channel(id).remap = Some(RemapRule {
-                            a: a_new,
-                            b: b_new,
-                            lo: r.lo,
-                            hi: 127,
-                        });
-                    }
-                    if !headroom_127_is_effective(id, self.eval_channel_curve(id, 100.0)) {
-                        self.ensure_channel(id).remap = Some(RemapRule {
-                            lo: r.lo.min(DEFAULT_HEADROOM_RULE.lo).max(i8::MIN as i32),
-                            ..DEFAULT_HEADROOM_RULE
-                        });
-                    }
-                    let new_remap = self.channels.get(&id).and_then(|c| c.remap);
-                    if new_remap != prev_remap {
-                        upgraded_to_127 += 1;
-                    }
-                }
+            let Some(r) = self.channels.get(&id).and_then(|c| c.remap) else {
+                continue;
+            };
+            if r.hi <= ENGINE_MAX_RAW
+                || (r.hi <= 127 && headroom_127_is_effective(id, self.eval_channel_curve(id, 100.0)))
+            {
+                continue;
+            }
+            if r.hi != 127 {
+                self.set_headroom_127(id, true);
+            } else if r.a > 1.0 {
+                let a = round3(r.a.min(MAX_FM12_HEADROOM_A));
+                self.ensure_channel(id).remap = Some(RemapRule {
+                    a,
+                    b: round2(PIVOT_RAW * (1.0 - a)),
+                    ..r
+                });
+            }
+            if !headroom_127_is_effective(id, self.eval_channel_curve(id, 100.0)) {
+                self.ensure_channel(id).remap = Some(RemapRule {
+                    lo: r.lo.min(DEFAULT_HEADROOM_RULE.lo).max(i8::MIN as i32),
+                    ..DEFAULT_HEADROOM_RULE
+                });
+            }
+            if self.channels[&id].remap != Some(r) {
+                upgraded_to_127 += 1;
             }
         }
 
@@ -2131,26 +2131,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn balanced_preset_exact_structure_and_zero_errors() {
-        let cfg = LeverConfig::balanced();
+    fn realism_preset_exact_structure_and_zero_errors() {
+        let cfg = LeverConfig::realism();
         let rep = cfg.validate();
         assert!(!rep.has_errors(), "unexpected errors: {:?}", rep.errors);
         assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
-        assert_eq!(cfg.active_channel_count(), 22);
-        assert_eq!(rep.total_mix_lines, 43);
+        assert_eq!(cfg.active_channel_count(), 20);
+        assert_eq!(rep.total_mix_lines, 37);
         assert_eq!(rep.total_remap_lines, 20);
-        assert_eq!(rep.total_active_rules(), 63);
-        assert_eq!(cfg.active_rule_count(), 63);
-        assert!(LeverConfig::parse_strict(DEFAULT_BALANCED_CFG).is_ok());
+        assert_eq!(rep.total_active_rules(), 57);
+        assert_eq!(cfg.active_rule_count(), 57);
+        assert!(LeverConfig::parse_strict(DEFAULT_REALISM_CFG).is_ok());
     }
 
     #[test]
-    fn all_four_presets_preserve_dual_anchor_pivots_monotonicity_and_unit_mix_sums() {
-        let mid = [60u8; 69];
-        let top = [100u8; 69];
+    fn all_three_presets_preserve_safety_bounds_monotonicity_and_unit_mix_sums() {
         for preset in [
-            BuiltinPreset::Balanced,
-            BuiltinPreset::Gentle50,
+            BuiltinPreset::Realism,
             BuiltinPreset::VanillaPace,
             BuiltinPreset::VanillaOff,
         ] {
@@ -2178,45 +2175,42 @@ mod tests {
                     );
                 }
                 if let Some(r) = ch.remap {
-                    assert!(
-                        r.hi <= ENGINE_MAX_RAW,
-                        "preset {preset:?} channel #{id} hi={} > 100",
-                        r.hi
-                    );
-                }
-            }
-
-            let out_mid = cfg.simulate_player(&mid);
-            let out_top = cfg.simulate_player(&top);
-            for slot in 0..69 {
-                let id = slot as i32;
-                let a = cfg.channel(id).remap.map(|r| r.a).unwrap_or(1.0);
-                if a > 1.0 {
-                    assert_eq!(
-                        out_top[slot], 100,
-                        "preset {preset:?} expanding slot #{slot} drifted from 100 to {}",
-                        out_top[slot]
-                    );
-                } else {
-                    assert_eq!(
-                        out_mid[slot], 60,
-                        "preset {preset:?} non-expanding slot #{slot} drifted from 60 to {}",
-                        out_mid[slot]
-                    );
+                    if supports_headroom_127(id) {
+                        assert!(
+                            r.hi <= 127,
+                            "preset {preset:?} headroom channel #{id} hi={} > 127",
+                            r.hi
+                        );
+                    } else {
+                        assert!(
+                            r.hi <= ENGINE_MAX_RAW,
+                            "preset {preset:?} channel #{id} hi={} > 100",
+                            r.hi
+                        );
+                    }
+                    if is_role_avoid_slot(id) {
+                        assert!(
+                            r.lo >= -27,
+                            "preset {preset:?} Avoid slot #{id} lo={} < -27",
+                            r.lo
+                        );
+                    }
                 }
             }
 
             for id in MIN_ATTR_ID..=MAX_ATTR_ID {
                 let mut prev = i32::MIN;
                 for fm in 1..=20 {
-                    assert!(
-                        !cfg.is_engine_capped_fm(id, fm as f64),
-                        "preset {preset:?} attr #{id} unexpectedly engine-capped at FM {fm}"
-                    );
+                    if !supports_headroom_127(id) {
+                        assert!(
+                            !cfg.is_engine_capped_fm(id, fm as f64),
+                            "preset {preset:?} non-headroom attr #{id} unexpectedly engine-capped at FM {fm}"
+                        );
+                    }
                     let cur = cfg.eval_channel_curve(id, (fm * 5) as f64);
                     assert!(
-                        cur > prev,
-                        "preset {preset:?} attr #{id} not strictly monotonic at FM {fm}: prev={prev}, cur={cur}"
+                        cur >= prev,
+                        "preset {preset:?} attr #{id} decreased at FM {fm}: prev={prev}, cur={cur}"
                     );
                     prev = cur;
                 }
@@ -2225,51 +2219,17 @@ mod tests {
     }
 
     #[test]
-    fn gentle50_is_exact_half_interpolation_of_balanced() {
-        let bal = LeverConfig::from_preset(BuiltinPreset::Balanced);
-        let g50 = LeverConfig::from_preset(BuiltinPreset::Gentle50);
-
-        for (&id, bch) in &bal.channels {
-            let gch = g50.channel(id);
-            if let Some(br) = bch.remap {
-                let gr = gch.remap.expect("Gentle50 missing remap");
-                let expected_a = 1.0 + 0.5 * (br.a - 1.0);
-                let expected_b = pivot_raw_for(id, expected_a) * (1.0 - expected_a);
-                assert!(
-                    (gr.a - expected_a).abs() < 1e-9,
-                    "#{id} a mismatch: got {}, expected {}",
-                    gr.a,
-                    expected_a
-                );
-                assert!(
-                    (gr.b - expected_b).abs() < 1e-9,
-                    "#{id} b mismatch: got {}, expected {}",
-                    gr.b,
-                    expected_b
-                );
-            }
-            if !bch.mixes.is_empty() {
-                let bal_help = bal.help_share(id);
-                let g50_help = g50.help_share(id);
-                assert!(
-                    (g50_help - bal_help * 0.5).abs() < 1e-9,
-                    "#{id} help share mismatch: got {g50_help}, expected {}",
-                    bal_help * 0.5
-                );
-            }
-        }
-    }
-
-    #[test]
     fn vanilla_pace_modifies_only_pace_and_acceleration() {
-        let bal = LeverConfig::from_preset(BuiltinPreset::Balanced);
+        let base = LeverConfig::from_preset(BuiltinPreset::Realism);
         let vp = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
-        assert_eq!(vp.modified_channel_count(&bal), 2);
-        assert!(vp.is_channel_modified_from(49, &bal));
-        assert!(vp.is_channel_modified_from(53, &bal));
-        assert!(!vp.is_channel_modified_from(16, &bal));
+        assert_eq!(vp.modified_channel_count(&base), 2);
+        assert!(vp.is_channel_modified_from(49, &base));
+        assert!(vp.is_channel_modified_from(53, &base));
+        assert!(!vp.is_channel_modified_from(16, &base));
         assert_eq!(vp.channel(49).remap, Some(RemapRule::default()));
         assert_eq!(vp.channel(53).remap, Some(RemapRule::default()));
+        assert!(vp.channel(49).mixes.is_empty());
+        assert!(vp.channel(53).mixes.is_empty());
     }
 
     #[test]
@@ -2291,8 +2251,7 @@ mod tests {
     #[test]
     fn apply_in_place_matches_simulate_player_byte_for_byte() {
         let presets = [
-            BuiltinPreset::Balanced,
-            BuiltinPreset::Gentle50,
+            BuiltinPreset::Realism,
             BuiltinPreset::VanillaPace,
             BuiltinPreset::VanillaOff,
         ];
@@ -2336,12 +2295,12 @@ mod tests {
 
     #[test]
     fn snapshot_non_chaining_bankers_rounding_and_signed_i8_clamp() {
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         let mut p = [60u8; 69];
         p[22] = 80;
         let out = cfg.simulate_player(&p);
-        assert_eq!(out[25], 51);
-        assert_eq!(out[22], 59);
+        assert_eq!(out[25], 64);
+        assert_eq!(out[22], 85);
 
         let tie_cfg = LeverConfig::parse(
             "remap 22 0.5 32.5 1 100\nremap 24 0.5 33.5 1 100\n",
@@ -2363,8 +2322,7 @@ mod tests {
     #[test]
     fn roundtrip_serialize_parse_preserves_simulation() {
         for preset in [
-            BuiltinPreset::Balanced,
-            BuiltinPreset::Gentle50,
+            BuiltinPreset::Realism,
             BuiltinPreset::VanillaPace,
             BuiltinPreset::VanillaOff,
         ] {
@@ -2418,7 +2376,7 @@ mod tests {
 
     #[test]
     fn warns_on_int8_overflow_and_mix_sum_drift() {
-        let mut cfg = LeverConfig::balanced();
+        let mut cfg = LeverConfig::realism();
         cfg.ensure_channel(53).remap = Some(RemapRule {
             a: 1.0,
             b: 0.0,
@@ -2428,7 +2386,7 @@ mod tests {
         let rep = cfg.validate();
         assert!(rep.has_errors());
 
-        let mut drift = LeverConfig::balanced();
+        let mut drift = LeverConfig::realism();
         drift.ensure_channel(52).mixes = vec![MixTerm { src: 52, weight: 0.5 }];
         let rep2 = drift.validate();
         assert!(!rep2.has_errors());
@@ -2448,7 +2406,7 @@ mod tests {
             assert_eq!(curve, sim as i32, "tie parity drift at raw={raw}");
         }
 
-        for preset in [BuiltinPreset::Balanced, BuiltinPreset::Gentle50] {
+        for preset in [BuiltinPreset::Realism, BuiltinPreset::VanillaPace] {
             let cfg = LeverConfig::from_preset(preset);
             for raw in 1..=100u8 {
                 let p = [raw; 69];
@@ -2516,11 +2474,11 @@ mod tests {
         assert!(ch.mixes.iter().any(|m| m.src == 22 && (m.weight - 0.70).abs() < 1e-3));
         assert!(ch.mixes.iter().any(|m| m.src == 15 && (m.weight - 0.30).abs() < 1e-3));
 
-        let base = LeverConfig::balanced();
+        let base = LeverConfig::realism();
         let mut rebalanced = base.clone();
         for m in &mut rebalanced.ensure_channel(22).mixes {
             if m.src == 38 {
-                m.weight = 0.10;
+                m.weight = 0.05;
             } else if m.src == 25 {
                 m.weight = 0.15;
             }
@@ -2607,72 +2565,302 @@ mod tests {
             }
         }
 
-        let g50 = LeverConfig::from_preset(BuiltinPreset::Gentle50);
-        for id in [25, 67] {
-            let r = g50.channel(id).remap.unwrap();
-            assert!((r.a - 1.225).abs() < 1e-9 && (r.b - (-22.5)).abs() < 1e-9);
-            assert_eq!(g50.eval_channel_curve(id, 100.0), 100);
-            assert!(!g50.is_engine_capped_fm(id, 20.0));
-            assert_eq!(g50.clamp_status_fm(id, 20.0), None);
+        let base = LeverConfig::realism();
+        for id in [21, 25, 33, 67] {
+            let r = base.channel(id).remap.unwrap();
+            assert!((r.a - 1.4).abs() < 1e-9 && (r.b - (-24.2)).abs() < 1e-9);
+            assert_eq!(r.hi, 116);
+            assert_eq!(base.eval_channel_curve(id, 100.0), 116);
         }
 
-        let bal = LeverConfig::balanced();
         let mut custom = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-        custom.set_gap_a(26, 1.5, -60, &bal);
+        custom.set_gap_a(26, 1.5, -60, &base);
         let r26 = custom.channel(26).remap.unwrap();
         assert_eq!(r26, RemapRule { a: 1.5, b: -50.0, lo: -60, hi: 100 });
         assert_eq!(pivot_fm_for(26, 1.5), 20);
 
-        custom.set_gap_a(26, 0.8, -60, &bal);
+        custom.set_gap_a(26, 0.8, -60, &base);
         let r26_comp = custom.channel(26).remap.unwrap();
         assert_eq!(r26_comp, RemapRule { a: 0.8, b: 12.0, lo: -60, hi: 100 });
         assert_eq!(pivot_fm_for(26, 0.8), 12);
 
-        custom.set_gap_a(39, 1.5, 1, &bal);
+        custom.set_gap_a(39, 1.5, 1, &base);
         let r39 = custom.channel(39).remap.unwrap();
         assert_eq!(r39, RemapRule { a: 1.5, b: -30.0, lo: 1, hi: 100 });
 
-        let mut snapped = bal.clone();
+        let mut snapped = base.clone();
         snapped.ensure_channel(22).remap = Some(RemapRule { a: 2.25, b: -75.0, lo: -55, hi: 127 });
         assert_eq!(snapped.validate().warnings.len(), 1);
-        assert!(snapped.is_channel_modified_from(22, &bal));
-        snapped.set_gap_a(22, 1.0, -60, &bal);
+        assert!(snapped.is_channel_modified_from(22, &base));
+        snapped.set_gap_a(22, 1.0, -27, &base);
         assert_eq!(
             snapped.channel(22).remap,
             Some(RemapRule { a: 1.0, b: 0.0, lo: 1, hi: 100 })
         );
         assert!(snapped.validate().warnings.is_empty());
-        snapped.set_gap_a(22, 1.8, -60, &bal);
+        snapped.set_gap_a(22, 1.8, -27, &base);
         assert_eq!(
             snapped.channel(22).remap,
-            Some(RemapRule { a: 1.8, b: -80.0, lo: -60, hi: 100 })
+            Some(RemapRule { a: 1.8, b: -48.4, lo: -27, hi: 100 })
         );
         snapped.ensure_channel(22).remap = Some(RemapRule { a: 2.25, b: -75.0, lo: -55, hi: 127 });
-        snapped.set_gap_a(22, 1.65, -60, &bal);
+        snapped.set_gap_a(22, 1.55, -27, &base);
         assert_eq!(
             snapped.channel(22).remap,
-            Some(RemapRule { a: 1.65, b: -65.0, lo: -60, hi: 100 })
+            Some(RemapRule { a: 1.55, b: -33.275, lo: -27, hi: 100 })
         );
         assert!(snapped.validate().warnings.is_empty());
-        assert!(!snapped.is_channel_modified_from(22, &bal));
+        assert!(!snapped.is_channel_modified_from(22, &base));
 
-        let mut pace_exp = bal.clone();
-        pace_exp.set_gap_a(53, 1.35, -10, &bal);
+        // Snapping headroom-enabled Realism channels (#25 hi=116, #41 hi=105) back to baseline restores exact b
+        snapped.set_gap_a(25, 1.5, -27, &base);
+        snapped.set_gap_a(25, 1.4, -27, &base);
+        assert_eq!(snapped.channel(25).remap, base.channel(25).remap);
+        snapped.set_gap_a(41, 1.3, -27, &base);
+        snapped.set_gap_a(41, 1.2, -27, &base);
+        assert_eq!(snapped.channel(41).remap, base.channel(41).remap);
+
+        let mut pace_exp = base.clone();
+        pace_exp.set_gap_a(53, 1.35, -10, &base);
         assert_eq!(
             pace_exp.channel(53).remap,
-            Some(RemapRule { a: 1.35, b: -35.0, lo: -10, hi: 100 })
+            Some(RemapRule { a: 1.35, b: -22.75, lo: -10, hi: 100 })
         );
-        pace_exp.set_gap_a(53, 0.85, -10, &bal);
+        pace_exp.set_gap_a(53, 0.74, -10, &base);
         assert_eq!(
             pace_exp.channel(53).remap,
-            Some(RemapRule { a: 0.85, b: 9.0, lo: 1, hi: 100 })
+            Some(RemapRule { a: 0.74, b: 16.9, lo: 1, hi: 100 })
         );
-        assert!(!pace_exp.is_channel_modified_from(53, &bal));
+        assert!(!pace_exp.is_channel_modified_from(53, &base));
+    }
+
+    #[test]
+    fn channel_pivot_uses_linear_fixed_point_or_bounds() {
+        let mut cfg = LeverConfig::realism();
+        for (id, fm, raw) in [
+            (38, 12, 60.5), (20, 12, 61.0), (25, 12, 60.5),
+            (41, 12, 58.0), (49, 13, 65.0), (53, 13, 65.0),
+        ] {
+            let (actual_fm, actual_raw) = cfg.channel_pivot(id);
+            assert_eq!(actual_fm, fm, "#{id}");
+            assert!((actual_raw - raw).abs() < 1e-9, "#{id}: {actual_raw}");
+        }
+        assert_eq!(cfg.channel_pivot(26), (12, 60.0));
+        let vanilla_pace = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
+        assert_eq!(vanilla_pace.channel_pivot(53), (12, 60.0));
+        cfg.set_gap_a(26, 1.5, -60, &LeverConfig::realism());
+        assert_eq!(cfg.channel_pivot(26), (20, 100.0));
+        for (a, b) in [(1.0, 0.0), (1.00001, -0.0006), (2.0, -4.9), (2.0, -101.0), (2.0, f64::NAN)] {
+            assert_eq!(RemapRule { a, b, ..Default::default() }.effective_pivot_raw(), None);
+        }
+    }
+
+    #[test]
+    fn realism_set_gap_a_is_continuous_preserves_cap100_and_avoid_floors() {
+        let base = LeverConfig::realism();
+        assert_eq!(base.channels.len(), 20);
+        for (&id, ch) in &base.channels {
+            let r = ch.remap.unwrap();
+            for a in [r.a - 0.01, r.a + 0.01] {
+                let mut cfg = base.clone();
+                cfg.set_gap_a(id, a, r.lo, &base);
+                for fm in 1..=20 {
+                    let x = (fm * 5) as f64;
+                    let delta = cfg.eval_channel_curve(id, x) - base.eval_channel_curve(id, x);
+                    assert!(delta.abs() <= 1, "#{id} at {a} FM {fm}: {delta}");
+                }
+                assert!(cfg.preview_option_c_optimization().is_empty(), "#{id} at {a}");
+            }
+            let mut cfg = base.clone();
+            let pivot = r.effective_pivot_raw().unwrap();
+            for a in [0.99, 1.0, 1.01, r.a] {
+                cfg.set_gap_a(id, a, r.lo, &base);
+                let edited = cfg.channel(id).remap.unwrap();
+                assert_eq!(edited.hi, r.hi, "#{id} at {a}");
+                assert_eq!(edited.b, round3(pivot * (1.0 - a)), "#{id} at {a}");
+            }
+            assert_eq!(cfg, base, "#{id} must snap back exactly");
+        }
+        for id in [21, 25, 33, 67, 41] {
+            let mut cfg = base.clone();
+            let r = base.channel(id).remap.unwrap();
+            assert!(cfg.set_headroom_127(id, false));
+            assert_eq!(cfg.eval_channel_curve(id, 60.0), base.eval_channel_curve(id, 60.0));
+            for a in [r.a - 0.01, r.a] {
+                cfg.set_gap_a(id, a, r.lo, &base);
+                assert_eq!(cfg.channel(id).remap.unwrap().hi, 100);
+            }
+            assert_eq!(cfg.channel(id).remap, Some(RemapRule { hi: 100, ..r }));
+            assert!(cfg.preview_option_c_optimization().is_empty());
+        }
+        let mut count = 0;
+        for id in (MIN_ATTR_ID..=MAX_ATTR_ID).filter(|&id| is_role_avoid_slot(id)) {
+            // Mirror GUI PrecompTier::safe_lo; the GUI also exercises the actual tiers.
+            let safe_lo = match id {
+                16 | 22 | 38 => -60,
+                25 | 67 => -40,
+                35 => -30,
+                52 | 53 => -10,
+                _ => 1,
+            };
+            let mut direct = base.clone();
+            direct.set_gap_a(id, 4.0, safe_lo, &base);
+            let mut via_vanilla = base.clone();
+            via_vanilla.set_gap_a(id, 1.0, safe_lo, &base);
+            via_vanilla.set_gap_a(id, 4.0, safe_lo, &base);
+            let lo = via_vanilla.channel(id).remap.unwrap().lo;
+            assert!(lo >= -27, "#{id}");
+            if base.channel(id).remap.is_some_and(|r| r.lo == -27) {
+                assert_eq!(lo, -27, "#{id} must restore the calibrated floor");
+            }
+            assert_eq!(via_vanilla, direct, "#{id}");
+            count += 1;
+        }
+        assert_eq!(count, 12);
+    }
+
+    fn assert_gap_step_continuous(id: i32, before: &LeverConfig, after: &LeverConfig) {
+        for fm in 1..=20 {
+            let x = (fm * 5) as f64;
+            let delta = after.eval_channel_curve(id, x) - before.eval_channel_curve(id, x);
+            assert!(delta.abs() <= 1, "#{id} FM {fm}: {delta}");
+        }
+    }
+
+    #[test]
+    fn legacy_balanced_and_custom_anchor_20_gap_steps_roundtrip() {
+        let base = LeverConfig::realism();
+        for (id, rule) in [
+            (38, "remap 38 1.65 -65 -60 100"),
+            (25, "remap 25 1.45 -45 -40 100"),
+            (20, "remap 20 1.35 -35 -30 100"),
+            (53, "remap 53 0.85 9 1 100"),
+            (38, "remap 38 1.5 -50 -27 100"),
+        ] {
+            let original = LeverConfig::parse_strict(rule).unwrap();
+            let r = original.channel(id).remap.unwrap();
+            let mut cfg = original.clone();
+            for a in [r.a - 0.01, r.a + 0.01] {
+                cfg.set_gap_a(id, a, r.lo, &base);
+                assert_eq!(cfg.channel(id).remap.unwrap().a, round3(a));
+                assert_gap_step_continuous(id, &original, &cfg);
+                cfg.set_gap_a(id, r.a, r.lo, &base);
+                assert_eq!(cfg, original, "{rule} via {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn set_gap_a_legacy_balanced_crosses_realism_slope_and_back_without_jumps() {
+        let base = LeverConfig::realism();
+        let original = LeverConfig::parse_strict("remap 38 1.65 -65 -60 100").unwrap();
+        let mut cfg = original.clone();
+        for step in (150..165).rev().chain(151..=165) {
+            let before = cfg.clone();
+            cfg.set_gap_a(38, f64::from(step) / 100.0, -60, &base);
+            assert_gap_step_continuous(38, &before, &cfg);
+            if step == 155 {
+                assert_eq!(
+                    cfg.channel(38).remap,
+                    Some(RemapRule { a: 1.55, b: -55.0, lo: -60, hi: 100 })
+                );
+            }
+        }
+        assert_eq!(cfg, original);
+    }
+
+    #[test]
+    fn set_gap_a_custom_pivot_crosses_realism_slope_without_jumps() {
+        let base = LeverConfig::realism();
+        let mut cfg = LeverConfig::parse_strict("remap 38 1.50 -25 -40 100").unwrap();
+        for step in 151..=160 {
+            let before = cfg.clone();
+            let a = f64::from(step) / 100.0;
+            cfg.set_gap_a(38, a, -60, &base);
+            assert_gap_step_continuous(38, &before, &cfg);
+            assert_eq!(
+                cfg.channel(38).remap,
+                Some(RemapRule { a, b: round3(50.0 * (1.0 - a)), lo: -40, hi: 100 })
+            );
+        }
+    }
+
+    #[test]
+    fn set_gap_a_custom_fm12_step_is_not_an_overextended_cap_reset() {
+        let base = LeverConfig::realism();
+        let mut cfg = LeverConfig::parse_strict("remap 38 1.56 -33.6 -40 127").unwrap();
+        let before = cfg.clone();
+        cfg.set_gap_a(38, 1.55, -60, &base);
+        assert_gap_step_continuous(38, &before, &cfg);
+        assert_eq!(
+            cfg.channel(38).remap,
+            Some(RemapRule { a: 1.55, b: -33.0, lo: -40, hi: 127 })
+        );
+    }
+
+    #[test]
+    fn set_gap_a_realism_pivot_snaps_back_exactly() {
+        let base = LeverConfig::realism();
+        let mut cfg = base.clone();
+        cfg.set_gap_a(38, 1.60, -60, &base);
+        assert_eq!(cfg.channel(38).remap.unwrap().a, 1.60);
+        cfg.set_gap_a(38, 1.55, -60, &base);
+        assert_eq!(cfg, base);
+        assert_eq!(
+            cfg.channel(38).remap,
+            Some(RemapRule { a: 1.55, b: -33.275, lo: -27, hi: 100 })
+        );
+    }
+
+    #[test]
+    fn set_gap_a_top_anchor_baseline_does_not_replace_custom_interior_pivot() {
+        let base = LeverConfig::parse_strict("remap 38 1.40 -40 -27 100").unwrap();
+        let mut cfg = LeverConfig::parse_strict("remap 38 1.50 -30 -27 100").unwrap();
+        cfg.set_gap_a(38, 1.40, -60, &base);
+        assert_eq!(
+            cfg.channel(38).remap,
+            Some(RemapRule { a: 1.40, b: -24.0, lo: -27, hi: 100 })
+        );
+    }
+
+    #[test]
+    fn gap_step_after_removing_full_headroom_keeps_fm12_anchor() {
+        let base = LeverConfig::realism();
+        let mut count = 0;
+        for id in (MIN_ATTR_ID..=MAX_ATTR_ID).filter(|&id| supports_headroom_127(id)) {
+            let mut cfg = base.clone();
+            assert!(cfg.set_headroom_127(id, true));
+            cfg.set_gap_a(id, 4.0, -27, &base);
+            assert_eq!(cfg.channel(id).remap.unwrap().hi, 127);
+            assert!(cfg.set_headroom_127(id, false));
+            assert_eq!(cfg.eval_channel_curve(id, 60.0), 60, "#{id}");
+            let capped = cfg.clone();
+            cfg.set_gap_a(id, 3.99, -27, &base);
+            let r = cfg.channel(id).remap.unwrap();
+            assert_eq!((r.a, r.hi), (3.99, 100), "#{id}");
+            assert_eq!(cfg.eval_channel_curve(id, 60.0), 60, "#{id}");
+            assert_gap_step_continuous(id, &capped, &cfg);
+            count += 1;
+        }
+        assert_eq!(count, 10);
+    }
+
+    #[test]
+    fn non_realism_expansion_after_compression_matches_direct_top_anchor() {
+        let base = LeverConfig::realism();
+        let mut cfg = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
+        let mut direct = cfg.clone();
+        cfg.set_gap_a(26, 0.8, -60, &base);
+        assert_eq!(cfg.channel(26).remap.unwrap().b, 12.0);
+        cfg.set_gap_a(26, 4.0, -60, &base);
+        direct.set_gap_a(26, 4.0, -60, &base);
+        assert_eq!(cfg, direct);
+        assert_eq!(cfg.channel(26).remap, Some(RemapRule { a: 4.0, b: -300.0, lo: -60, hi: 100 }));
     }
 
     #[test]
     fn star_flair_directives_roundtrip_validate_and_reject_unsafe_eff_above_100() {
-        let bal = LeverConfig::balanced();
+        let bal = LeverConfig::realism();
         assert!(!bal.star_flair.is_enabled());
         assert!(!bal.serialize().contains("star_flair_"));
 
@@ -2721,7 +2909,7 @@ star_flair_tier 3 170 8200 and 88 85 98 115 PMtt
 
     #[test]
     fn match_scope_directive_roundtrips_and_validates_strictly() {
-        let bal = LeverConfig::balanced();
+        let bal = LeverConfig::realism();
         assert_eq!(bal.scope, MatchScope::All);
         assert!(
             !bal.serialize().lines().any(|l| l.trim() == "scope watched_only" || l.trim() == "scope all"),
@@ -2822,12 +3010,12 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
 
     #[test]
     fn star_flair_is_a_setting_diff_and_survives_a_preset_switch() {
-        let bal = LeverConfig::balanced();
-        let mut star = LeverConfig::balanced();
+        let bal = LeverConfig::realism();
+        let mut star = LeverConfig::realism();
         star.star_flair.mode = StarFlairMode::CommentaryOnly;
         assert_eq!(star.setting_diff_count(&bal), 1);
         assert_eq!(bal.setting_diff_count(&star), 1);
-        let mut tier_only = LeverConfig::balanced();
+        let mut tier_only = LeverConfig::realism();
         tier_only.star_flair.t2.min_ca = 151;
         assert_eq!(tier_only.setting_diff_count(&bal), 1);
         let mut both = star.clone();
@@ -2954,26 +3142,29 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
     }
 
     #[test]
-    fn gentle50_has_zero_avoid_wraparound_and_all_presets_pass_five_lang_hygiene() {
-        let g50 = LeverConfig::from_preset(BuiltinPreset::Gentle50);
-        for (&id, ch) in &g50.channels {
+    fn realism_has_zero_avoid_wraparound_and_all_presets_pass_five_lang_hygiene() {
+        let cfg = LeverConfig::from_preset(BuiltinPreset::Realism);
+        for (&id, ch) in &cfg.channels {
             if let Some(r) = ch.remap {
-                assert!(r.lo >= -27, "Gentle50 #{id} lo={} < -27", r.lo);
+                if is_role_avoid_slot(id) {
+                    assert!(r.lo >= -27, "Realism Avoid slot #{id} lo={} < -27", r.lo);
+                }
             }
         }
-        // FM 1..20 outputs on Gentle50 stay strictly identical to unclipped Tech/VisCom/Mental curves
-        assert_eq!(g50.eval_channel_curve(16, 5.0), -26);
-        assert_eq!(g50.eval_channel_curve(25, 5.0), -16);
-        assert_eq!(g50.eval_channel_curve(32, 5.0), -12);
-        // Raw 1..3 clip cleanly at -27 instead of dropping into <= -28 wraparound
-        assert_eq!(g50.eval_channel_curve(16, 1.0), -27);
+        // Raw 1..4 on Avoid slots clip cleanly at -27 instead of dropping into <= -28 wraparound
+        assert_eq!(cfg.eval_channel_curve(16, 1.0), -27);
+        assert_eq!(cfg.eval_channel_curve(22, 1.0), -27);
+        assert_eq!(cfg.eval_channel_curve(25, 1.0), -23);
+        assert_eq!(cfg.eval_channel_curve(38, 1.0), -27);
+        assert_eq!(cfg.eval_channel_curve(41, 100.0), 105);
+        assert!(eval_flair_inline_cf10(cfg.eval_channel_curve(41, 100.0)).1 > 38);
 
         for lang in Lang::ALL {
-            let rep = g50.validate_lang(lang);
+            let rep = cfg.validate_lang(lang);
             assert!(rep.errors.is_empty());
             assert!(rep.warnings.is_empty());
-            // Only the 1 grouped role-weighted notice; zero Avoid wraparound notice
-            assert_eq!(rep.notices.len(), 1, "Gentle50 notices in {lang:?}: {:?}", rep.notices);
+            // 5 positive headroom/flair notices (#21, #25, #33, #41, #67) + 1 grouped role-weighted notice; zero Avoid wraparound notice
+            assert_eq!(rep.notices.len(), 6, "Realism notices in {lang:?}: {:?}", rep.notices);
         }
 
         let off = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
@@ -3184,38 +3375,46 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
             }
         }
 
-        // Also check Balanced (which triggers >6 grouped role_neg_slots preview) across all 5 langs
-        let bal = LeverConfig::balanced();
+        // Also check Realism (which triggers >6 grouped role_neg_slots preview + 5 headroom/flair notices) across all 5 langs
+        let base = LeverConfig::realism();
         for lang in Lang::ALL {
-            let rep = bal.validate_lang(lang);
+            let rep = base.validate_lang(lang);
             assert!(rep.errors.is_empty() && rep.warnings.is_empty());
-            assert_eq!(rep.notices.len(), 2, "Balanced notices in {lang:?}: {:?}", rep.notices);
+            assert_eq!(rep.notices.len(), 6, "Realism notices in {lang:?}: {:?}", rep.notices);
             for n in &rep.notices {
-                assert_diagnostic_hygiene("balanced_notices", lang, n);
+                assert_diagnostic_hygiene("realism_notices", lang, n);
             }
         }
     }
 
     #[test]
     fn set_headroom_127_and_set_gap_a_guardrails() {
-        let bal = LeverConfig::balanced();
-        let mut cfg = bal.clone();
+        let base = LeverConfig::realism();
+        let mut cfg = base.clone();
 
         for blocked in [15, 22, 38, 39, 40, 49, 53, 55, 59, 62, 63, 65, 66] {
             assert!(!cfg.set_headroom_127(blocked, true), "#{blocked} must reject 127 headroom");
             assert!(!cfg.set_headroom_127(blocked, false), "#{blocked} disable must be no-op");
         }
-        assert!(cfg.has_same_config(&bal));
+        assert!(cfg.has_same_config(&base));
 
-        // Unremapped #41 Flair and #44 Work Rate create clean FM 12=60, FM 20=127, FM 1=-27 curve
+        // Unremapped #44 Work Rate creates clean FM 12=60, FM 20=127, FM 1=-27 curve
+        assert!(cfg.set_headroom_127(44, true));
+        assert!(!cfg.set_headroom_127(44, true), "second enable must be idempotent");
+        let r44 = cfg.channel(44).remap.unwrap();
+        assert_eq!(r44, RemapRule { a: 1.675, b: -40.5, lo: -27, hi: 127 });
+        assert_eq!(cfg.eval_channel_curve(44, 60.0), 60);
+        assert_eq!(cfg.eval_channel_curve(44, 100.0), 127);
+        assert_eq!(cfg.eval_channel_curve(44, 5.0), -27);
+        // Existing #41 Flair (1.2x, hi=105) upgrades cleanly to hi=127 anchored at 60.0
+        assert!(cfg.set_headroom_127(41, true));
+        assert!(!cfg.set_headroom_127(41, true), "second enable must be idempotent");
+        let r41 = cfg.channel(41).remap.unwrap();
+        assert_eq!(r41, RemapRule { a: 1.2, b: -12.0, lo: -27, hi: 127 });
+        assert_eq!(cfg.eval_channel_curve(41, 60.0), 60);
+        assert_eq!(cfg.eval_channel_curve(41, 100.0), 108);
+        assert!(eval_flair_inline_cf10(cfg.eval_channel_curve(41, 100.0)).1 > 38);
         for id in [41, 44] {
-            assert!(cfg.set_headroom_127(id, true));
-            assert!(!cfg.set_headroom_127(id, true), "second enable must be idempotent");
-            let r = cfg.channel(id).remap.unwrap();
-            assert_eq!(r, RemapRule { a: 1.675, b: -40.5, lo: -27, hi: 127 });
-            assert_eq!(cfg.eval_channel_curve(id, 60.0), 60);
-            assert_eq!(cfg.eval_channel_curve(id, 100.0), 127);
-            assert_eq!(cfg.eval_channel_curve(id, 5.0), -27);
             assert!(cfg.validate().warnings.is_empty());
             let mut prev = i32::MIN;
             for fm in 1..=20 {
@@ -3233,18 +3432,18 @@ star_flair_tier 3 170 8200 and 88 85 98 90 PMtt,PMok,PMoo
         // Existing HeadroomRecommended #25 keeps distinct FM 18/19/20 and preserves hi=127 across set_gap_a snap
         assert!(cfg.set_headroom_127(25, true));
         let r25 = cfg.channel(25).remap.unwrap();
-        assert_eq!(r25, RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 });
+        assert_eq!(r25, RemapRule { a: 1.4, b: -24.0, lo: -27, hi: 127 });
         assert_eq!(cfg.eval_channel_curve(25, 60.0), 60);
-        assert_eq!(cfg.eval_channel_curve(25, 90.0), 104);
-        assert_eq!(cfg.eval_channel_curve(25, 95.0), 111);
-        assert_eq!(cfg.eval_channel_curve(25, 100.0), 118);
+        assert_eq!(cfg.eval_channel_curve(25, 90.0), 102);
+        assert_eq!(cfg.eval_channel_curve(25, 95.0), 109);
+        assert_eq!(cfg.eval_channel_curve(25, 100.0), 116);
 
-        // Dragging across baseline slope (1.45) and 1.0 keeps hi=127 intact on #25
-        cfg.set_gap_a(25, 1.55, -40, &bal);
-        assert_eq!(cfg.channel(25).remap, Some(RemapRule { a: 1.55, b: -33.0, lo: -40, hi: 127 }));
-        cfg.set_gap_a(25, 1.45, -40, &bal);
-        assert_eq!(cfg.channel(25).remap, Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 }));
-        cfg.set_gap_a(25, 1.0, -40, &bal);
+        // Dragging across baseline slope (1.4) and 1.0 keeps hi=127 intact on #25
+        cfg.set_gap_a(25, 1.55, -27, &base);
+        assert_eq!(cfg.channel(25).remap, Some(RemapRule { a: 1.55, b: -33.0, lo: -27, hi: 127 }));
+        cfg.set_gap_a(25, 1.4, -27, &base);
+        assert_eq!(cfg.channel(25).remap, Some(RemapRule { a: 1.4, b: -24.0, lo: -27, hi: 127 }));
+        cfg.set_gap_a(25, 1.0, -27, &base);
         assert_eq!(cfg.channel(25).remap, Some(RemapRule { a: 1.0, b: 0.0, lo: 1, hi: 127 }));
 
         // High slope capped at 1.675 on enable so FM 20 = 127 without flat-top
@@ -3567,28 +3766,33 @@ remap 23 1.5 -30.0 100 127
     }
 
     #[test]
-    fn apply_macro_scales_preserves_anchor_12_headroom_when_hi_exceeds_100() {
-        let mut cfg = LeverConfig::balanced();
+    fn apply_macro_scales_preserves_realism_pivots_and_anchor_12_headroom() {
+        let orig = LeverConfig::realism();
+        let mut ident = orig.clone();
+        ident.apply_macro_scales(1.0, 1.0, 1.0);
+        assert!(ident.has_same_config(&orig), "apply_macro_scales(1,1,1) must be exact identity on Realism");
+
+        let mut cfg = LeverConfig::realism();
         assert!(cfg.set_headroom_127(25, true));
         assert_eq!(
             cfg.channel(25).remap,
-            Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 })
+            Some(RemapRule { a: 1.4, b: -24.0, lo: -27, hi: 127 })
         );
         cfg.apply_macro_scales(1.0, 1.0, 1.0);
         assert_eq!(
             cfg.channel(25).remap,
-            Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 })
+            Some(RemapRule { a: 1.4, b: -24.0, lo: -27, hi: 127 })
         );
-        assert_eq!(cfg.eval_channel_curve(25, 100.0), 118);
+        assert_eq!(cfg.eval_channel_curve(25, 100.0), 116);
 
         // Scaling mental axis to 0.5x also keeps Anchor 12 when hi=127
         cfg.apply_macro_scales(1.0, 0.5, 1.0);
         assert_eq!(
             cfg.channel(25).remap,
-            Some(RemapRule { a: 1.225, b: -13.5, lo: -40, hi: 127 })
+            Some(RemapRule { a: 1.2, b: -12.0, lo: -27, hi: 127 })
         );
         assert_eq!(cfg.eval_channel_curve(25, 60.0), 60);
-        assert_eq!(cfg.eval_channel_curve(25, 100.0), 109);
+        assert_eq!(cfg.eval_channel_curve(25, 100.0), 108);
     }
 
     #[test]
@@ -3613,99 +3817,63 @@ remap 23 1.5 -30.0 100 127
         assert_eq!(star_only.active_channel_count(), 0);
         assert_eq!(star_only.star_flair.mode, StarFlairMode::BeyondCap);
 
-        // 2. Balanced: upgrades all 10 eligible slots (#41 + 9 Headroom) to hi=127, keeps negative floors
-        let orig_bal = LeverConfig::balanced();
-        let mut bal = orig_bal.clone();
-        let bal_preview = bal.preview_option_c_optimization();
-        let bal_applied = bal.apply_option_c_recommended();
-        assert_eq!(bal_preview, bal_applied);
-        assert_eq!(
-            bal_applied,
-            OptionCOptimizeReport {
-                upgraded_to_127: 10,
-                capped_to_100: 0,
-                normalized_mixes: 0,
-            }
-        );
-        assert_eq!(bal_applied.total(), 10);
-        assert!(!bal_applied.is_empty());
-
-        // Verify all 10 eligible slots are hi=127 with effective FM 20 outputs
-        for id in [20, 21, 25, 32, 33, 35, 41, 44, 67, 68] {
-            let r = bal.channel(id).remap.expect("eligible 127 channel must have remap");
-            assert_eq!(r.hi, 127, "#{id} hi != 127");
-            let fm20 = bal.eval_channel_curve(id, 100.0);
-            if id == 41 {
-                assert_eq!(fm20, 127);
-                assert!(eval_flair_inline_cf10(fm20).1 > 38);
-            } else {
-                assert!(fm20 > ENGINE_MAX_RAW, "Headroom #{id} FM 20={fm20} <= 100");
-            }
+        // 2. Realism is already calibrated, including its defensive caps and absent #44.
+        let orig_base = LeverConfig::realism();
+        let mut cfg = orig_base.clone();
+        assert_eq!(cfg.preview_option_c_optimization(), OptionCOptimizeReport::default());
+        assert_eq!(cfg.apply_option_c_recommended(), OptionCOptimizeReport::default());
+        assert_eq!(cfg, orig_base);
+        for id in [21, 25, 33, 41, 67] {
+            assert_eq!(cfg.channel(id).remap.unwrap().hi, if id == 41 { 105 } else { 116 });
+            assert!(headroom_127_is_effective(id, cfg.eval_channel_curve(id, 100.0)));
         }
-        assert_eq!(bal.channel(25).remap, Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 }));
-        assert_eq!(bal.channel(67).remap, Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 }));
-        assert_eq!(bal.channel(20).remap, Some(RemapRule { a: 1.35, b: -21.0, lo: -30, hi: 127 }));
-        assert_eq!(bal.channel(41).remap, Some(DEFAULT_HEADROOM_RULE));
-        assert_eq!(bal.channel(44).remap, Some(DEFAULT_HEADROOM_RULE));
+        for id in [20, 32, 35, 68] {
+            assert_eq!(cfg.channel(id).remap.unwrap().hi, 100);
+        }
+        assert_eq!(cfg.channel(44).remap, None);
 
         // Negative floors on normal remapped channels preserved (no forced lo >= 1)
-        assert_eq!(bal.channel(16).remap.unwrap().lo, -60);
-        assert_eq!(bal.channel(22).remap.unwrap().lo, -60);
-        assert_eq!(bal.channel(25).remap.unwrap().lo, -40);
-        assert_eq!(bal.channel(32).remap.unwrap().lo, -30);
-        assert_eq!(bal.channel(41).remap.unwrap().lo, -27);
-        assert_eq!(bal.channel(44).remap.unwrap().lo, -27);
+        assert_eq!(cfg.channel(16).remap.unwrap().lo, -27);
+        assert_eq!(cfg.channel(22).remap.unwrap().lo, -27);
+        assert_eq!(cfg.channel(25).remap.unwrap().lo, -27);
+        assert_eq!(cfg.channel(32).remap.unwrap().lo, -40);
+        assert_eq!(cfg.channel(41).remap.unwrap().lo, -27);
 
-        // Mixes preserved verbatim and all 54 channels strictly monotonic
-        for (&id, orig_ch) in &orig_bal.channels {
-            assert_eq!(bal.channel(id).mixes, orig_ch.mixes);
+        // Mixes preserved verbatim and all 54 channels non-decreasing
+        for (&id, orig_ch) in &orig_base.channels {
+            assert_eq!(cfg.channel(id).mixes, orig_ch.mixes);
         }
         for id in MIN_ATTR_ID..=MAX_ATTR_ID {
             let mut prev = i32::MIN;
             for fm in 1..=20 {
-                let v = bal.eval_channel_curve(id, (fm * 5) as f64);
-                assert!(v > prev, "Balanced Option C #{id} not monotonic at FM {fm}: {prev} -> {v}");
+                let v = cfg.eval_channel_curve(id, (fm * 5) as f64);
+                assert!(v >= prev, "Realism Option C #{id} decreased at FM {fm}: {prev} -> {v}");
                 prev = v;
             }
         }
 
         // Strict idempotency & zero warnings/errors in all 5 languages
-        assert!(bal.preview_option_c_optimization().is_empty());
-        assert_eq!(bal.apply_option_c_recommended(), OptionCOptimizeReport::default());
-        assert!(bal.preview_option_c_optimization().is_empty());
+        assert!(cfg.preview_option_c_optimization().is_empty());
+        assert_eq!(cfg.apply_option_c_recommended(), OptionCOptimizeReport::default());
+        assert!(cfg.preview_option_c_optimization().is_empty());
         for lang in Lang::ALL {
-            let rep = bal.validate_lang(lang);
-            assert!(rep.errors.is_empty(), "Balanced Option C {lang:?} errors: {:?}", rep.errors);
-            assert!(rep.warnings.is_empty(), "Balanced Option C {lang:?} warnings: {:?}", rep.warnings);
+            let rep = cfg.validate_lang(lang);
+            assert!(rep.errors.is_empty(), "Realism Option C {lang:?} errors: {:?}", rep.errors);
+            assert!(rep.warnings.is_empty(), "Realism Option C {lang:?} warnings: {:?}", rep.warnings);
             for n in &rep.notices {
-                assert_diagnostic_hygiene("balanced_option_c", lang, n);
+                assert_diagnostic_hygiene("realism_option_c", lang, n);
             }
         }
 
-        // 3. Gentle50 & VanillaPace also upgrade all 10 eligible slots cleanly and idempotently
-        for preset in [BuiltinPreset::Gentle50, BuiltinPreset::VanillaPace] {
-            let mut cfg = LeverConfig::from_preset(preset);
-            let prev = cfg.preview_option_c_optimization();
-            let app = cfg.apply_option_c_recommended();
-            assert_eq!(prev, app);
-            assert_eq!(
-                app,
-                OptionCOptimizeReport {
-                    upgraded_to_127: 10,
-                    capped_to_100: 0,
-                    normalized_mixes: 0,
-                }
-            );
-            assert!(cfg.preview_option_c_optimization().is_empty());
-            assert!(cfg.apply_option_c_recommended().is_empty());
-            for id in [20, 21, 25, 32, 33, 35, 41, 44, 67, 68] {
-                assert_eq!(cfg.channel(id).remap.unwrap().hi, 127);
-                assert!(headroom_127_is_effective(id, cfg.eval_channel_curve(id, 100.0)));
-            }
-            for lang in Lang::ALL {
-                let rep = cfg.validate_lang(lang);
-                assert!(rep.errors.is_empty() && rep.warnings.is_empty());
-            }
+        // 3. VanillaPace also stays unchanged.
+        let pace = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
+        let mut cfg = pace.clone();
+        assert_eq!(cfg.preview_option_c_optimization(), OptionCOptimizeReport::default());
+        assert_eq!(cfg.apply_option_c_recommended(), OptionCOptimizeReport::default());
+        assert_eq!(cfg, pace);
+        for lang in Lang::ALL {
+            let rep = cfg.validate_lang(lang);
+            assert!(rep.errors.is_empty() && rep.warnings.is_empty());
         }
     }
 
@@ -3790,12 +3958,12 @@ star_flair_mode beyond_cap
         assert_eq!(
             applied,
             OptionCOptimizeReport {
-                upgraded_to_127: 2,  // #41 + #44 added at hi=127
+                upgraded_to_127: 0,  // #41 and #44 remain absent
                 capped_to_100: 9,    // 9 FlatTop Tech channels adapted to monotonic hi=100
                 normalized_mixes: 2, // #32 and #17 normalized 1.001 -> 1.000
             }
         );
-        assert_eq!(applied.total(), 13);
+        assert_eq!(applied.total(), 11);
 
         // Preserves scope, star_flair, and all 41 mixes (normalized to exact 1.000)
         assert_eq!(cfg.scope, orig.scope);
@@ -3823,11 +3991,8 @@ star_flair_mode beyond_cap
             );
         }
 
-        // Adds #41 Flair and #44 Work Rate at clean safe hi=127
-        assert_eq!(cfg.channel(41).remap, Some(DEFAULT_HEADROOM_RULE));
-        assert_eq!(cfg.channel(44).remap, Some(DEFAULT_HEADROOM_RULE));
-        assert!(eval_flair_inline_cf10(cfg.eval_channel_curve(41, 100.0)).1 > 38);
-        assert_eq!(cfg.eval_channel_curve(44, 100.0), 127);
+        assert_eq!(cfg.channel(41).remap, None);
+        assert_eq!(cfg.channel(44).remap, None);
 
         // Caps 9 FlatTop Tech channels to monotonic hi=100 while preserving negative floors
         for tech_id in [15, 16, 17, 18, 19, 22, 24, 37, 38] {
@@ -3853,13 +4018,13 @@ star_flair_mode beyond_cap
             assert!(rep.errors.is_empty(), "RealFootball Option C {lang:?} errors: {:?}", rep.errors);
             assert!(rep.warnings.is_empty(), "RealFootball Option C {lang:?} warnings: {:?}", rep.warnings);
             assert_eq!(rep.total_mix_lines, 41);
-            assert_eq!(rep.total_remap_lines, 22);
+            assert_eq!(rep.total_remap_lines, 20);
         }
     }
 
     #[test]
     fn option_c_recommended_edge_cases_deadband_mix_order_hazards_and_idempotency() {
-        // 1. #41 deadband (a=1.03 -> fm20=101, eff=38) at both hi=127 and hi=100, tiny-slope Headroom,
+        // 1. #41 deadband (a=1.03 -> fm20=101, eff=38), intentional standard caps,
         //    flat/nerf hi=127, and hand-edited hi=127 with un-reanchored FM 20 pivot
         let mut edge = LeverConfig::parse_strict(
             "\
@@ -3876,13 +4041,14 @@ remap 55 1.4 -24.0 1 115
 ",
         )
         .unwrap();
+        let original = edge.clone();
         let prev = edge.preview_option_c_optimization();
         let app = edge.apply_option_c_recommended();
         assert_eq!(prev, app);
         assert_eq!(
             app,
             OptionCOptimizeReport {
-                upgraded_to_127: 10,
+                upgraded_to_127: 4,
                 capped_to_100: 4,
                 normalized_mixes: 0,
             }
@@ -3896,14 +4062,12 @@ remap 55 1.4 -24.0 1 115
             Some(RemapRule { a: 1.45, b: -27.0, lo: -40, hi: 127 })
         );
         assert_eq!(edge.eval_channel_curve(25, 100.0), 118);
-        // #20/#21/#32/#33 ineffective curves bumped to > 100 while preserving #32's lo=-30
+        // Repair only the two ineffective over-100 rules, not the standard caps.
         assert_eq!(edge.channel(20).remap, Some(DEFAULT_HEADROOM_RULE));
         assert_eq!(edge.channel(21).remap, Some(DEFAULT_HEADROOM_RULE));
-        assert_eq!(
-            edge.channel(32).remap,
-            Some(RemapRule { lo: -30, ..DEFAULT_HEADROOM_RULE })
-        );
-        assert_eq!(edge.channel(33).remap, Some(DEFAULT_HEADROOM_RULE));
+        for id in [32, 33] {
+            assert_eq!(edge.channel(id), original.channel(id));
+        }
         // Second call strictly 0 and zero warnings/errors
         assert!(edge.preview_option_c_optimization().is_empty());
         assert!(edge.apply_option_c_recommended().is_empty());
@@ -3912,15 +4076,23 @@ remap 55 1.4 -24.0 1 115
             assert!(rep.errors.is_empty() && rep.warnings.is_empty(), "{lang:?}: {:?} {:?}", rep.errors, rep.warnings);
         }
 
-        // 2. #41 deadband at hi=100 (`remap 41 1.03 -3.0 -27 100`) upgrades cleanly in 1 pass
-        let mut deadband_100 = LeverConfig::parse_strict("remap 41 1.03 -3.0 -27 100\n").unwrap();
-        let p = deadband_100.preview_option_c_optimization();
-        let a = deadband_100.apply_option_c_recommended();
+        // 2. Intermediate cap with ineffective #41 headroom upgrades in one pass.
+        let mut deadband = LeverConfig::parse_strict("remap 41 1.03 -3.0 -27 110\n").unwrap();
+        let p = deadband.preview_option_c_optimization();
+        let a = deadband.apply_option_c_recommended();
         assert_eq!(p, a);
-        assert_eq!(a.upgraded_to_127, 10);
-        assert_eq!(deadband_100.channel(41).remap, Some(DEFAULT_HEADROOM_RULE));
-        assert!(deadband_100.preview_option_c_optimization().is_empty());
-        assert!(deadband_100.apply_option_c_recommended().is_empty());
+        assert_eq!(a.upgraded_to_127, 1);
+        assert_eq!(deadband.channel(41).remap, Some(DEFAULT_HEADROOM_RULE));
+        assert!(deadband.preview_option_c_optimization().is_empty());
+        assert!(deadband.apply_option_c_recommended().is_empty());
+
+        // Strict parsing rejects >127, but a programmatically edited cap still needs repair.
+        let mut over = LeverConfig::realism();
+        over.ensure_channel(25).remap.as_mut().unwrap().hi = 128;
+        assert!(over.eval_channel_curve(25, 100.0) > 100);
+        assert_eq!(over.apply_option_c_recommended().upgraded_to_127, 1);
+        assert_eq!(over.channel(25).remap.unwrap().hi, 127);
+        assert!(over.apply_option_c_recommended().is_empty());
 
         // 3. Mix-before-headroom ordering invariant:
         //    #25 has mix 1.5 + flat remap (pre-norm fm20=127, post-norm fm20=100) -> must normalize AND upgrade in pass 1
@@ -3940,7 +4112,7 @@ remap 41 1.675 -40.5 -27 127
         assert_eq!(
             mo_app,
             OptionCOptimizeReport {
-                upgraded_to_127: 9, // all 10 except #41 which is already effective after mix norm
+                upgraded_to_127: 1, // only #25; #41 is effective after normalization
                 capped_to_100: 0,
                 normalized_mixes: 2,
             }
@@ -3951,13 +4123,12 @@ remap 41 1.675 -40.5 -27 127
         assert!(mix_order.apply_option_c_recommended().is_empty());
 
         // 4. Unnormalizable all-zero mix skips 127-upgrade, preserves output, and keeps strict idempotency
-        let mut zero_mix = LeverConfig::parse_strict("mix 41 41 0.0\n").unwrap();
+        let mut zero_mix = LeverConfig::parse_strict("mix 41 41 0.0\nremap 41 1.0 0.0 1 120\n").unwrap();
         let zm_prev = zero_mix.preview_option_c_optimization();
         let zm_app = zero_mix.apply_option_c_recommended();
         assert_eq!(zm_prev, zm_app);
-        assert_eq!(zm_app.upgraded_to_127, 9);
-        assert_eq!(zm_app.normalized_mixes, 0);
-        assert_eq!(zero_mix.channel(41).remap, None);
+        assert_eq!(zm_app, OptionCOptimizeReport::default());
+        assert_eq!(zero_mix.channel(41).remap, Some(RemapRule { hi: 120, ..Default::default() }));
         assert_eq!(zero_mix.eval_channel_curve(41, 100.0), 1);
         assert!(zero_mix.preview_option_c_optimization().is_empty());
         assert!(zero_mix.apply_option_c_recommended().is_empty());
@@ -3966,7 +4137,7 @@ remap 41 1.675 -40.5 -27 127
         let zm25_prev = zero_mix_25.preview_option_c_optimization();
         let zm25_app = zero_mix_25.apply_option_c_recommended();
         assert_eq!(zm25_prev, zm25_app);
-        assert_eq!(zm25_app.upgraded_to_127, 9);
+        assert_eq!(zm25_app.upgraded_to_127, 0);
         assert_eq!(zm25_app.capped_to_100, 0);
         assert_eq!(zm25_app.normalized_mixes, 0);
         assert_eq!(

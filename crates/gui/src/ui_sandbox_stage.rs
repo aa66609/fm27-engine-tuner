@@ -382,7 +382,7 @@ mod tests {
     fn resolved_runtime_pod_view_stays_continuous_and_respects_overlay_toggle() {
         let mut desk = SandboxDesk::default();
         let eng = SandboxEngine::from_catalog(None);
-        let tuned = LeverConfig::from_preset(BuiltinPreset::Balanced);
+        let tuned = LeverConfig::from_preset(BuiltinPreset::Realism);
         let patch = SianimPatchConfig::default();
         let req = DuelRequest {
             profile: &desk.player.profile, scenario: &desk.scenario.config, tuned_levers: &tuned,

@@ -23,7 +23,7 @@ fn check_clip_hunt(engine: &SandboxEngine, id: u32, action: u32) {
     scenario.ball_height_m = hint.ball_height_m.into();
     let req = DuelRequest {
         profile: &player_preset_by_id("superstar", Lang::En).profile, scenario: &scenario,
-        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
         hero_target: &Default::default(), patch_cfg: &patch, is_watched_match: true, lang: Lang::En,
     };
     assert!(engine.is_clip_hunt_eligible(&req, None, PodVariant::Tuned, id));
@@ -63,7 +63,7 @@ fn check_special_hunt(
     };
     let req = DuelRequest {
         profile: &vanilla, scenario: &scenario_preset_by_id(preset, Lang::En).scenario,
-        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
         hero_target: &Default::default(), patch_cfg: &SianimPatchConfig { enabled_hidden_ids: vec![5253], ..Default::default() },
         is_watched_match: true, lang: Lang::En,
     };
@@ -95,7 +95,7 @@ fn check_scenario_hunts(engine: &SandboxEngine) {
     let req = DuelRequest {
         profile: &player_preset_by_id("superstar", Lang::En).profile,
         scenario: &scenario_preset_by_id("1v1_front", Lang::En).scenario,
-        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Balanced), tuned_hero: None,
+        tuned_levers: &LeverConfig::from_preset(BuiltinPreset::Realism), tuned_hero: None,
         hero_target: &Default::default(), patch_cfg: &Default::default(), is_watched_match: true, lang: Lang::En,
     };
     for side in [Vanilla, Tuned] {
@@ -266,7 +266,7 @@ fn showman_target() -> SandboxHeroEvalTarget {
 fn live_config_what_if_and_star_flair_resolution_work_end_to_end() {
     let profile = player_preset_by_id("superstar", Lang::En).profile;
     let van_levers = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-    let mut tun_levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut tun_levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     tun_levers.star_flair.mode = StarFlairMode::BeyondCap;
     let no_hero = SandboxHeroEvalTarget::default();
     let van = resolve_player_state(&PlayerEvalInput { profile: &profile, levers: &van_levers, hero: None, hero_target: &no_hero, is_watched_match: true });
@@ -292,7 +292,7 @@ fn synthetic_engine_runs_monte_carlo_divergence_and_reel_cleanly() {
     assert!(engine.is_synthetic_fallback());
     let profile = player_preset_by_id("superstar", Lang::ZhTw).profile;
     let scenario = scenario_preset_by_id("1v1_front", Lang::ZhTw).scenario;
-    let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     levers.star_flair.mode = StarFlairMode::BeyondCap;
     let hero = HeroConfig { mode: HeroMode::On, ..HeroConfig::default() };
     let hero_target = showman_target();
@@ -362,7 +362,7 @@ fn live_readonly_sianim_engine_indexes_and_runs_10k_simulation() {
     check_pool_shares(&engine, Some(&cat));
     let profile = player_preset_by_id("superstar", Lang::ZhTw).profile;
     let scenario = scenario_preset_by_id("1v1_front", Lang::ZhTw).scenario;
-    let mut levers = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let mut levers = LeverConfig::from_preset(BuiltinPreset::Realism);
     levers.star_flair.mode = StarFlairMode::BeyondCap;
     let hero = HeroConfig { mode: HeroMode::On, ..HeroConfig::default() };
     let hero_target = showman_target();
@@ -1132,7 +1132,7 @@ fn f2_both_skipped_action1_bounds_preserve_mc_and_paired_seed_parity() {
     let avg = player_preset_by_id("avg", Lang::En).profile;
     let sup = player_preset_by_id("superstar", Lang::En).profile;
     let van_lev = LeverConfig::from_preset(BuiltinPreset::VanillaOff);
-    let bal_lev = LeverConfig::from_preset(BuiltinPreset::Balanced);
+    let bal_lev = LeverConfig::from_preset(BuiltinPreset::Realism);
     let van_p = resolve_player_state(&PlayerEvalInput {
         profile: &avg, levers: &van_lev, hero: None,
         hero_target: &SandboxHeroEvalTarget::default(), is_watched_match: true,

@@ -1,6 +1,6 @@
 [package]
 name = "fm27-sandbox"
-version = "2.3.2"
+version = "2.3.3"
 edition = "2024"
 description = "Pure-Rust FM27 27.2.0 sianim parser, 86-bone IK pose solver, 1vN divergence simulator, and safe patch engine"
 

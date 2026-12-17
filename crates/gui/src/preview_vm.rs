@@ -336,7 +336,7 @@ mod tests {
     fn inactive_clutch_or_rare_boost_never_implies_an_extra_rate() {
         let mut input = sample(SampleId::Regular);
         input.uid = Some(1234);
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         let mut hero = heroes();
         hero.players[0].zone_mask_override = Some(0);
         let plain = compare(&input, &cfg, Some(&hero), false);
@@ -371,7 +371,7 @@ mod tests {
         let mut input = sample(SampleId::TwoStar);
         input.match_kind = PreviewMatchKind::NotWatched;
         input.ppm_mask = PlayerTrait::TriesTricks.bit();
-        let mut cfg = LeverConfig::balanced();
+        let mut cfg = LeverConfig::realism();
         cfg.scope = MatchScope::WatchedOnly;
         cfg.star_flair.mode = StarFlairMode::BeyondCap;
         let result = compare(&input, &cfg, None, false);
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn paused_precedes_rejection_and_rejected_blocks_keep_slot_details() {
         let mut input = sample(SampleId::Regular);
-        let cfg = LeverConfig::balanced();
+        let cfg = LeverConfig::realism();
         input.raw_attrs = [0; 69];
         assert_eq!(compare(&input, &cfg, None, true), CompareResult::Paused);
         assert_eq!(compare(&input, &cfg, None, true).clutch_rare_rate(), None);

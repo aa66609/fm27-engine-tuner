@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn what_if_write_back_plan_preserves_ineligible_hero_and_sequences_mode_plus_preset() {
         let mut ov = SandboxWhatIfOverrides {
-            curve_preset: Some(BuiltinPreset::Gentle50),
+            curve_preset: Some(BuiltinPreset::VanillaPace),
             hero_mode: Some(HeroMode::On),
             hero_preset: Some(HeroPresetKind::Overload),
             hero_zone_preview: Some(true),
@@ -786,7 +786,7 @@ mod tests {
         let mut target = SandboxHeroEvalTarget { selected_uid: Some(77), ..Default::default() };
         let (applied, plan) = plan_what_if_write_back(&mut ov, &mut target, false, None);
         assert!(plan.hero_skipped && plan.mutates_levers && target.zone_preview_active);
-        assert_eq!(applied.curve_preset, Some(BuiltinPreset::Gentle50));
+        assert_eq!(applied.curve_preset, Some(BuiltinPreset::VanillaPace));
         assert_eq!(ov.hero_mode, Some(HeroMode::On));
         assert_eq!(ov.hero_preset, Some(HeroPresetKind::Overload));
 
@@ -809,20 +809,20 @@ mod tests {
     #[test]
     fn sync_workbench_identity_after_what_if_resyncs_presets_profiles_and_star_drafts() {
         use crate::star_desk::{CellRef, CellTier, StarDesk, StarField};
-        let mut config = LeverConfig::from_preset(BuiltinPreset::Gentle50);
-        let mut baseline = LeverConfig::from_preset(BuiltinPreset::Balanced);
-        let mut active_preset = Some(BuiltinPreset::Balanced);
-        let mut baseline_preset = Some(BuiltinPreset::Balanced);
+        let mut config = LeverConfig::from_preset(BuiltinPreset::VanillaPace);
+        let mut baseline = LeverConfig::from_preset(BuiltinPreset::Realism);
+        let mut active_preset = Some(BuiltinPreset::Realism);
+        let mut baseline_preset = Some(BuiltinPreset::Realism);
         let mut prof_id = Some("p1".to_owned());
         let mut prof_name = Some("Custom".to_owned());
         let mut star = StarDesk::default();
-        let ov1 = SandboxWhatIfOverrides { curve_preset: Some(BuiltinPreset::Gentle50), ..Default::default() };
+        let ov1 = SandboxWhatIfOverrides { curve_preset: Some(BuiltinPreset::VanillaPace), ..Default::default() };
         sync_workbench_identity_after_what_if(
             &ov1, &config, &mut baseline, &mut active_preset, &mut baseline_preset, &mut prof_id, &mut prof_name, &mut star,
         );
-        assert_eq!(active_preset, Some(BuiltinPreset::Gentle50));
-        assert_eq!(baseline_preset, Some(BuiltinPreset::Gentle50));
-        assert_eq!(baseline.serialize(), LeverConfig::from_preset(BuiltinPreset::Gentle50).serialize());
+        assert_eq!(active_preset, Some(BuiltinPreset::VanillaPace));
+        assert_eq!(baseline_preset, Some(BuiltinPreset::VanillaPace));
+        assert_eq!(baseline.serialize(), LeverConfig::from_preset(BuiltinPreset::VanillaPace).serialize());
         assert!(prof_id.is_none() && prof_name.is_none());
 
         config = LeverConfig::from_preset(BuiltinPreset::VanillaOff);

@@ -423,8 +423,8 @@ mod tests {
         player(raw, 182, 190, 8800)
     }
 
-    fn balanced_with_star(mode: StarFlairMode) -> LeverConfig {
-        let mut levers = LeverConfig::balanced();
+    fn realism_with_star(mode: StarFlairMode) -> LeverConfig {
+        let mut levers = LeverConfig::realism();
         levers.star_flair = StarFlairConfig::with_mode(mode);
         levers
     }
@@ -438,24 +438,24 @@ mod tests {
     }
 
     #[test]
-    fn balanced_default_golden_vector_for_an_ordinary_player() {
+    fn realism_default_golden_vector_for_an_ordinary_player() {
         let mut raw = outfield_block(60);
         raw[22] = 80;
         let p = player(raw, 110, 120, 4500);
-        let out = preview_player(&p, &LeverConfig::balanced(), None).expect("valid block");
+        let out = preview_player(&p, &LeverConfig::realism(), None).expect("valid block");
 
         assert_eq!(out.slots[0], SlotPreview { before: 1, after: 1 });
         assert_eq!(out.slots[12], SlotPreview { before: 20, after: 20 });
-        assert_eq!(out.slots[22], SlotPreview { before: 80, after: 59 });
-        assert_eq!(out.slots[22].delta(), -21);
-        assert_eq!(out.slots[25], SlotPreview { before: 60, after: 51 });
-        assert_eq!(out.slots[25].delta(), -9);
-        assert_eq!(out.slots[38], SlotPreview { before: 60, after: 34 });
-        assert_eq!(out.slots[38].delta(), -26);
+        assert_eq!(out.slots[22], SlotPreview { before: 80, after: 85 });
+        assert_eq!(out.slots[22].delta(), 5);
+        assert_eq!(out.slots[25], SlotPreview { before: 60, after: 64 });
+        assert_eq!(out.slots[25].delta(), 4);
+        assert_eq!(out.slots[38], SlotPreview { before: 60, after: 60 });
+        assert_eq!(out.slots[38].delta(), 0);
         assert_eq!(out.slots[41], SlotPreview { before: 60, after: 60 });
         assert_eq!(out.slots[43], SlotPreview { before: 60, after: 60 });
-        assert_eq!(out.slots[49], SlotPreview { before: 60, after: 60 });
-        assert_eq!(out.slots[49].delta(), 0);
+        assert_eq!(out.slots[49], SlotPreview { before: 60, after: 61 });
+        assert_eq!(out.slots[49].delta(), 1);
 
         assert_eq!(out.prematch, Err(StarSkip::ModeDisabled));
         assert_eq!(out.live, Err(LiveFlairSkip::Star(StarSkip::ModeDisabled)));
@@ -470,9 +470,9 @@ mod tests {
         }
         let players = [outfield_block(60), outfield_block(100), outfield_block(5), ramp];
         let configs = [
-            LeverConfig::balanced(),
-            LeverConfig::from_preset(BuiltinPreset::Gentle50),
-            balanced_with_star(StarFlairMode::BeyondCap),
+            LeverConfig::realism(),
+            LeverConfig::from_preset(BuiltinPreset::VanillaPace),
+            realism_with_star(StarFlairMode::BeyondCap),
             LeverConfig::parse("remap 41 1.0 -122.0 -128 100\nremap 39 1.3 0.0 1 127\n"),
         ];
         for levers in &configs {
@@ -487,23 +487,23 @@ mod tests {
                 }
             }
         }
-        let moved = preview_player(&player(players[0], 150, 160, 7000), &configs[0], None).unwrap();
-        assert_eq!(moved.slots[38].after, 34);
+        let moved = preview_player(&player(players[2], 150, 160, 7000), &configs[0], None).unwrap();
+        assert_eq!(moved.slots[38].after, -26);
     }
 
     #[test]
     fn superstar_golden_vector_chains_levers_prematch_and_live() {
         let mut p = superstar();
         p.ppm_mask = PPM_BIT_PMOO;
-        let out = preview_player(&p, &balanced_with_star(StarFlairMode::BeyondCap), None)
+        let out = preview_player(&p, &realism_with_star(StarFlairMode::BeyondCap), None)
             .expect("valid block");
 
-        assert_eq!(out.slots[38], SlotPreview { before: 91, after: 85 });
-        assert_eq!(out.slots[41], SlotPreview { before: 92, after: 92 });
+        assert_eq!(out.slots[38], SlotPreview { before: 91, after: 100 });
+        assert_eq!(out.slots[41], SlotPreview { before: 92, after: 99 });
 
         let a = out.prematch.expect("T3 superstar");
         assert_eq!(a.tier, StarTier::T3);
-        assert_eq!((a.flair_before, a.flair_after), (92, 98));
+        assert_eq!((a.flair_before, a.flair_after), (99, 99));
         assert_eq!(a.ppm_before, PPM_BIT_PMOO);
         assert_eq!(a.ppm_after, PPM_BIT_PMOO | PPM_BIT_PMTT | PPM_BIT_PMOK);
         assert_eq!(a.ppm_granted(), PPM_BIT_PMTT | PPM_BIT_PMOK);
@@ -517,7 +517,7 @@ mod tests {
             })
         );
 
-        let prematch_only = preview_player(&p, &balanced_with_star(StarFlairMode::VanillaCap), None).unwrap();
+        let prematch_only = preview_player(&p, &realism_with_star(StarFlairMode::VanillaCap), None).unwrap();
         assert_eq!(prematch_only.prematch, Ok(a));
         assert_eq!(prematch_only.live, Err(LiveFlairSkip::Star(StarSkip::ModeDisabled)));
     }
@@ -544,14 +544,14 @@ mod tests {
 
     #[test]
     fn live_tier_is_selected_independently_of_prematch() {
-        let levers = balanced_with_star(StarFlairMode::PressingOnly);
+        let levers = realism_with_star(StarFlairMode::PressingOnly);
 
         let mut raw = outfield_block(60);
         raw[STAR_ATTR_IDX_FLAIR] = 84;
         raw[STAR_ATTR_IDX_TECHNIQUE] = 82;
         let out = preview_player(&player(raw, 162, 175, 7600), &levers, None).unwrap();
         let a = out.prematch.expect("T2");
-        assert_eq!((a.tier, a.flair_after), (StarTier::T2, 88));
+        assert_eq!((a.tier, a.flair_after), (StarTier::T2, 89));
         assert_eq!(a.ppm_granted(), PPM_BIT_PMTT | PPM_BIT_PMOO);
         assert_eq!(out.live.map(|b| (b.tier, b.eff_flair_target)), Ok((StarTier::T2, 65)));
 
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn prematch_grants_only_allowed_bits_the_player_lacks() {
-        let mut levers = balanced_with_star(StarFlairMode::VanillaCap);
+        let mut levers = realism_with_star(StarFlairMode::VanillaCap);
         levers.star_flair.t3.ppm_mask = PPM_BIT_PMTT | PPM_BIT_PMRO | (1 << 3);
         let mut p = superstar();
         p.ppm_mask = PPM_BIT_PMTT | (1 << 60);
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn goalkeeper_and_insane_ability_report_the_reason_instead_of_defaults() {
-        let levers = balanced_with_star(StarFlairMode::BeyondCap);
+        let levers = realism_with_star(StarFlairMode::BeyondCap);
         let star = superstar();
         let ok = preview_player(&star, &levers, None).unwrap();
         assert_eq!(ok.prematch.map(|a| a.tier), Ok(StarTier::T3));
@@ -592,7 +592,7 @@ mod tests {
         let out = preview_player(&gk, &levers, None).unwrap();
         assert_eq!(out.prematch, Err(StarSkip::Goalkeeper));
         assert_eq!(out.live, Err(LiveFlairSkip::Star(StarSkip::Goalkeeper)));
-        assert_eq!(out.slots[38], SlotPreview { before: 91, after: 85 });
+        assert_eq!(out.slots[38], SlotPreview { before: 91, after: 100 });
 
         for (ca, pa, rep) in [(191, 190, 8800), (182, 201, 8800), (182, 190, 10_001), (0, 190, 8800)] {
             let mut bad = star.clone();
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn blocks_the_hook_refuses_are_rejected_as_a_whole() {
-        let levers = balanced_with_star(StarFlairMode::BeyondCap);
+        let levers = realism_with_star(StarFlairMode::BeyondCap);
         assert!(preview_player(&superstar(), &levers, None).is_ok());
 
         let mut zero = superstar();
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn hero_reports_resolved_spec_and_whether_it_is_observe_or_on() {
-        let levers = balanced_with_star(StarFlairMode::BeyondCap);
+        let levers = realism_with_star(StarFlairMode::BeyondCap);
         let mut p = superstar();
         p.uid = Some(1234);
         let entry = HeroPlayerEntry::new(1234, HeroPresetKind::Overload);
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn hero_zone_values_are_absent_when_no_zone_trigger_is_enabled() {
-        let levers = LeverConfig::balanced();
+        let levers = LeverConfig::realism();
         let mut p = superstar();
         p.uid = Some(1234);
         let mut entry = HeroPlayerEntry::new(1234, HeroPresetKind::Overload);
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn hero_skip_reasons_are_explicit() {
-        let levers = balanced_with_star(StarFlairMode::BeyondCap);
+        let levers = realism_with_star(StarFlairMode::BeyondCap);
         let mut p = superstar();
         p.uid = Some(1234);
         let entry = HeroPlayerEntry::new(1234, HeroPresetKind::Showman);
@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn hero_flair_band_never_exceeds_the_safe_rolled_ceiling() {
-        let levers = LeverConfig::balanced();
+        let levers = LeverConfig::realism();
         let mut p = superstar();
         p.uid = Some(7);
         let mut entry = HeroPlayerEntry::new(7, HeroPresetKind::Overload);

@@ -106,7 +106,7 @@ fn deploy_and_zip_preserve_all_four_hero_files_or_their_absence() {
         }
         let before = snapshot();
         assert!(before.iter().all(|file| file.is_some() == present));
-        deploy_to_fm27_folder(&f.origin, &LeverConfig::balanced().serialize(), &f.game).unwrap();
+        deploy_to_fm27_folder(&f.origin, &LeverConfig::realism().serialize(), &f.game).unwrap();
         assert_eq!(snapshot(), before);
         f.export(&f.out, Lang::En).unwrap();
         assert_eq!(snapshot(), before);
@@ -116,7 +116,7 @@ fn deploy_and_zip_preserve_all_four_hero_files_or_their_absence() {
 #[test]
 fn deploy_preserves_on_off_invalid_and_absent_hero_files() {
     let f = Fixture::new();
-    let cfg = LeverConfig::balanced().serialize();
+    let cfg = LeverConfig::realism().serialize();
     for text in [
         "hero_mode on\nhero_player 7 steady",
         "hero_mode off\nhero_player 8 overload",
@@ -432,7 +432,7 @@ fn deploy_preserves_replay_cache_or_absence_and_zip_omits_runtime_files() {
             }
             let before = replay_snapshot(&plugin);
             assert!(before.iter().all(|file| file.is_some() == present));
-            let cfg = LeverConfig::balanced().serialize();
+            let cfg = LeverConfig::realism().serialize();
             let out = deploy_to_fm27_folder(&f.origin, &cfg, &f.game).unwrap();
             assert!(out.plugin_installed);
             assert_eq!(out.plugin_dir, plugin);
@@ -657,7 +657,7 @@ fn zip_omits_empty_missing_invalid_and_unreadable_without_using_backups() {
 fn one_fresh_snapshot_drives_summary_and_export_but_does_not_rebase_edits() {
     let f = Fixture::new();
     f.install(b"hero_mode off\nhero_player 7 steady # original\n");
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     let mut desk = f.open();
     let a = desk.fingerprint().unwrap().clone();
     desk.refresh_deploy(Lang::En);
@@ -768,7 +768,7 @@ fn open_deploy_tracks_star_undo_redo_without_rereading_heroes() {
     let f = Fixture::new();
     f.install(b"hero_mode on\nhero_player 7 steady");
     let mut desk = f.open();
-    let mut cfg = LeverConfig::balanced();
+    let mut cfg = LeverConfig::realism();
     cfg.star_flair.mode = StarFlairMode::VanillaCap;
     desk.refresh_deploy(Lang::En);
     f.install(b"hero_mode off");
@@ -786,7 +786,7 @@ fn open_deploy_tracks_star_undo_redo_without_rereading_heroes() {
 #[test]
 fn summary_separates_missing_invalid_read_error_drafts_and_pending_jobs() {
     let f = Fixture::new();
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     let mut desk = HeroDesk::default();
     desk.refresh_deploy(Lang::En);
     assert_eq!(desk.deploy.as_ref().unwrap().row, DeployHeroesRow::NoFolder);
@@ -848,7 +848,7 @@ fn first_deploy_requests_a_read_and_only_adding_a_player_creates_the_file() {
     let f = Fixture::new();
     let mut desk = f.open();
     assert_eq!(desk.file(), &DeskFile::NoPluginDir);
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game).unwrap();
     let job = desk.after_deploy(Lang::En).unwrap();
     desk.finish_read(&job, job.run(Lang::En), SystemTime::now());
@@ -879,7 +879,7 @@ fn old_hook_accepts_legacy_cfg_and_the_post_deploy_check_reads_the_actual_dll() 
     )
     .unwrap();
     let mut desk = f.open();
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     let legacy = cfg.serialize();
     let old = ModAssetOrigin::External(f.root.join("empty"));
     let outcome = deploy_to_fm27_folder(&old, &legacy, &f.game).unwrap();
@@ -916,7 +916,7 @@ fn old_hook_accepts_legacy_cfg_and_the_post_deploy_check_reads_the_actual_dll() 
 #[test]
 fn initial_read_from_before_install_cannot_undo_the_post_install_read() {
     let f = Fixture::new();
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     let mut desk = HeroDesk::for_game_dir(Some(&f.game));
     let old = desk.begin_reload().unwrap();
     let load = old.run(Lang::En);
@@ -936,7 +936,7 @@ fn selected_cfg_still_respects_existing_star_guard_in_both_actions() {
     let f = Fixture::new();
     let dll = f.root.join(FILE_NATIVE_DLL);
     fs::write(dll, synthetic_pe(&["fm27_hook_start"])).unwrap();
-    let mut cfg = LeverConfig::balanced();
+    let mut cfg = LeverConfig::realism();
     cfg.star_flair.mode = fm27_tuner_core::StarFlairMode::VanillaCap;
     let path = f.root.join(FILE_LEVERS_CFG);
     for at in [HookRefusal::ExportLevers, HookRefusal::ExportProfileCfg] {
@@ -974,7 +974,7 @@ fn post_deploy_read_depends_on_folder_creation_even_on_dll_failure() {
     use std::os::windows::fs::OpenOptionsExt;
     let f = Fixture::new();
     let mut desk = f.open();
-    let cfg = LeverConfig::balanced();
+    let cfg = LeverConfig::realism();
     let deploy = || deploy_to_fm27_folder(&f.origin, &cfg.serialize(), &f.game);
     let blocked = f.game.join("BepInEx");
     fs::write(&blocked, b"occupied").unwrap();
@@ -1000,7 +1000,7 @@ fn deploy_and_zip_include_optional_panel_dll_without_touching_heroes() {
     let f = Fixture::new();
     f.install(b"hero_mode on\nhero_player 77 showman\n");
     let panel_src = f.root.join("source").join(REL_PANEL_DLL);
-    let cfg = LeverConfig::balanced().serialize();
+    let cfg = LeverConfig::realism().serialize();
     let status_without_panel = inspect_external_mod_source(&f.root.join("source"));
     assert!(!status_without_panel.has_panel_dll(), "has_panel_dll must be false when REL_PANEL_DLL is absent");
     fs::write(&panel_src, b"").unwrap();
@@ -1045,7 +1045,7 @@ fn locked_existing_two_dll_install_hot_reloads_levers_with_optional_panel_source
     fs::create_dir_all(&plugin).unwrap();
     fs::write(plugin.join(FILE_CSHARP_DLL), b"OLD_LOADER").unwrap();
     fs::write(plugin.join(FILE_NATIVE_DLL), b"OLD_HOOK").unwrap();
-    fs::write(plugin.join(FILE_LEVERS_CFG), LeverConfig::balanced().serialize()).unwrap();
+    fs::write(plugin.join(FILE_LEVERS_CFG), LeverConfig::realism().serialize()).unwrap();
     f.install(b"hero_mode on\nhero_player 77 showman\n");
 
     let panel_src = f.root.join("source").join(REL_PANEL_DLL);
@@ -1057,7 +1057,7 @@ fn locked_existing_two_dll_install_hot_reloads_levers_with_optional_panel_source
         .open(plugin.join(FILE_NATIVE_DLL))
         .unwrap();
 
-    let next_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::Gentle50).serialize();
+    let next_cfg = LeverConfig::from_preset(fm27_tuner_core::BuiltinPreset::VanillaPace).serialize();
     let out = deploy_to_fm27_folder(&f.origin, &next_cfg, &f.game).unwrap();
     assert!(out.skipped_locked_dlls);
     assert!(!out.wrote_dlls);
