@@ -17,6 +17,8 @@ export CARGO_TARGET_DIR="$ROOT/target"
 STAGE="$CARGO_TARGET_DIR/plugin-stage"
 TARGET=aarch64-apple-darwin
 RELEASE="$CARGO_TARGET_DIR/$TARGET/release"
+HOOK_TARGET_DIR="$CARGO_TARGET_DIR/hook-sync-unwind"
+HOOK_RELEASE="$HOOK_TARGET_DIR/$TARGET/release"
 HOOK=libfm27_engine_hook.dylib
 LOADER=FM27EngineTuner.dll
 APP=fm27-engine-tuner-macos-arm64
@@ -57,10 +59,55 @@ CC_PREFIX_FLAGS="-ffile-prefix-map=${HOME}=~ -ffile-prefix-map=${CARGO_HOME:-$HO
 export CFLAGS="${CFLAGS:+$CFLAGS }${CC_PREFIX_FLAGS}"
 export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }${CC_PREFIX_FLAGS}"
 export OBJCFLAGS="${OBJCFLAGS:+$OBJCFLAGS }${CC_PREFIX_FLAGS}"
+
+SYSROOT="$(rustc --print sysroot)"
+if [[ ! -f "$SYSROOT/lib/rustlib/src/rust/library/Cargo.toml" ]]; then
+    echo 'Building the macOS hook requires Rust sources. Run: rustup component add rust-src' >&2
+    exit 1
+fi
+if [[ ${CARGO_PROFILE_RELEASE_PANIC:-} == abort ]]; then
+    echo 'The macOS hook requires panic=unwind; unset CARGO_PROFILE_RELEASE_PANIC=abort.' >&2
+    exit 1
+fi
+
+# Keep the rebuilt standard library and its codegen flags local to the hook and probe.
+unset HOOK_RUSTFLAGS
+HOOK_RUSTFLAGS=$(python3 - "$SYSROOT" <<'PY'
+import os, sys
+
+flags = os.environ['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+if '-Cpanic=abort' in flags or ('-C', 'panic=abort') in zip(flags, flags[1:]):
+    raise SystemExit('The macOS hook requires panic=unwind; remove panic=abort from Rust flags.')
+sysroot = sys.argv[1]
+for root in dict.fromkeys((sysroot, os.path.realpath(sysroot))):
+    source = os.path.join(root, 'lib', 'rustlib', 'src', 'rust')
+    flags.append(f'--remap-path-prefix={source}=/rustc/src')
+flags.extend([
+    '-Zuse-sync-unwind=y',
+    '-Cllvm-args=--emit-compact-unwind-non-canonical',
+    '-Cllvm-args=--emit-dwarf-unwind=no-compact-unwind',
+])
+print('\x1f'.join(flags))
+PY
+)
+
 dotnet build plugin/FM27EngineTuner.Plugin.csproj -c Release
 cp "plugin/bin/Release/net6.0/$LOADER" "$STAGE/"
-cargo build -p fm27-engine-hook --release --target "$TARGET"
-cp "$RELEASE/$HOOK" "$STAGE/"
+RUSTC_BOOTSTRAP=1 \
+CARGO_ENCODED_RUSTFLAGS="$HOOK_RUSTFLAGS" \
+cargo build \
+    --config 'profile.release.panic="unwind"' \
+    -Z build-std=std,panic_unwind \
+    -p fm27-engine-hook \
+    --release \
+    --target "$TARGET" \
+    --target-dir "$HOOK_TARGET_DIR" \
+    --lib --example unwind_probe
+"$HOOK_RELEASE/examples/unwind_probe"
+cp "$HOOK_RELEASE/$HOOK" "$STAGE/$HOOK"
+python3 "$ROOT/scripts/verify_macos_unwind.py" verify "$STAGE/$HOOK"
+codesign --verify --strict --verbose=2 "$STAGE/$HOOK"
+
 cargo build -p fm27-engine-tuner --release --target "$TARGET" --features bundle-plugin
 cargo test -p fm27-engine-tuner --features bundle-plugin
 
@@ -115,6 +162,13 @@ with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_DEFLATED) as arch
     for name in ['README.md', 'LICENSE']:
         archive.write(name)
 PY
+
+python3 "$ROOT/scripts/verify_macos_unwind.py" artifacts \
+    --release "$HOOK_RELEASE/$HOOK" \
+    --stage "$STAGE/$HOOK" \
+    --zip "$DIST/$ZIP" \
+    --app "$DIST/$APP"
+codesign --verify --strict --verbose=2 "$DIST/$APP"
 
 (cd "$DIST" && shasum -a 256 "$APP" "$ZIP" > SHA256SUMS-macos.txt)
 printf 'Built dist/%s and dist/%s\n' "$APP" "$ZIP"

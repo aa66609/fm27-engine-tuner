@@ -1192,6 +1192,21 @@ mod tests {
         if has_bundled_plugin() {
             let cs = BUNDLED_PLUGIN_DLL.unwrap();
             let nat = BUNDLED_HOOK_DLL.unwrap();
+            #[cfg(feature = "bundle-plugin")]
+            {
+                let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+                let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "target".into());
+                let staged = workspace_root.join(target_dir).join("plugin-stage").join(FILE_NATIVE_DLL);
+                let staged_bytes = fs::read(&staged).unwrap();
+                assert!(
+                    staged_bytes.as_slice() == nat,
+                    "staged vs embedded native hook mismatch: stage={}B embedded={}B",
+                    staged_bytes.len(),
+                    nat.len()
+                );
+            }
             assert!(cs.len() > 1_000);
             assert!(nat.len() > 10_000);
             assert_eq!(&cs[..2], b"MZ");
@@ -1245,6 +1260,18 @@ mod tests {
             assert!(names.contains(&REL_PANEL_DLL.to_string()));
         }
         assert!(names.contains(&REL_NATIVE_DLL.to_string()));
+        #[cfg(feature = "bundle-plugin")]
+        {
+            let nat = BUNDLED_HOOK_DLL.unwrap();
+            let mut zipped = Vec::new();
+            ar.by_name(REL_NATIVE_DLL).unwrap().read_to_end(&mut zipped).unwrap();
+            assert!(
+                zipped.as_slice() == nat,
+                "ZIP vs embedded native hook mismatch: ZIP={}B embedded={}B",
+                zipped.len(),
+                nat.len()
+            );
+        }
         assert!(names.contains(&REL_LEVERS_CFG.to_string()));
         assert!(names.contains(&REL_README_MD.to_string()));
         assert!(names.contains(&REL_LICENSE.to_string()));
@@ -1273,6 +1300,17 @@ mod tests {
         assert!(out1.plugin_dir.ends_with(PLUGIN_DIR_NAME));
         assert!(out1.plugin_dir.join(FILE_CSHARP_DLL).is_file());
         assert!(out1.plugin_dir.join(FILE_NATIVE_DLL).is_file());
+        #[cfg(feature = "bundle-plugin")]
+        {
+            let nat = BUNDLED_HOOK_DLL.unwrap();
+            let deployed = fs::read(out1.plugin_dir.join(FILE_NATIVE_DLL)).unwrap();
+            assert!(
+                deployed.as_slice() == nat,
+                "deployed vs embedded native hook mismatch: deployed={}B embedded={}B",
+                deployed.len(),
+                nat.len()
+            );
+        }
         assert_eq!(
             fs::read_to_string(out1.plugin_dir.join(FILE_LEVERS_CFG)).unwrap(),
             cfg1
